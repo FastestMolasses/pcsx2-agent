@@ -62,7 +62,7 @@ cross-builds x86_64 objects and the resulting app runs under Rosetta 2.
 ### 2. Clone
 
 ```sh
-git clone <URL-OF-THIS-REPOSITORY> pcsx2-agent    # placeholder: use the address you got this page from
+git clone https://github.com/FastestMolasses/pcsx2-agent.git pcsx2-agent
 cd pcsx2-agent
 git switch agent-debug                            # the fork's branch; `master` mirrors upstream PCSX2 and has no agent/ folder
 ```
