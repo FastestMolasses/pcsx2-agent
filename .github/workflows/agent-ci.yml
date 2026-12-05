@@ -8,7 +8,6 @@ on:
   push:
     branches:
       - agent-debug
-      - ci-and-testprog
     paths:
       - "agent/**"
       - "README.md"
@@ -100,6 +99,16 @@ jobs:
         if: ${{ !cancelled() && env.VPY != '' }}
         run: '"$VPY" agent/tests/test_sessions.py --scratch "$RUNNER_TEMP/sessions"'
 
+      # Offline parts only: synthetic folders and a fake DebugServer. On Windows the
+      # checks that need symbolic links or a timer signal print [SKIP] with the reason.
+      - name: test_cleanup.py (no emulator)
+        if: ${{ !cancelled() && env.VPY != '' }}
+        run: '"$VPY" agent/tests/test_cleanup.py --scratch "$RUNNER_TEMP/cleanup"'
+
+      - name: test_client.py (a fake DebugServer)
+        if: ${{ !cancelled() && env.VPY != '' }}
+        run: '"$VPY" agent/tests/test_client.py'
+
       - name: MCP server stdio handshake (initialize, tools/list)
         if: ${{ !cancelled() && env.VPY != '' }}
         run: '"$VPY" agent/tests/check_mcp_stdio.py'
@@ -111,7 +120,7 @@ jobs:
       - name: The emulator tests skip cleanly without an emulator
         if: ${{ !cancelled() && env.VPY != '' }}
         run: |
-          for t in test_bios test_mcp test_game test_step test_restore; do
+          for t in test_bios test_mcp test_game test_step test_restore test_observer; do
             "$VPY" "agent/tests/$t.py" --scratch "$RUNNER_TEMP/skip-$t" | tee "$RUNNER_TEMP/$t.out"
             grep -q "^SKIPPED:" "$RUNNER_TEMP/$t.out"
           done

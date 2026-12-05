@@ -49,6 +49,15 @@ from pcsx2dbg.launcher import Instance, LaunchConfig  # noqa: E402
 RESULTS: list[bool] = []
 
 
+SKIPPED: list[str] = []
+
+
+def skipped(name: str, why: str) -> None:
+    """A check this system cannot make: printed with its reason, never counted as passed."""
+    SKIPPED.append(name)
+    print(f"[SKIP] {name}: {why}", flush=True)
+
+
 def ok(name: str, cond, detail=None) -> bool:
     RESULTS.append(bool(cond))
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  {detail}" if detail is not None and not cond else ""),
@@ -171,7 +180,7 @@ def main() -> int:
                 p.kill()
             p.wait(10)
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
+    print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed" + (f", {len(SKIPPED)} skipped (see [SKIP])" if SKIPPED else ""))
     return 0 if all(RESULTS) else 1
 
 
@@ -257,21 +266,26 @@ def run(tmp: Path, procs: list) -> None:
 
     def interrupting(signum, frame):
         raise Interrupt()
-    old = signal.signal(signal.SIGALRM, interrupting)
-    signal.setitimer(signal.ITIMER_REAL, 0.2)
-    try:
-        c.call("slow", delay=0.8, tag="INTERRUPTED", timeout=5)
-        interrupted = False
-    except Interrupt:
-        interrupted = True
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
-    r = c.call("echo", tag=6)
-    time.sleep(0.8)
-    r2 = c.call("echo", tag=7)
-    ok("a request interrupted from outside (a signal) leaves no half-read reply for the next one",
-       interrupted and r.get("echo") == 6 and r2.get("echo") == 7, (r, r2))
+    name = "a request interrupted from outside (a signal) leaves no half-read reply for the next one"
+    if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
+        old = signal.signal(signal.SIGALRM, interrupting)
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        try:
+            c.call("slow", delay=0.8, tag="INTERRUPTED", timeout=5)
+            interrupted = False
+        except Interrupt:
+            interrupted = True
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+        r = c.call("echo", tag=6)
+        time.sleep(0.8)
+        r2 = c.call("echo", tag=7)
+        ok(name, interrupted and r.get("echo") == 6 and r2.get("echo") == 7, (r, r2))
+    else:
+        # Windows: no timer signal, and Python delivers no signal to a thread blocked
+        # in a socket read there, so the test has no way to interrupt the request.
+        skipped(name, "this system has no SIGALRM / setitimer to interrupt a blocked socket read with")
 
     # ---- an idle connection that was dropped is reopened once
     ok("a server error reply is still an AgentDebugError with the server's text",

@@ -51,6 +51,27 @@ sys.path.insert(0, str(PY))
 RESULTS: list[bool] = []
 
 
+SKIPPED: list[str] = []
+
+
+def skipped(name: str, why: str) -> None:
+    """A check this system cannot make: printed with its reason, never counted as passed."""
+    SKIPPED.append(name)
+    print(f"[SKIP] {name}: {why}", flush=True)
+
+
+def can_symlink(folder: Path) -> bool:
+    """Windows lets a process create symbolic links only with a privilege
+    (administrator or developer mode)."""
+    probe = folder / "symlink-probe"
+    try:
+        os.symlink(folder, probe)
+    except (OSError, NotImplementedError):
+        return False
+    os.unlink(probe)
+    return True
+
+
 def ok(name: str, cond, detail=None) -> bool:
     RESULTS.append(bool(cond))
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  {detail}" if detail is not None and not cond else ""),
@@ -222,32 +243,39 @@ def offline(root: Path) -> None:
        and rep["keepers"][0]["kind"] == "unrecognised folder", rep)
 
     # ---- symbolic links
-    d = base / "s-links"
-    inst_dir = make_instance(d)
-    os.symlink(outside, inst_dir / "data/PCSX2/cache/link-out")
-    shutil.rmtree(inst_dir / "data/PCSX2/bios")
-    os.symlink(outside / "PCSX2" / "bios", inst_dir / "data/PCSX2/bios")
-    rep = cleanup.retire_scratch(d, base)
-    ok("links among disposable files are removed as links; their targets are untouched",
-       not d.exists() and tree_hash(outside) == outside_hash, rep)
+    if can_symlink(base):
+        d = base / "s-links"
+        inst_dir = make_instance(d)
+        os.symlink(outside, inst_dir / "data/PCSX2/cache/link-out")
+        shutil.rmtree(inst_dir / "data/PCSX2/bios")
+        os.symlink(outside / "PCSX2" / "bios", inst_dir / "data/PCSX2/bios")
+        rep = cleanup.retire_scratch(d, base)
+        ok("links among disposable files are removed as links; their targets are untouched",
+           not d.exists() and tree_hash(outside) == outside_hash, rep)
 
-    d = base / "s-datalink"
-    (d / "i0").mkdir(parents=True)
-    write(d / "i0/instance.json", b"{}")
-    os.symlink(outside, d / "i0/data")
-    rep = cleanup.retire_scratch(d, base)
-    ok("a data folder that is a link is never followed: kept as a keeper, the target untouched",
-       os.path.islink(d / "i0/data") and tree_hash(outside) == outside_hash
-       and any("symbolic link" in k["kind"] for k in rep["keepers"]), rep)
-    rep = cleanup.retire_scratch(d, base, delete_keepers=True)
-    ok("even with delete_keepers the link goes as a link and the target stays",
-       not d.exists() and tree_hash(outside) == outside_hash, rep)
+        d = base / "s-datalink"
+        (d / "i0").mkdir(parents=True)
+        write(d / "i0/instance.json", b"{}")
+        os.symlink(outside, d / "i0/data")
+        rep = cleanup.retire_scratch(d, base)
+        ok("a data folder that is a link is never followed: kept as a keeper, the target untouched",
+           os.path.islink(d / "i0/data") and tree_hash(outside) == outside_hash
+           and any("symbolic link" in k["kind"] for k in rep["keepers"]), rep)
+        rep = cleanup.retire_scratch(d, base, delete_keepers=True)
+        ok("even with delete_keepers the link goes as a link and the target stays",
+           not d.exists() and tree_hash(outside) == outside_hash, rep)
 
-    os.symlink(outside, base / "s-dirlink")
-    rep = cleanup.retire_scratch(base / "s-dirlink", base, delete_keepers=True)
-    ok("a session folder that is a link is refused",
-       rep["refused"] and tree_hash(outside) == outside_hash and os.path.islink(base / "s-dirlink"), rep)
-    os.unlink(base / "s-dirlink")
+        os.symlink(outside, base / "s-dirlink")
+        rep = cleanup.retire_scratch(base / "s-dirlink", base, delete_keepers=True)
+        ok("a session folder that is a link is refused",
+           rep["refused"] and tree_hash(outside) == outside_hash and os.path.islink(base / "s-dirlink"), rep)
+        os.unlink(base / "s-dirlink")
+    else:
+        for name in ('links among disposable files are removed as links; their targets are untouched',
+                     'a data folder that is a link is never followed: kept as a keeper, the target untouched',
+                     'even with delete_keepers the link goes as a link and the target stays',
+                     'a session folder that is a link is refused'):
+            skipped(name, "this process may not create symbolic links (Windows without the privilege)")
 
     # ---- roots and paths
     d = root / "elsewhere" / "s-x"
@@ -664,6 +692,7 @@ def main() -> int:
     if own:
         shutil.rmtree(root, ignore_errors=True)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed"
+          + (f", {len(SKIPPED)} skipped (see [SKIP])" if SKIPPED else "")
           + (" (scratch: a temporary folder, removed)" if own else f" (scratch: {root})"))
     return 0 if all(RESULTS) else 1
 
