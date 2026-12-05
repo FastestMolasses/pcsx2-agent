@@ -46,7 +46,9 @@ No change to the DebugServer's commands or replies.
   includes the header for the integer types it uses; `AgentJson::Value` keeps
   an object's members in a small struct instead of
   `std::pair<std::string, Value>`, which libstdc++ cannot instantiate.
-  No behaviour changes. A full Linux or Windows build has not passed yet.
+  No behaviour changes. With them the Linux build passes in CI (clang 17: the
+  emulator links, upstream's unit tests pass); the Windows build has not
+  completed a run yet.
 
 ## 0.6.0 (2026-12-05): what runs is reported and checked; input files for every pad; one version number
 

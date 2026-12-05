@@ -51,7 +51,9 @@ upstream PCSX2.
 
    **CI** ([TESTS.md](TESTS.md#continuous-integration)): `Agent CI` must be
    green. It never starts an emulator, so it says nothing about the engine. A
-   change to the engine's C++ or to a hook in an upstream file needs the
+   change to the engine's C++ or to a hook in an upstream file is parsed by
+   the Linux compilers automatically (`Agent engine syntax`, about a minute;
+   locally: `agent/scripts/engine_syntax_check.sh g++`) and needs the
    `Agent engine build` workflow as well (Actions, "Run workflow", on your
    branch): it compiles the emulator on Linux and Windows. Portable C++ only:
    what Apple's clang accepts, MSVC and Linux clang may not.

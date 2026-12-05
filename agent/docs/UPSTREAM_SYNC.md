@@ -346,13 +346,14 @@ A test that prints `SKIPPED` has proved nothing: supply its inputs.
 
 ## CI on this fork
 
-The fork has two workflows of its own, both named `agent-*.yml` so that they
+The fork has three workflows of its own, all named `agent-*.yml` so that they
 never collide with an upstream file ([TESTS.md](TESTS.md#continuous-integration)
 says what they prove):
 
 | Workflow | Runs on | Does |
 |---|---|---|
 | `agent-ci.yml` | pushes and pull requests to `agent-debug` that touch `agent/`, `README.md`, `AGENTS.md` or the workflow | the emulator-free checks on Linux, macOS and Windows with Python 3.10 and 3.15 |
+| `agent-syntax.yml` | pushes and pull requests to `agent-debug` that touch `pcsx2/` sources (so also every upstream merge) | parses the engine and the hooked upstream files with clang and GCC on Linux, no dependency build (about a minute) |
 | `agent-build.yml` | by hand, and Saturdays 05:17 UTC | compiles the emulator with the engine on Linux (clang) and Windows (MSVC through CMake) by calling upstream's reusable build workflows |
 
 Upstream's workflow files are left exactly as upstream wrote them (deleting or

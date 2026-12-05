@@ -36,10 +36,10 @@ made on an earlier base load only with a build of that base). Built and run on
 pass, and with one commercial game `test_game.py` 39/39, `test_step.py` 8/8
 and `test_restore.py` 11/11 ([docs/TESTS.md](docs/TESTS.md)). The three game tests
 also run on the fork's own test program, with no game (41/41, 8/8, 11/11). CI
-runs the emulator-free tests on Linux, macOS and Windows and parses the engine
-with the Linux compilers; it starts no emulator, and its Linux and Windows
-build jobs have not passed yet, so the launcher's Linux and Windows paths
-remain unverified. A native arm64 build is not available.
+runs the emulator-free tests on Linux, macOS and Windows and builds the
+emulator on Linux (the Windows build job has not completed a run yet); it
+starts no emulator, so the launcher's Linux and Windows paths remain
+unverified. A native arm64 build is not available.
 Details: [docs/BUILD.md](docs/BUILD.md).
 
 ## Quick start

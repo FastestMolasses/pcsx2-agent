@@ -55,8 +55,8 @@ Nothing about any game is built in.
   native arm64 path yet ([agent/docs/ROADMAP.md](agent/docs/ROADMAP.md)).
 - **CI** (GitHub Actions, no emulator, no BIOS, no game): the emulator-free
   tests pass on Linux, macOS and Windows with Python 3.10 and 3.15; the
-  engine's sources are parsed by clang and GCC on Linux; build jobs for Linux
-  and Windows exist but have not passed yet
+  whole emulator with the engine builds on Linux (clang) and its sources are
+  also parsed by GCC; the Windows build job has not completed a run yet
   ([agent/docs/TESTS.md](agent/docs/TESTS.md#continuous-integration)).
 - **The game tests need no game**: they run on a small test program the
   repository generates (a BIOS is still required), 41/41, 8/8 and 11/11 on
