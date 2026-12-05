@@ -5,6 +5,49 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## Unreleased: continuous integration, and a test program so the game tests run for anyone
+
+No change to the DebugServer's commands or replies.
+
+- **A self-contained test program** (`agent/tests/testprog/build.py`): a
+  Python script that assembles a small EE program itself and writes a PS2 ELF,
+  its profile and its symbols. No SDK, no third-party code, no game data. A
+  main loop with a stable top, a loop counter, a vsync counter driven by a
+  vertical-blank interrupt handler, a linear congruential generator, a
+  checksum computed through two alternating entry points with a read of EE
+  timer 0 (so that emulated timing shows up in RAM), and a changing picture.
+  It does not read the pad. `test_game.py`, `test_step.py` and
+  `test_restore.py` use it when no `--iso` / `--profile` is given (a build and
+  a BIOS are still required), and `test_step.py` / `test_restore.py` then make
+  their own save state. Results: [TESTS.md](TESTS.md).
+- **Tests.** A profile with `"extra": {"reads_pad": false}` makes the game
+  tests replace pad-driven differences by a memory write (the divergence check
+  in `test_game.py`, the detours in `test_restore.py`). `test_game.py` arms
+  the tick PC in its second instance as well: the tick's block is compiled on
+  its own, so arming it moves the EE cycle rounding of the code that starts
+  there (measured on the test program: 1 cycle per pass), and runs that are
+  compared must have the same stop probes ([DETERMINISM.md](DETERMINISM.md)
+  already said so; the test relied on a game where it happened not to
+  matter). `test_game.py --min-free-gb`. New emulator-free checks:
+  `check_mcp_stdio.py`, `check_docs.py`. `test_sessions.py` runs on Windows
+  (33 of its 35 checks apply there).
+- **CI** ([TESTS.md](TESTS.md#continuous-integration)): `agent-ci.yml` (the
+  emulator-free checks on Linux, macOS and Windows, Python 3.10 and 3.15),
+  `agent-syntax.yml` (the engine parsed by clang and GCC on Linux, no
+  precompiled header), `agent-build.yml` (the emulator built on Linux and
+  Windows through upstream's reusable workflows, by hand and weekly).
+  Upstream's own push-triggered build workflows are disabled on the fork
+  through the GitHub API ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#ci-on-this-fork)).
+  No emulator is started and no BIOS or game is used in CI.
+- **Windows: `psutil` is a regular dependency there** (`pip install -e
+  agent/python` is the same command on every system).
+- **Engine, portability only** (found by the Linux build, which has no
+  precompiled header and uses GCC's standard library): `DebugServer.h`
+  includes the header for the integer types it uses; `AgentJson::Value` keeps
+  an object's members in a small struct instead of
+  `std::pair<std::string, Value>`, which libstdc++ cannot instantiate.
+  No behaviour changes. A full Linux or Windows build has not passed yet.
+
 ## 0.6.0 (2026-12-05): what runs is reported and checked; input files for every pad; one version number
 
 The first version on the PCSX2 v2.9.217 base (next entry). The game tests were

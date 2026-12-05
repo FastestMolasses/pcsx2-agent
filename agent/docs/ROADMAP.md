@@ -17,7 +17,9 @@ exists today so that you can work around the gap. Changes that landed are in
 | A window-less (surfaceless) host | the hidden window with presentation off already removes the speed cap |
 | An engine path that does not depend on the x86-64 recompilers (probes, ticks and stops in the interpreters) | the hedge against losing x86 translation on Apple Silicon, and the way to native arm64; today the layer exists only in the recompilers |
 | A dependency build in a neutral path (for example under `/opt` or a fixed temp folder) | the dependency prefix is built inside the checkout, so libraries and released binaries would embed that local path; needed before binaries are published |
-| A CI job for the emulator-free tests (`test_offline.py`, `test_sessions.py`) and the MCP handshake, and a decision on upstream's heavy build workflows | nothing runs automatically; upstream's workflows are still in `.github/` and would run (and fail or burn minutes) on a fork that enables Actions |
+| CI that starts an emulator (the BIOS suite and the game tests on the test program, on Linux and Windows) | CI runs the emulator-free tests on three systems, parses the engine with the Linux compilers and builds the emulator on Linux and Windows ([TESTS.md](TESTS.md#continuous-integration)), but never launches it: that needs a BIOS, which CI must not have. A run on a machine of your own with your BIOS is the way; the Linux and Windows launch paths above are still unverified |
+| A test program that reads the pad | `agent/tests/testprog` ignores the controller (reaching the pad from the EE needs the BIOS's IOP modules and an RPC layer), so pad latency and "the game reacts to input" are only testable on the BIOS menus or a real game |
+| The Windows project files (`pcsx2/pcsx2.vcxproj`) do not list the engine's sources | only the CMake build compiles the engine; upstream's msbuild configurations (the ones its Windows releases use) would fail to link. CI builds Windows through CMake |
 
 ## States and recordings across emulator versions
 

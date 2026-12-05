@@ -199,6 +199,32 @@ older than 3.14); `pip install -e 'agent/python[verify]'` adds `xxhash`.
 | a change that can move timing (recompiler hooks, save states, input, block shapes) or a merge of upstream PCSX2 ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)) | everything, including the three game tests: on the test program always, and on your own game when you have one (a commercial game exercises far more of the emulator: the IOP, sound, the disc, the pad) |
 | a change to the engine's C++ or its hooks, before it is merged | also start the `Agent engine build` workflow ([Continuous integration](#continuous-integration)): the only check with compilers other than Apple's clang |
 
+## Continuous integration
+
+Three workflows of the fork's own run on GitHub Actions (`.github/workflows/agent-*.yml`;
+upstream's own workflows are disabled on the fork, [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#ci-on-this-fork)).
+**None of them starts an emulator, and no BIOS or game is ever downloaded or
+used in CI**: what needs an emulator is only run by people (the tables above).
+
+| Workflow | When | What it runs | What a green run proves | What it does not |
+|---|---|---|---|---|
+| **Agent CI** (`agent-ci.yml`) | every push and pull request to `agent-debug` that touches `agent/`, `README.md` or `AGENTS.md` | on `ubuntu-latest`, `macos-latest` and `windows-latest`, each with Python 3.10 (the oldest supported) and 3.15 (the current stable release): byte-compile with warnings as errors; `test_offline.py` and `check_mcp_stdio.py` straight from the checkout; `pip install -e agent/python` into a virtual environment; `test_offline.py`, `test_sessions.py`, `check_mcp_stdio.py`, `check_docs.py`; the five emulator tests print `SKIPPED` | the Python client, the launcher's refusals, session ownership (with real processes), the MCP server's handshake and tool list, and the docs' links work on Linux, macOS and Windows | nothing about the emulator or the engine: no instance is ever launched, so the launch paths for Linux (virtual display) and Windows (hidden window) stay unverified |
+| **Agent engine syntax** (`agent-syntax.yml`) | every push and pull request to `agent-debug` that touches `pcsx2/` sources | `agent/scripts/engine_syntax_check.sh` with `clang++-15` and `g++-12` on Ubuntu 22.04 (both with GCC's standard library, no precompiled header): parses the 8 engine translation units and the 11 upstream files that carry a hook; no dependency build, no link | the engine's code is accepted by the Linux compilers: includes are complete, nothing relies on Apple's clang or libc++ | no object code, no link, no Qt files (`pcsx2-qt/`), no Windows compiler |
+| **Agent engine build** (`agent-build.yml`) | by hand (Actions, "Run workflow") and Saturdays 05:17 UTC | upstream's reusable build workflows, unchanged: Linux x86_64 with clang 17 (dependencies built once and cached, then the whole emulator, then upstream's unit tests, which include the fork's `agent_path_tests`), and Windows x86_64 with MSVC through CMake (dependencies, emulator, unit tests). GCC on Linux and macOS are optional inputs | the whole emulator, engine and hooks included, compiles and links on Linux and Windows, and the unit tests pass there | the built emulator is never started; the Windows job uploads its build as a workflow artifact (upstream's workflow does that), which nobody has run |
+
+On Windows two of `test_sessions.py`'s 35 checks do not apply (there is no
+`fork`), so it reports 33/33 there.
+
+Results of the runs are in the repository's Actions tab; the state when this
+page was last updated is in "Reference results" below.
+
+Reading a failure from a terminal:
+
+```sh
+gh run list --workflow agent-ci.yml -L 5
+gh run view <run id> --log-failed
+```
+
 ## Reference results
 
 Measured on one machine (Apple M1 Pro, macOS, x86_64 build under Rosetta 2),
@@ -279,3 +305,39 @@ Limits of this evidence: one game, one machine, the software renderer, MTVU
 off, the tick probe as the only armed probe, and audio tapped at a silent
 point. Rerun everything on your own setup rather than relying on these
 tables.
+
+**The game tests on the test program** (no game; `agent/tests/testprog`), same
+machine. On the current base with the engine at 0.6.0 plus later development
+changes (it reported 0.7.0), and on the `base/v2.9.114` build (engine 0.5.0,
+before the three checks 0.6.0 added to `test_game.py`):
+
+| Test | v2.9.217 base | v2.9.114 base | Time |
+|---|---|---|---|
+| `test_game.py` | 41/41 | 38/38 | 55 to 60 s |
+| `test_step.py` | 7/8, then see below | 8/8 (twice) | 2 to 2.5 min |
+| `test_restore.py` | 11/11 | 11/11 (three times) | about 1.5 min |
+
+- `test_step.py`'s per-tick record digest is the same on both bases
+  (`c05ea99dfd9d...`): the test program replays identically across the
+  upstream update.
+- The one failed check was the speed comparison ("step_ticks is faster than
+  today's pattern"), measured on two separate instances while other work
+  loaded the machine: the instance measured second ran everything slower,
+  including the bare `run` loop. The comparison now alternates the two
+  patterns in chunks on one instance; rerun after that change on the `base/v2.9.114` build: 8/8 (129 against 119
+  ticks/s). It was not rerun on the current base.
+- `test_restore.py`'s control instance (upstream block shapes) reports a first
+  difference at tick index 150, in the RAM hash (the program's timer sample),
+  so on this program too the checks would catch a loss of canonical blocks.
+- On the test program `test_game.py` arms 3 inline probes, the audio tap is
+  silent, and nothing reads the pad: see [The test program](#the-test-program)
+  for what that leaves untested.
+
+**CI, as of 2026-12-05** (branch `ci-and-testprog`, before the merge into
+`agent-debug`):
+
+| Workflow | Result |
+|---|---|
+| Agent CI | green on all six jobs (Ubuntu, macOS, Windows, each with Python 3.10 and 3.15) before the 0.6.0 changes were merged in: `test_offline.py` 28/28, `test_sessions.py` 35/35 (33/33 on Windows), the handshake and the link check. Its runs with the 0.6.0 tests (59 offline checks) and the path-guard unit test are in the Actions tab; their result is not recorded here yet |
+| Agent engine syntax | added with the fixes below; its first run had not finished when this was written |
+| Agent engine build | **not green.** The first Linux run (clang 17, libstdc++ 12, no precompiled header) built the dependencies and stopped in the engine: `DebugServer.h` used `u8`/`u32` without their header, and `AgentJson.h`'s `std::pair<std::string, Value>` is not instantiable with libstdc++. Both are fixed; the rerun had not finished when this was written. The Windows job had not got past building the dependencies. Until a run is green, treat "the engine compiles on Linux and Windows" as unproven |

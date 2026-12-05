@@ -10,8 +10,8 @@ actually built and run.
 |---|---|---|---|
 | macOS on Apple Silicon, x86_64 build under Rosetta 2 | **built** (this page's commands) | **run** (all test suites, during development) | the only verified platform |
 | macOS on Intel, x86_64 | expected to work, unverified | unverified | same commands |
-| Linux x86_64 | expected to work (upstream supports it), unverified | unverified: the launcher starts the executable directly and needs a virtual X display for hidden runs | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
-| Windows x86_64 | expected to work (upstream supports it), unverified | unverified: needs `psutil`; hidden start-up window | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
+| Linux x86_64 | **in CI, not green yet**: the engine's sources are parsed by clang and GCC on every engine change, and a full build job exists (clang 17). Its first run stopped at two portability errors in the engine's headers, since fixed; no full Linux build has passed so far ([TESTS.md](TESTS.md#continuous-integration) records the latest state) | **never run.** CI passes the emulator-free tests there (Python client, sessions, MCP handshake) but starts no emulator; the launcher starts the executable directly and needs a virtual X display for hidden runs | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
+| Windows x86_64 | **in CI, not green yet**: a build job exists (MSVC through CMake); it has not completed a run so far. Only the CMake build compiles the engine: the Visual Studio project files do not list its sources | **never run.** CI passes the emulator-free tests there; the launcher's hidden start-up window and the engine have not been run on Windows | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
 | Native arm64 (any OS) | not attempted | not available | the probes, ticks and memory watches live in the x86-64 recompilers |
 
 "Run during development" means: the test suites in [TESTS.md](TESTS.md) passed
@@ -212,9 +212,15 @@ was moved aside ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md), section 6).
 
 ## Linux and Windows (unverified)
 
-Nobody has built or run this fork on Linux or Windows yet. The agent layer
-changes a handful of upstream files and adds portable C++ (BSD sockets /
-Winsock, standard library), so upstream's instructions are the starting point:
+Nobody has run this fork on Linux or Windows yet, and no complete build has
+passed there: CI ([TESTS.md](TESTS.md#continuous-integration)) parses the
+engine with the Linux compilers and has build jobs for Linux (clang) and
+Windows (MSVC through CMake) that call upstream's own build workflows; check
+the repository's Actions tab for their latest result before you start. The
+agent layer changes a handful of upstream files and adds portable C++ (BSD
+sockets / Winsock, standard library), so upstream's instructions are the
+starting point (on Windows use the CMake build: the Visual Studio projects do
+not include the engine's sources):
 
 - Linux: <https://github.com/PCSX2/pcsx2/wiki/10-Building-on-Linux>
 - Windows: <https://github.com/PCSX2/pcsx2/wiki/12-Building-on-Windows>

@@ -73,6 +73,7 @@ jobs:
   windows:
     name: "Windows"
     needs: windows_deps
+    if: github.repository != 'PCSX2/pcsx2'
     uses: ./.github/workflows/windows_build_qt.yml
     with:
       jobName: "Windows x86_64 MSVC (CMake): the engine compiles"

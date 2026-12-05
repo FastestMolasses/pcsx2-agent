@@ -84,20 +84,22 @@ def run_tests(c, inst, sess, cfg, prof, T: Checks, a):
     # 0.6.0: hello names what runs; the profile is checked against it.
     h = c.call("hello")
     g = h["game"]
-    T.ok("hello.game: a disc runs, with a serial and a CRC",
-         g["running"] and g["kind"] == "disc" and g["has_disc"] and bool(g["serial"]) and int(g["crc"], 16) != 0,
-         {k: g.get(k) for k in ("running", "kind", "has_disc")})
+    # A disc has a serial and a CRC; a directly booted ELF (the test program) only a CRC.
+    T.ok("hello.game: a disc runs, with a serial and a CRC (or a directly booted ELF, with a CRC)",
+         g["running"] and int(g["crc"], 16) != 0
+         and ((g["kind"] == "disc" and g["has_disc"] and bool(g["serial"])) or g["kind"] == "elf"),
+         {k: g.get(k) for k in ("running", "kind", "has_disc", "crc")})
     chk = prof["profile"].check_game(h)
-    T.ok("the profile's serial / crc match the running disc (or it names neither)", chk["match"] is not False,
+    T.ok("the profile's serial / crc match the running game (or it names neither)", chk["match"] is not False,
          {k: chk.get(k) for k in ("checked", "match")})
     T.metric("profile_checked_against_the_disc", chk["checked"])
     from pcsx2dbg.profile import Profile, ProfileMismatch
     other = Profile({"schema": "pcsx2-agent-profile/1", "tick": {"pc": tick_pc}, "serial": "SLUS-00000", "crc": 1})
     try:
         other.apply(c, symbols=False)
-        T.ok("a profile for another game is refused on the real disc, and its tick PC is not set", False)
+        T.ok("a profile for another game is refused, and its tick PC is not set", False)
     except ProfileMismatch:
-        T.ok("a profile for another game is refused on the real disc, and its tick PC is not set",
+        T.ok("a profile for another game is refused, and its tick PC is not set",
              c.call("state")["tick_pc"] in (0, "0x00000000"), c.call("state")["tick_pc"])
     c.call("set_tick_pc", pc=tick_pc)
     r = c.call("run", until={"ticks": 120}, timeout_s=300)

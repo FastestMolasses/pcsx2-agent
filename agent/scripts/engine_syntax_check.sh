@@ -45,6 +45,19 @@ flags="-std=gnu++20 -fsyntax-only -msse -msse2 -msse4.1 -mfxsr -pthread -fno-exc
 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-missing-field-initializers -Wno-parentheses \
 -Wno-missing-braces -Wno-unknown-pragmas"
 
+# AgentVersion.h is written by CMake at configure time (pcsx2/CMakeLists.txt);
+# without a configured build, make the same three lines here.
+gen="$(mktemp -d)"
+trap 'rm -rf "$gen"' EXIT
+value() { sed -n "s/^$1 = \"\([A-Za-z0-9._-]*\)\"\$/\1/p" agent/python/pcsx2dbg/_version.py; }
+{
+  echo "#pragma once"
+  echo "#define PCSX2_AGENT_VERSION \"$(value __version__)\""
+  echo "#define PCSX2_AGENT_BASE_TAG \"$(value UPSTREAM_BASE_TAG)\""
+  echo "#define PCSX2_AGENT_BASE_COMMIT \"$(value UPSTREAM_BASE_COMMIT)\""
+} > "$gen/AgentVersion.h"
+inc="$inc -I$gen"
+
 "$cxx" --version | head -1
 failed=""
 count=0

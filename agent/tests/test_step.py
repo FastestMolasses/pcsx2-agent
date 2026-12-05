@@ -326,15 +326,21 @@ def main() -> int:
             samplers = [m["addr"] for n, m in P.memory.items() if n != "loop_counter" and m["space"] == "ee"][:2]
             while len(samplers) < 2:
                 samplers.append(P.addr("loop_counter") + 4 * (len(samplers) + 1))
+            # One instance, the two patterns in alternating chunks: a change in host
+            # load during the measurement then hits both alike (on a game whose
+            # ticks are cheap, such as the test program, two separate instances
+            # measured the machine's load rather than the patterns).
             run = Run(sess, "speed1", a, prof)
             pine = Pine(run.inst.pine_socket)
-            today = speed_today(run, a.speed_ticks, prof, pine, samplers)
+            rounds, chunk = 6, max(1, a.speed_ticks // 6)
+            t_today = t_step = 0.0
+            for _ in range(rounds):
+                t_today += chunk / speed_today(run, chunk, prof, pine, samplers)
+                t_step += chunk / speed_step(run, chunk, prof, samplers)
             pine.close()
-            sess.shutdown("speed1")
-            run = Run(sess, "speed2", a, prof)
-            step = speed_step(run, a.speed_ticks, prof, samplers)
+            today, step = rounds * chunk / t_today, rounds * chunk / t_step
             bare = speed_bare(run, a.speed_ticks)
-            sess.shutdown("speed2")
+            sess.shutdown("speed1")
             T.metric("ticks_per_s_today_pattern", round(today, 1))
             T.metric("ticks_per_s_step_ticks", round(step, 1))
             T.metric("ticks_per_s_bare_run", round(bare, 1))

@@ -75,12 +75,15 @@ message that names the key.
 
 ## Finding the values for a new game
 
-Status of this section: it is written from the tool interfaces and from how the
-values were found for one game during development. The exact call sequences
-below were **not re-run since the fork was made game-agnostic** (they need a
-game); treat each as a procedure to adapt.
-All addresses are placeholders. The outputs (disassembly, memory) are the
+Status of this section: the procedure for steps 1, 2, 4 and 6 was run end to
+end, through the MCP server, on the fork's own test program; the calls and
+replies are in [the worked example](#a-worked-example-the-test-program) below,
+and you can repeat them with nothing but a build and a BIOS. The test program
+ignores the pad, so step 3 (the pad word and its latency) is written from how
+it was done for one commercial game and has not been re-run since the fork was
+made game-agnostic. On a real game the outputs (disassembly, memory) are the
 game's own code and data: keep them out of repositories ([LEGAL.md](LEGAL.md)).
+All addresses in the steps are placeholders.
 
 Start an instance with no profile and bring the game to a steady state (a menu
 or gameplay), then pause:
@@ -230,6 +233,137 @@ pcsx2_table {action: "read", path: "tables/t.tbl", max: 5}
 
 Then run the game tests with it ([TESTS.md](TESTS.md)); `test_game.py` checks
 tick stepping, determinism and probes against your game in about a minute.
+
+## A worked example: the test program
+
+The fork's test program ([TESTS.md](TESTS.md#the-test-program)) is a real,
+if tiny, PS2 program, so the procedure above can be followed on it and the
+answers checked against the profile that `build.py` writes next to it. The
+replies below are from one session through the MCP server (engine 0.7.0
+development build, macOS; shortened with `...`). The program is the fork's own
+code, so its disassembly may be shown here; a game's may not.
+
+```sh
+python3 agent/tests/testprog/build.py /path/to/out      # tp.elf, tp.sym, profile.json
+```
+
+**Launch without a profile, reach a steady state.** A directly booted ELF
+reports `kind: "elf"`; its "serial" is only the file's name, its CRC is real:
+
+```
+pcsx2_launch {iso: "/path/to/out/tp.elf", unlimited: true}
+pcsx2_raw {cmd: "hello"}
+  -> "game": {"running": true, "kind": "elf", "has_disc": false, "serial": "tp", "crc": "0xa342189b", ...}
+pcsx2_run {until: {vsyncs: 600}}
+  -> "stop": {"reason": "vsync", "pc": "0x0010012c", "vsync": 602, "tick": 0, "exact": true}
+```
+
+**Step 1, the loop's top.** The program never calls a function, so the stack
+walk has nothing to say (`pcsx2_get_backtrace` returned the current PC and the
+BIOS loader's frame). Disassembling around the PC of the vsync stop shows the
+wait it is sitting in and, right behind it, the jump that closes the loop:
+
+```
+pcsx2_disassemble {address: "0x00100114", count: 12}
+  0x00100114  lw    t6,(s3)
+  0x00100118  andi  t6, 0x0100
+  0x0010011c  bnez  t6, ->$0x00100114        <- an inner wait (a DMA transfer)
+  0x00100120  nop
+  0x00100124  li    t7, 0x8
+  0x00100128  sw    t7, 0x1000(s1)
+  0x0010012c  lw    t7, 0x1000(s1)           <- the PC of the vsync stop
+  0x00100130  andi  t7, 0x0008
+  0x00100134  beqz  t7, ->$0x0010012C        <- an inner wait (the vertical blank)
+  0x00100138  nop
+  0x0010013c  j     ->$0x0010008C            <- the back edge: the candidate
+  0x00100140  nop
+```
+
+Count the candidate and the two inner loops over 600 vsyncs:
+
+```
+pcsx2_probe {action: "add", pcs: ["0x0010008c", "0x00100114", "0x0010012c"], kind: "count"}
+pcsx2_run {until: {vsyncs: 600}}
+pcsx2_probe {action: "list", hit_only: true}
+  -> {"pc": "0x0010008c", "hits": 600, ...}          one per frame: the main-loop top
+     {"pc": "0x00100114", "hits": 18600, ...}        31 per frame: an inner loop
+     {"pc": "0x0010012c", "hits": 590106375, ...}    about a million per frame: the idle wait
+pcsx2_probe {action: "remove", all: true}
+```
+
+Check exactness: every stop reports the tick reason, that PC and `exact: true`,
+and one vsync passes per tick:
+
+```
+pcsx2_tick {pc: "0x0010008c"}
+pcsx2_run {until: {ticks: 1}}  -> "stop": {"reason": "tick", "pc": "0x0010008c", "vsync": 1202, "tick": 1, "exact": true}
+pcsx2_run {until: {ticks: 1}}  -> "stop": {"reason": "tick", "pc": "0x0010008c", "vsync": 1203, "tick": 2, "exact": true}
+pcsx2_run {until: {ticks: 1}}  -> "stop": {"reason": "tick", "pc": "0x0010008c", "vsync": 1204, "tick": 3, "exact": true}
+```
+
+**Step 2, the counters.** Three RAM dumps one tick apart (`pcsx2_mem {action:
+"read", space: "ee", addr: 0, len: 33554432, path: "ram0.bin"}`, then
+`pcsx2_run {until: {ticks: 1}}`, twice more), compared with the `plus_one.py`
+of step 2:
+
+```
+['0x1160', '0x101000', '0x101004']
+```
+
+Three words went up by one per tick. `0x1160` is below `0x00100000`: that is
+the BIOS kernel's memory, a counter of its own. The other two are the
+program's. A write watch says who writes one of them:
+
+```
+pcsx2_memwatch {action: "add", start: "0x00101000", len: 4, access: "w"}
+pcsx2_run {until: {ticks: 2}}
+pcsx2_memwatch {action: "log", since: 0, max: 20}
+  -> {"kind": "write", "pc": "0x00100094", "addr": "0x00101000", "size": 4, "old": "ac040000", "new": "ad040000", "tick": 5, ...}
+pcsx2_memwatch {action: "remove", all: true}
+```
+
+`0x00100094` is the third instruction of the main loop: that word is
+`loop_counter`. The other one, `0x00101004`, is the `vsync_counter` (the
+profile `build.py` wrote says the same; its writer is the interrupt handler).
+One thing to know: in this session a write watch was also set on the kernel's
+word `0x1160`, and the run then stopped early in kernel code with the reason
+`breakpoint`. Watch your game's own words, not the kernel's.
+
+**Step 4, words that change every tick.** The same three dumps, keeping the
+words that differ in each pair and are not the counters, found 14 words: nine
+in kernel memory (below `0x00100000`; several equal the program's values,
+because the kernel saves the interrupted program's registers), and in the
+program
+
+```
+0x101008  0x3b3b5383  0x09836306  0xbd255ead     no pattern: the generator's state (rng)
+0x10100c  0xda797e00  0x639901c6  0xd6b93a86     no pattern: the checksum (mix)
+0x101010  0x0000b3b9  0x00003d54  0x0000c6f2     16 bits, no pattern: the timer sample
+0x1014c0  0x3b3b5383  0x09836306  0xbd255ead     equal to 0x101008: a copy (the colour in the display list)
+0x101500  0x000012a8  0x000012ac  0x000012b0     +4 per tick: derived from the loop counter
+```
+
+A generator's state is the word whose next value depends only on itself: here
+`0x101008` (each value is the previous one times 1664525 plus 1013904223).
+
+**Step 6, verify.** Load the profile (the CRC is checked against the running
+ELF) and read its memory at two ticks:
+
+```
+pcsx2_profile {action: "load", path: "/path/to/out/profile.json"}
+  -> "loaded": {"crc": "0xa342189b", "tick": {"pc": "0x0010008c", "cpu": "ee"}, "memory": {"loop_counter": {"addr": "0x00101000", ...}, ...}}
+pcsx2_step_ticks {ticks: 1, reads: "profile"}
+  -> "stop": {"reason": "tick", "pc": "0x0010008c", "symbol": "loop_top", "exact": true}, "read_names": ["loop_counter", "vsync_counter", "rng", "mix", "timer", "band_rng"],
+     "reads": ["ad040000", "ad040000", "28b0f2f9", "6e4029e6", "8f500000", "28b0f2f9"]
+pcsx2_step_ticks {ticks: 1, reads: "profile"}
+  -> "reads": ["ae040000", "ae040000", "67d5d9d3", "2e4e51ab", "2ada0000", "67d5d9d3"]
+```
+
+`loop_counter` and `vsync_counter` each went up by one (the values are
+little-endian hex: `0x04ad`, `0x04ae`), and the stop names the symbol from the
+profile's symbol file. The watch table of step 6 was not run in this session;
+`test_game.py` checks a tick table on this program (60 rows, the counter
+consecutive).
 
 ## The profile is checked against the running game
 
