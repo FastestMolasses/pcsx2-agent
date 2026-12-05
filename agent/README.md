@@ -1,4 +1,4 @@
-# PCSX2 agent-debug fork
+# pcsx2-agent
 
 A fork of [PCSX2](https://github.com/PCSX2/pcsx2) (the PlayStation 2 emulator)
 with a debugging layer built for AI coding agents and scripts. It lets a program
@@ -28,9 +28,14 @@ image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md
 
 ## Status
 
-Built and run on **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**.
-Linux and Windows code paths exist in the launcher but are unverified; a native
-arm64 build was not attempted. Details: [docs/BUILD.md](docs/BUILD.md).
+Base: PCSX2 v2.9.217 ([docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md); states
+made on an earlier base load only with a build of that base). Built and run on
+**macOS on Apple Silicon, as an x86_64 build under Rosetta 2**; on this base
+`test_offline.py` 28/28, `test_sessions.py` 35/35, `test_bios.py`
+97/97 and `test_mcp.py` 22/22 pass, and the tests that need a game were not
+re-run ([docs/TESTS.md](docs/TESTS.md)). Linux and Windows code paths exist in
+the launcher but are unverified; a native arm64 build is not available.
+Details: [docs/BUILD.md](docs/BUILD.md).
 
 ## Quick start
 

@@ -1,7 +1,7 @@
 <!-- BEGIN agent-debug fork section (everything below the END marker is upstream PCSX2's file, unchanged) -->
-# Agent-debug fork: start here
+# pcsx2-agent: start here
 
-This repository is **PCSX2 plus an agent-debugging layer**: an in-emulator
+This repository is **pcsx2-agent: PCSX2 plus an agent-debugging layer**: an in-emulator
 DebugServer / AgentDebug engine, a Python client (`pcsx2dbg`) and an MCP server
 (59 tools) that let an agent drive any PS2 game deterministically (exact
 stepping per main-loop tick, per-tick tables, probes without observer effect,
@@ -42,7 +42,7 @@ No emulator needed to check the toolkit: `python3 agent/tests/test_offline.py`.
 
 | Doc | Read this when |
 |---|---|
-| [agent/README.md](agent/README.md) | first: overview, quick start, what is where |
+| [README.md](README.md), [agent/README.md](agent/README.md) | first: what this is and its status; overview, quick start, what is where |
 | [agent/docs/BUILD.md](agent/docs/BUILD.md) | building on a fresh machine; which platforms are verified |
 | [agent/docs/SETUP.md](agent/docs/SETUP.md) | BIOS, game, environment variables, Python client, MCP registration |
 | [agent/docs/PROFILES.md](agent/docs/PROFILES.md) | starting on a new game: profile schema, finding the main-loop top and the rest |

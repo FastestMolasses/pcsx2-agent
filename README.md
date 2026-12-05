@@ -1,33 +1,78 @@
-# PCSX2
+# pcsx2-agent
 
-> **This is a fork: PCSX2 with an agent-debugging layer.** It adds an in-emulator debug server, a Python client and an
-> MCP server so AI agents and scripts can drive and observe PS2 games deterministically. Start at
-> [AGENTS.md](AGENTS.md) (agents) or [agent/README.md](agent/README.md) (humans). It is an independent GPL-3 fork, not
-> affiliated with or endorsed by the PCSX2 team; no BIOS or game is included ([agent/docs/LEGAL.md](agent/docs/LEGAL.md)).
-> Everything below is upstream PCSX2's README, unchanged.
+A fork of the [PCSX2](https://github.com/PCSX2/pcsx2) PlayStation 2 emulator
+with a debugging layer built for AI coding agents: an in-emulator debug server,
+a Python client (`pcsx2dbg`) and an MCP server (59 tools) that let an agent
+drive any PS2 game deterministically and observe it without disturbing it.
+Nothing about any game is built in.
 
-![Windows Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/windows_build_matrix.yml?label=%F0%9F%96%A5%EF%B8%8F%20Windows%20Builds)
-![Linux Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/linux_build_matrix.yml?label=%F0%9F%90%A7%20Linux%20Builds)
-![MacOS Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/macos_build_matrix.yml?label=%F0%9F%8D%8E%20MacOS%20Builds)
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/1f7c0d75fec74d6daa6adb084e5b4f71)](https://app.codacy.com/gh/PCSX2/pcsx2/dashboard?utm_source=github.com&utm_medium=referral&utm_content=PCSX2/pcsx2&utm_campaign=Badge_Grade)
-[![Discord Server](https://img.shields.io/discord/309643527816609793?color=%235CA8FA&label=PCSX2%20Discord&logo=discord&logoColor=white)](https://discord.com/invite/TCz3t9k)
+## What an agent can do with it
 
-PCSX2 is a free and open-source PlayStation 2 (PS2) emulator. Its purpose is to emulate the PS2's hardware, using a combination of MIPS CPU [Interpreters](<https://en.wikipedia.org/wiki/Interpreter_(computing)>), [Recompilers](https://en.wikipedia.org/wiki/Dynamic_recompilation) and a [Virtual Machine](https://en.wikipedia.org/wiki/Virtual_machine) which manages hardware states and PS2 system memory. This allows you to play PS2 games on your PC, with many additional features and benefits.
+- Step exactly: run to a vsync, a PC, or the Nth pass of the game's main loop
+  (a "tick"); step one tick with pad input and memory reads in one request.
+- Record per-tick memory tables; arm count/log probes and memory watches that
+  have no observer effect.
+- Capture frame stores (every frame's memory, hashes and inputs), query them
+  offline, and find the first frame where two runs diverge.
+- Read the GS exactly (displayed field, VRAM, GS dumps); tap the audio in
+  emulated time.
+- Save exact states and in-memory checkpoints, rewind to any recorded frame,
+  and replay input tick for tick.
+- Pull and re-insert memory cards deterministically, and read their status.
+- Run hidden, headless instances on scratch data, under a run lock, with owner
+  records so an agent stops only what it started.
 
-## Project Details
+## Quick start
 
-PCSX2 has been in development for more than 20 years. Past versions could only run a few public domain game demos, but newer versions can run most games at full speed, including popular titles such as Final Fantasy X and Devil May Cry 3. Visit the [PCSX2 compatibility list](https://pcsx2.net/compat/) to check the latest compatibility status of games (with more than 2500 titles tested).
+1. **Clone and build** (branch `agent-debug`; macOS steps, about 40 minutes):
+   [agent/docs/BUILD.md](agent/docs/BUILD.md).
+2. **Supply your own BIOS**, dumped from your console, as a folder path in
+   `PCSX2_AGENT_BIOS_DIR`: [agent/docs/SETUP.md](agent/docs/SETUP.md).
+3. **Install the Python client** (Python 3.10+) and check it without an emulator:
+   `python3 -m venv .venv && .venv/bin/pip install -e agent/python && .venv/bin/python agent/tests/test_offline.py`
+4. **Register the MCP server** with that interpreter and your BIOS folder
+   (command and `.mcp.json` form: [agent/docs/SETUP.md](agent/docs/SETUP.md#5-mcp-server)).
+5. **First calls**, BIOS only (the tested path): `pcsx2_launch {bios_only: true}`,
+   `pcsx2_run {until: {vsyncs: 300}}`, `pcsx2_gs {action: "field", path: "now.png"}`,
+   `pcsx2_shutdown {all: true}`. Then your game: `pcsx2_launch {iso, profile}` and
+   `pcsx2_step_ticks`, with a small JSON profile per game
+   ([agent/docs/PROFILES.md](agent/docs/PROFILES.md)). Rules: [AGENTS.md](AGENTS.md).
 
-Installers and binaries for both stable and nightly builds are available from [our website](https://pcsx2.net/downloads/).
+## Status
 
-## System Requirements
+- **Base**: PCSX2 v2.9.217. Save states and recordings made on an earlier base
+  load only with a build of that base (branch `base/v2.9.114`;
+  [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
+- **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
+  build under Rosetta 2. On this base: `test_offline.py` 28/28,
+  `test_sessions.py` 35/35, `test_bios.py` 97/97, `test_mcp.py` 22/22 (BIOS
+  boot, no game).
+- **Platform risk**: that configuration depends on Rosetta 2, which Apple plans
+  to phase out, and the layer lives in the x86-64 recompilers, so there is no
+  native arm64 path yet ([agent/docs/ROADMAP.md](agent/docs/ROADMAP.md)).
+- **Untested**: Linux, Windows and Intel Macs (never built or run); the tests
+  that need a game were not re-run since the fork was made game-agnostic, nor
+  on this base.
+- **Known issues and gaps**: [agent/docs/ROADMAP.md](agent/docs/ROADMAP.md),
+  [agent/docs/TROUBLESHOOTING.md](agent/docs/TROUBLESHOOTING.md).
 
-PCSX2 supports Windows, Linux, and Mac platforms. Our [setup documentation page](https://pcsx2.net/docs/setup/requirements) contains additional details on software and hardware requirements.
+## Documentation
 
-Please note that a BIOS dump from a legitimately-owned PS2 console is required to use the emulator. For more information, visit [this page](https://pcsx2.net/docs/setup/bios/).
+- [AGENTS.md](AGENTS.md): agents start here (rules, quick start, doc index).
+- [agent/README.md](agent/README.md): overview, Python example, what is where.
+- [agent/docs/](agent/docs/): build, setup, profiles, recipes, tool and
+  protocol reference, determinism, formats, tests, upstream sync, legal.
 
-## Contributing / Building
+## Upstream and legal
 
-PCSX2 supports translation into other languages using [Crowdin](https://crowdin.com/project/pcsx2-emulator).
-
-See the [Contribution Guide](https://pcsx2.net/docs/contributing/) for more info on how to contribute.
+- This is PCSX2 plus the agent layer. For the emulator itself (features,
+  compatibility, official builds) see [PCSX2](https://github.com/PCSX2/pcsx2)
+  and <https://pcsx2.net>.
+- An independent fork, **not affiliated with or endorsed by the PCSX2 team**.
+  Report problems with this fork on this fork's repository, never to upstream.
+- Licences: the emulator, including the engine in `pcsx2/DebugTools/`, is
+  GPL-3.0+ (`COPYING.GPLv3`); the `agent/` folder (Python client, MCP server,
+  tests, docs) is MIT, except one build script that wraps an upstream script
+  ([agent/docs/LEGAL.md](agent/docs/LEGAL.md)).
+- **No BIOS and no games are included.** You need a BIOS dumped from your own
+  console and your own legally obtained games.
