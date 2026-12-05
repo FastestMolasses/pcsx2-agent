@@ -22,6 +22,11 @@ class Table:
         self.path = Path(path)
         self.schema = json.loads(Path(str(self.path) + ".json").read_text())
         raw = self.path.read_bytes()[:HEADER]
+        if len(raw) < HEADER:
+            # The engine writes a table in the background while it is armed.
+            raise ValueError(f"the watch table {self.path} is still being written (its file has no complete header "
+                             "yet): remove the table first (pcsx2_table {action:'remove', name}; table_remove), the "
+                             "file is complete when that returns")
         if raw[:8] != b"PXTBL001":
             raise ValueError(f"not a watch table: {self.path}")
         (self.version, self.row_size, self.n_spans, self.schema_len, self.trigger,

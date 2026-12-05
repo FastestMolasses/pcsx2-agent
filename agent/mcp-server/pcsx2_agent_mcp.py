@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "python"))
 
-from pcsx2dbg import __version__, inputs as input_logs, pxfs, states, symbols  # noqa: E402
+from pcsx2dbg import __version__, discover as profile_discover, inputs as input_logs, pxfs, states, symbols  # noqa: E402
 from pcsx2dbg.audio import AudioTap  # noqa: E402
 from pcsx2dbg.client import AgentDebugError, Client, EmulatorBusy, EmulatorGone, compatibility  # noqa: E402
 from pcsx2dbg.launcher import DEFAULT_LOCK, DEFAULT_SCRATCH, LaunchConfig, LaunchError, Session  # noqa: E402
@@ -53,7 +53,8 @@ INSTRUCTIONS = """\
 PCSX2 agent debugger: a PCSX2 fork with a DebugServer inside the emulator, for driving any PS2 game
 deterministically (exact stepping, per-tick tables, probes, frame stores, GS and audio taps, exact replays).
 No game is built in: the human supplies a BIOS folder (PCSX2_AGENT_BIOS_DIR), a disc image and a per-game
-PROFILE (JSON: the tick PC = main-loop top, named memory, symbols; pcsx2_help {topic:"profiles"}).
+PROFILE (JSON: the tick PC = main-loop top, named memory, symbols; pcsx2_help {topic:"profiles"}). A new game
+has none: run it to a menu or to gameplay, then pcsx2_profile {action:"discover"} proposes a draft with evidence.
 Instances: every tool acts on an instance (parameter `instance`; default: the current one) unless its
 description says otherwise, so call pcsx2_launch or pcsx2_attach first.
 Rules: start emulators only with pcsx2_launch (hidden, scratch data, run lock, lease); one emulator user at a
@@ -385,7 +386,18 @@ def t_profile(a):
     if act == "unload":
         BRIDGE.profile = None
         return {"profile": None}
-    raise ValueError("action: load | show | check | apply | read | unload")
+    if act == "discover":
+        name, c = BRIDGE.client(a.get("instance"))
+        root = BRIDGE.root(name)
+        if root is None:
+            raise ValueError("discover writes its draft and evidence under the instance root, and this instance "
+                             "reports none: launch the game with pcsx2_launch")
+        kw = {k: v for k, v in _pick(a, "states", "verify_ticks", "buttons", "hold_ticks", "skip", "wide",
+                                     "restore").items() if v is not None}
+        if a.get("port") is not None:
+            kw["port"] = int(a["port"])
+        return profile_discover.discover(c, root, out=str(a.get("out") or "discover"), **kw)
+    raise ValueError("action: load | show | check | apply | read | unload | discover")
 
 
 def t_run_wait(a):
@@ -860,10 +872,16 @@ TOOLS = [
      "the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that "
      "comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 "
      "bytes); show; unload. load, show and unload work without an instance. With a profile loaded, "
-     "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'.",
-     obj({"action": enum("load", "show", "check", "apply", "read", "unload"),
+     "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover, with the "
+     "game in a menu or in gameplay, proposes one in about a minute (tick PC verified by stepping, counters, pad "
+     "word and latency by pressing two buttons, RNG), each value with evidence and a confidence; it writes "
+     "profile.draft.json and evidence.json under the root and applies nothing. Review the draft, then load it.",
+     obj({"action": enum("load", "show", "check", "apply", "read", "unload", "discover"),
           "path": d("default PCSX2_AGENT_PROFILE", **S), "apply": B, "symbols": B, "reset": B, "names": ARR,
-          "allow_profile_mismatch": B})),
+          "allow_profile_mismatch": B,
+          "states": d("discover: .p2s files of other moments of the game, to verify the tick in", **ARR),
+          "buttons": d("discover: two buttons (default l2, r2)", **ARR), "port": N, "verify_ticks": N,
+          "skip": d("discover: counters, pad, rng", **ARR), "wide": B, "out": S})),
     # ---------------------------------------------------------------- run control
     ("pcsx2_run", t_run,
      "Run until a condition, in one request. until {vsyncs:N} stops exactly at the Nth vsync; {ticks:N} at the Nth "

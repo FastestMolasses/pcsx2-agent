@@ -83,6 +83,9 @@ def main():
              {k: r.get(k) for k in ("versions", "game")} if not err else r)
         err, r = m.tool("pcsx2_run", until={"vsyncs": 60})
         T.ok("run 60 vsyncs", not err and r["stop"]["reason"] == "vsync", r)
+        err, r = m.tool("pcsx2_profile", action="discover")
+        T.ok("profile discover on a BIOS boot is refused and says what to do first", err
+             and "no game is running" in str(r) and "pcsx2_run" in str(r), r)
         err, r = m.tool("pcsx2_tick", pc=0x80000200)
         err, r = m.tool("pcsx2_step_ticks", ticks=2, pad={"buttons": 0x4000}, reads=[[0x80000200, 4]],
                         read_format="base64", hash=["ee_ram"])

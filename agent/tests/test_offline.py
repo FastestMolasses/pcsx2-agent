@@ -16,6 +16,9 @@
     this process): relative paths resolve against the root that instance
     reports, or fail with a message that says what to pass; the audio analysis
     writes its per-vsync table; a symbol build says whether it loaded;
+  * profile discover's pure parts: the code scan (loop heads, back edges,
+    function entries) on a hand-assembled program, the once-per-frame groups,
+    the ranking, the linear congruential fit, the pad roles, the draft;
   * one version number: the package, the MCP server and the engine's build
     input agree, and the compatibility rule gives the documented answers.
 
@@ -531,6 +534,104 @@ def timing_checks(T: Checks, tmp: Path):
         T.ok("profile timing.probe_blocks: another value is refused", "probe_blocks" in str(e), str(e))
 
 
+def discover_checks(T: Checks, tmp: Path):
+    """profile discover without an emulator: everything that is a pure function of evidence."""
+    import struct
+    from pcsx2dbg import discover as D
+    base = D.RAM_LO
+    # A page of code: main with `top: jal f; nop; j top; nop`, a `while` loop whose
+    # test is at the bottom, a do-while, and f ending in `jr ra`.
+    words = [0] * 1024
+
+    def put(addr, w):
+        words[(addr - base) // 4] = w
+
+    def br(op, rs, rt, at, to):
+        return (op << 26) | (rs << 21) | (rt << 16) | (((to - at - 4) >> 2) & 0xFFFF)
+
+    put(base + 0x10, (3 << 26) | ((base + 0x200) >> 2))            # top: jal f
+    put(base + 0x18, (2 << 26) | ((base + 0x10) >> 2))             # j top (unconditional back edge)
+    put(base + 0x40, br(5, 4, 0, base + 0x40, base + 0x30))        # bne a0, zero, 0x30 (conditional back edge)
+    put(base + 0x60, br(4, 0, 0, base + 0x60, base + 0x50))        # beq zero, zero, 0x50 (`b`: unconditional)
+    put(base + 0x70, br(4, 4, 5, base + 0x70, base + 0x90))        # a forward branch: not a loop head
+    put(base + 0x204, 0x03E00008)                                  # f: ... jr ra
+    ram = struct.pack("<1024I", *words) + bytes(3 * 4096) + struct.pack("<1024I", *([0x0C000000 | ((base + 0x200) >> 2)] * 1024))
+    sc = D.scan_code(ram, base)
+    T.ok("discover scan: loop heads with their back edges (conditional or not), function entries, code pages only",
+         sc["heads"] == {base + 0x10: [(base + 0x18, False)], base + 0x30: [(base + 0x40, True)],
+                         base + 0x50: [(base + 0x60, False)]}
+         and sc["entries"] == {base + 0x200} and sc["code_pages"] == 1 and sc["ranges"] == [[f"0x{base:08x}", f"0x{base + 4096:08x}"]],
+         {k: sc[k] for k in ("heads", "entries", "code_pages", "ranges")})
+    T.ok("discover scan wide: every page that is not empty counts as code", D.scan_code(ram, base, wide=True)["code_pages"] == 2)
+    # Groups: 30 PCs once per frame at 30 fps (30 and 60 hits in 60 and 120 vsyncs), 5 once per vsync, a hot one.
+    h1 = {0x1000 + 4 * i: 30 for i in range(30)} | {0x2000 + 4 * i: 60 for i in range(5)} | {0x3000: 5000, 0x3004: 31}
+    h2 = {0x1000 + 4 * i: 60 for i in range(30)} | {0x2000 + 4 * i: 120 for i in range(5)} | {0x3000: 9000, 0x3004: 59}
+    g = D.frame_groups(h1, h2, 60, 120)
+    T.ok("discover groups: the largest group of equally frequent code first, within one hit, whatever the frame rate",
+         [(x["hits"], x["pcs"], x["per_vsync"]) for x in g] == [([30, 60], 31, 0.5), ([60, 120], 5, 1.0)], g)
+    T.ok("discover groups: nothing at a steady rate gives no group", D.frame_groups({1: 5000}, {1: 9000}, 60, 120) == [])
+    # Ranking: the loop that never leaves and has the most once-per-frame code under it wins.
+    mk = lambda pc, **kw: {"pc": pc, "kind": "loop", "group": 0, "sp_constant": True, "hits_detail": 24, "back_taken": 24,  # noqa: E731
+                           "entered_by_back_edge": True, "never_left": True, "left": 0, **kw}
+    cands = [mk(0x100, stack_mates=40, sp=0x1F00000), mk(0x200, stack_mates=170, sp=0x1FFF000),
+             mk(0x300, stack_mates=400, sp=0x1FFF000, never_left=False, left=24),
+             {"pc": 0x400, "kind": "function", "group": 0, "sp_constant": True, "stack_mates": 175, "sp": 0x1FFF000}]
+    r = D.rank_tick_candidates(cands)
+    T.ok("discover ranking: a never-leaving loop over a one-pass `while`, more code underneath over less, a "
+         "function entry last; every candidate says why",
+         [x["pc"] for x in r] == [0x200, 0x100, 0x300, 0x400] and all(x["why"] for x in r)
+         and "never left" in r[0]["why"][1] and "left again 24 times" in r[2]["why"][1], [(x["pc"], x["score"]) for x in r])
+    x = [1]
+    for _ in range(6):
+        x.append((x[-1] * 1664525 + 1013904223) & 0xFFFFFFFF)
+    T.ok("discover lcg: the multiplier and increment are solved from consecutive values or (old, new) writes; a "
+         "counter, noise and too few values are not a generator",
+         D.lcg_fit(x) == (1664525, 1013904223) and D.lcg_fit_pairs(list(zip(x, x[1:]))) == (1664525, 1013904223)
+         and D.lcg_fit([5, 6, 7, 8, 9]) is None and D.lcg_fit([3, 99, 7, 1234, 5]) is None and D.lcg_fit(x[:3]) is None)
+    role = lambda p, r: D._role({"clean": True, "press": [bool(int(c)) for c in p], "release": [bool(int(c)) for c in r]})  # noqa: E731
+    T.ok("discover pad roles: held (with its latency), pressed edge, released edge, and noise is none",
+         role("01111111", "10000000") == ("held", 2) and role("00111111", "11000000") == ("held", 3)
+         and role("01000000", "00000000") == ("pressed", 2) and role("00000000", "01000000") == ("released", 2)
+         and role("01011010", "00000000") is None and role("01111111", "11111111") is None
+         and role("00000000", "00000000") is None)
+    T.ok("discover buttons: names and one-bit masks; anything else says what is allowed",
+         D.button_mask("L2") == 0x0100 and D.button_mask("0x4000") == 0x4000 and D.button_mask(8) == 8
+         and _raises(lambda: D.button_mask("fire"), D.DiscoverError, "one-bit libpad mask")
+         and _raises(lambda: D.button_mask(0x4100), D.DiscoverError, "one-bit libpad mask"))
+    ev = {"version": "9.9.9", "game": {"kind": "disc", "serial": "SLUS-00000", "crc": "0x12345678"},
+          "tick": {"chosen": {"pc": "0x00100010", "confidence": "high"}},
+          "memory": {"loop_counter": [{"addr": "0x00200000", "confidence": "high"}, {"addr": "0x00200040", "confidence": "low"}],
+                     "vsync_counter": [], "rng": {"candidates": [{"addr": "0x00200020", "confidence": "low", "evidence": "e"}]}},
+          "pad": {"found": True, "port": 0, "latency_ticks": 3, "confidence": "high",
+                  "words": [{"addr": "0x00200010", "role": "held", "form": "byteswapped", "polarity": "active_high"}]}}
+    d = D.build_draft(ev)
+    (tmp / "draft.json").write_text(json.dumps(d))
+    pr = Profile.load(tmp / "draft.json")
+    T.ok("discover draft: a valid profile marked as a draft, with the game's serial and crc, only what was found, "
+         "and the confidence of every value",
+         pr.tick_pc == 0x00100010 and pr.serial == "SLUS-00000" and pr.crc == 0x12345678 and list(pr.memory) == ["loop_counter", "pad", "rng"]
+         and pr.pad == {"port": 0, "latency_ticks": 3, "memory": "pad"} and pr.extra["draft"] is True
+         and pr.extra["discover"]["confidence"] == {"tick.pc": "high", "memory.loop_counter": "high", "memory.pad": "high",
+                                                    "pad.latency_ticks": "high", "memory.rng": "low"}
+         and "DRAFT" in pr.name and pr.summary().get("draft") is True, d)
+    T.ok("discover draft: no verified tick PC, no draft; an ELF booted directly gets the crc alone",
+         D.build_draft({"tick": {"chosen": None}}) is None
+         and "serial" not in D.build_draft({"game": {"kind": "elf", "serial": "tp", "crc": "0xa342189b"},
+                                            "tick": {"chosen": {"pc": "0x0010008c", "confidence": "medium"}}}))
+    sm = D.summarize(ev)
+    T.ok("discover summary: the short form names each proposal or says it was not found",
+         sm["tick"]["pc"] == "0x00100010" and sm["loop_counter"] == {"addr": "0x00200000", "confidence": "high", "candidates": 2}
+         and sm["vsync_counter"] == {"found": False} and sm["pad"]["latency_ticks"] == 3 and sm["rng"]["addr"] == "0x00200020", sm)
+
+
+def _raises(fn, exc, text: str) -> bool:
+    try:
+        fn()
+    except exc as e:
+        return text in str(e)
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scratch", type=Path, help="a new private folder (default: a temporary one)")
@@ -543,7 +644,7 @@ def main() -> int:
     T = Checks()
     try:
         for fn in (profile_checks, symbol_checks, version_checks, launcher_checks, mcp_checks, attached_checks,
-                   timing_checks):
+                   timing_checks, discover_checks):
             try:
                 fn(T, tmp)
             except Exception as e:  # noqa: BLE001

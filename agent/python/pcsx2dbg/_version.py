@@ -9,7 +9,7 @@ The emulator's build reads this file (pcsx2/CMakeLists.txt) for the engine's
 and record every change in agent/docs/CHANGELOG.md.  The compatibility rule
 between the three is in agent/docs/API.md ("Versions").
 """
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 # The upstream PCSX2 release this tree is based on, and that release's commit
 # (agent/docs/UPSTREAM_SYNC.md: change both lines when the base moves).  The

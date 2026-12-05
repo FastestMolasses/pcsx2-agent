@@ -5,6 +5,34 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## 0.9.0 (2026-12-05): profile discover
+
+**`profile discover`: a draft profile for a new game.** `pcsx2_profile
+{action:"discover"}` (Python `pcsx2dbg.discover.discover(client, root)`,
+command line `python3 -m pcsx2dbg.discover`) runs the procedure of
+[PROFILES.md](PROFILES.md) against a game that is in a menu or in gameplay
+and proposes, each with evidence and a confidence: the tick PC (count probes
+on every loop head and function entry, the once-per-frame group, each loop's
+back edge and stack pointer, then verification by stepping 300 ticks in the
+current state and in every state given); `loop_counter` and `vsync_counter`
+(+1 per tick, told apart by the writer's stack and the place in the frame);
+the pad word, its role (held or edge-triggered), bit order and
+`pad.latency_ticks` (two buttons pressed, held and released from a
+checkpoint); and a linear congruential generator. It writes
+`profile.draft.json` and `evidence.json` under the instance root and applies
+nothing: the machine state, the tick PC, probes and write watches are put
+back. The engine is unchanged by this; it uses probes, write watches,
+`step_ticks` and checkpoints as they were. Results on the test program and on
+one commercial game: [PROFILES.md](PROFILES.md#the-automated-way-profile-discover).
+
+- `Profile.summary()` and `pcsx2_profile {action:"load"}` show `draft: true`
+  for a profile with `extra.draft`.
+- New test `agent/tests/test_discover.py`; `test_offline.py` checks the pure
+  parts (code scan, groups, ranking, generator fit, pad roles, the draft).
+- Fixed: reading a watch table that is still armed said "not a watch table";
+  it now says to remove the table first. PROFILES.md's step 6 showed that
+  order and is corrected.
+
 ## 0.8.0 (2026-12-05): arming the tick PC no longer changes timing
 
 **Timing (changed).** Until 0.7.x an armed stop probe (the tick PC, a `stop`

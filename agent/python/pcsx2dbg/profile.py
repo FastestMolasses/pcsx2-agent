@@ -193,7 +193,9 @@ class Profile:
                            for n, m in self.memory.items()},
                 "pad": self.pad, "symbols": [{**e, "path": str(e["path"])} for e in self.symbols],
                 "timing": {"probe_blocks": self.probe_blocks} if self.probe_blocks else None,
-                "extra_keys": sorted(self.extra)}
+                "extra_keys": sorted(self.extra),
+                # Written by `profile discover` and not yet reviewed (PROFILES.md): remove extra.draft once it is.
+                **({"draft": True} if self.extra.get("draft") is True else {})}
 
     # ---------------------------------------------------------------- the running game
     def check_game(self, hello: dict) -> dict:

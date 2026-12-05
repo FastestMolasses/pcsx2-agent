@@ -71,7 +71,6 @@ meaning outside the emulator version that wrote it.
 | Item | Today |
 |---|---|
 | Read the game's serial from a `.p2s` without loading it, so that a state for another game is refused before the load | `pcsx2_state {action:"info"}` / `pcsx2dbg.states.state_info` read the file's save-state version and say whether the build loads it; the serial is inside a compressed entry and is not read |
-| A `profile discover` helper that automates the [PROFILES.md](PROFILES.md) procedures (main-loop top, frame counter, pad block, pad latency) | the procedures are manual, and they are the first hour of every new game |
 
 ## Engine
 
