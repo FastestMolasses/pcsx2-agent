@@ -70,6 +70,10 @@ same as `run` + `hash_regions`.
 | EE-thread stall per frame (hash-only) | p50 0.54 ms, p99 0.59 ms, max 1.2 ms |
 | Queue backpressure waits, dropped data | 0 and 0 in every run (`run.json`: `queue_wait_ms_total`, `dropped`) |
 
+`capture_start` plans with higher figures than these (32 KiB per frame, 48 KiB
+per field, a tenth of the regions per keyframe, 8 MiB per state) and a margin
+of one half, because busy scenes write more ([API.md](API.md#the-disk-budget-of-a-capture-070)).
+
 A 600-frame capture with fields and a state every 60 frames was about 40 MB
 plus 10 states of about 3.7 MB. Scenes with more memory traffic and with
 sound write more per frame.

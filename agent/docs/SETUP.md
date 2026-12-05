@@ -91,7 +91,7 @@ argument). Only the BIOS folder is required.
 | `PCSX2_AGENT_RETAIN_SCRATCH` | `1`: keep each instance's data folder after shutdown (minus the BIOS copies), for debugging; `sessions clean` removes it later | off |
 | `PCSX2_AGENT_LOCK` | the run lock (a directory) shared by everything that runs the emulator | `<temp dir>/pcsx2-agent.lock` |
 | `PCSX2_AGENT_SCRATCH_BASES` | more scratch bases for `sessions list` to scan (`os.pathsep` separated) | none |
-| `PCSX2_AGENT_MIN_FREE_GB` | this machine's free-disk floor for captures, in GiB: the Python client and the MCP bridge add it to a `capture_start` that names no `min_free_gb` | the engine's own default, 20 |
+| `PCSX2_AGENT_MIN_FREE_GB` | this machine's free-disk floor for captures, in GiB: the Python client and the MCP bridge add it to a `capture_start` that names no `min_free_gb` | the engine's own default, 2 |
 | `PCSX2_AGENT_REPLY_SLACK_S` | MCP bridge: how long past a tool's `timeout_s` it waits for the reply before it reports the emulator as busy | 30 |
 | `PCSX2_AGENT_OWNER_LABEL` | the name recorded as a session's owner | the script's name |
 | `PCSX2_AGENT_PROTECTED` | more folders that must never be used as scratch or keep root and never deleted from (`os.pathsep` separated) | PCSX2's own data folders are always protected |

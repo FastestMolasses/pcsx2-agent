@@ -288,7 +288,7 @@ namespace AgentDebug
 		bool xorCodec = true;
 		int zlevel = 1;
 		bool fields = false;
-		u64 maxFrames = 0, maxBytes = 8ull << 30, minFree = 20ull << 30;
+		u64 maxFrames = 0, maxBytes = 8ull << 30, minFree = DEFAULT_MIN_FREE;
 		u64 frame = 0;        // next frame index (CPU thread)
 		u64 lastKey = 0;
 		bool forceKey = false;
@@ -1228,13 +1228,70 @@ namespace AgentDebug
 		finishCapture(std::move(cap));
 	}
 
+	// ============================================================ disk budget (0.7.0)
+	// What a capture is expected to write, from planning figures: about six
+	// times what static screens measured for the per-frame part, and the
+	// measured sizes for keyframes and states (agent/docs/PERFORMANCE.md).
+	// Scenes differ, so the check below adds a margin of one half on top.
+	struct CaptureEstimate
+	{
+		u64 perFrame = 0; // delta records (+ one compressed field)
+		u64 keyframe = 0; // every region in full, compressed
+		u64 state = 0;    // one save state
+		u64 average = 0;  // per frame, keyframes and states spread over their intervals
+		u64 total = 0;    // for max_frames frames; 0 when the capture is unbounded
+		u64 need = 0;     // total with its margin, capped by what max_bytes allows
+	};
+
+	static CaptureEstimate estimateCapture(const Capture& c, u64 regionBytes)
+	{
+		CaptureEstimate e;
+		e.perFrame = c.contents ? 32 * 1024 : 2 * 1024;
+		if (c.fields)
+			e.perFrame += 48 * 1024;
+		e.keyframe = c.contents ? regionBytes / 10 : (regionBytes / PAGE) * 8;
+		e.state = c.stateEvery ? (8ull << 20) : 0;
+		const u64 keyEvery = std::max<u32>(1, c.keyEvery);
+		e.average = e.perFrame + e.keyframe / keyEvery + (c.stateEvery ? e.state / c.stateEvery : 0);
+		if (c.maxFrames)
+		{
+			const u64 keys = (c.maxFrames + keyEvery - 1) / keyEvery;
+			const u64 states = c.stateEvery ? (c.maxFrames + c.stateEvery - 1) / c.stateEvery : 0;
+			e.total = c.maxFrames * e.perFrame + keys * e.keyframe + states * e.state;
+			e.need = e.total + e.total / 2;
+			if (c.maxBytes) // max_bytes bounds the frame data; states are written beside it
+				e.need = std::min(e.need, c.maxBytes + states * e.state + states * e.state / 2);
+		}
+		return e;
+	}
+
+	static void writeDiskBudget(JW& w, const Capture& c, const CaptureEstimate& e, u64 freeNow)
+	{
+		w.key("disk");
+		w.beginObject();
+		const bool known = freeNow != FREE_DISK_UNKNOWN;
+		w.kv("free_known", known);
+		if (known)
+			w.kv("free_bytes", static_cast<unsigned long long>(freeNow));
+		w.kv("floor_bytes", static_cast<unsigned long long>(c.minFree));
+		w.kv("bytes_per_frame_estimate", static_cast<unsigned long long>(e.average));
+		w.kv("estimate_bytes", static_cast<unsigned long long>(e.total));
+		w.kv("need_bytes", static_cast<unsigned long long>(e.need));
+		if (known)
+			w.kv("room_frames", static_cast<unsigned long long>(
+				freeNow > c.minFree ? (freeNow - c.minFree) / std::max<u64>(1, e.average + e.average / 2) : 0));
+		w.kv("bounded", c.maxFrames != 0);
+		w.endObject();
+	}
+
 	// ============================================================ commands
 	std::string Cmd_CaptureStart(const JV& req, std::string*)
 	{
 		if (!VMValid())
 			return ReplyError("no VM");
+		const bool dryRun = req.get("dry_run") && req.get("dry_run")->b;
 		std::lock_guard<std::mutex> life(s_capLifecycle);
-		if (s_cap)
+		if (s_cap && !dryRun)
 			return ReplyError("a capture is already active (capture_stop first)");
 		const JV* d = req.get("dir");
 		if (!d || !d->isString())
@@ -1249,8 +1306,6 @@ namespace AgentDebug
 			if (!res.empty())
 				return ReplyError("dir exists and is not empty: " + dir);
 		}
-		if (!EnsureDirectory(dir, &err))
-			return ReplyError(err);
 
 		auto cap = std::make_unique<Capture>();
 		Capture& c = *cap;
@@ -1329,26 +1384,68 @@ namespace AgentDebug
 			m->toU64(&c.maxBytes);
 		if (const JV* m = req.get("min_free_gb"))
 		{
-			double gb = 20;
+			double gb = static_cast<double>(DEFAULT_MIN_FREE) / (1ull << 30);
 			m->toDouble(&gb);
 			c.minFree = static_cast<u64>(std::clamp(gb, 0.0, 1048576.0) * (1ull << 30));
 		}
-		if (c.minFree)
+		// The disk budget.  Two rules, both before anything is written: free space
+		// must be above the floor (min_free_gb; the capture also stops when free
+		// space falls under it), and a capture that names its length (max_frames)
+		// must fit above the floor with its margin.  A capture without max_frames
+		// runs until max_bytes or the floor stops it.
+		u64 regionBytes = 0;
+		for (const auto& rs : c.regions)
+			regionBytes += rs.def->size;
+		const CaptureEstimate est = estimateCapture(c, regionBytes);
+		const u64 freeNow = FreeDiskBytes(dir);
+		std::string refusal;
+		if (freeNow != FREE_DISK_UNKNOWN)
 		{
-			// Say the numbers and the way out: the floor is a safety margin for the
-			// machine, and a capture of a known size may lower it for itself.
-			const u64 freeNow = FreeDiskBytes(dir);
-			if (freeNow != FREE_DISK_UNKNOWN && freeNow < c.minFree)
+			const double gib = static_cast<double>(1ull << 30);
+			char msg[640];
+			if (c.minFree && freeNow < c.minFree)
 			{
-				char msg[320];
 				std::snprintf(msg, sizeof(msg),
 					"not enough free disk space: %.1f GiB free on the volume of the write root, and the capture's "
 					"floor (min_free_gb) is %.1f GiB. Free space, or pass a lower min_free_gb (it also stops the "
 					"capture when free space falls under it; max_bytes and max_frames bound its size)",
-					static_cast<double>(freeNow) / (1ull << 30), static_cast<double>(c.minFree) / (1ull << 30));
-				return ReplyError(msg);
+					freeNow / gib, c.minFree / gib);
+				refusal = msg;
+			}
+			else if (c.maxFrames && freeNow < c.minFree + est.need)
+			{
+				const u64 fit = (freeNow - c.minFree) / std::max<u64>(1, est.average + est.average / 2);
+				std::snprintf(msg, sizeof(msg),
+					"not enough free disk space for this capture: %.2f GiB free on the volume of the write root; "
+					"%llu frames are estimated at %.2f GiB (about %llu KiB per frame with keyframe_every %u and "
+					"state_every %u), and with a margin of one half and the %.1f GiB floor (min_free_gb) that needs "
+					"%.2f GiB. About %llu frames fit. Lower max_frames, raise keyframe_every and state_every, turn "
+					"fields or contents off, free space, or leave max_frames out to capture until the floor stops it",
+					freeNow / gib, static_cast<unsigned long long>(c.maxFrames), est.total / gib,
+					static_cast<unsigned long long>(est.average / 1024), c.keyEvery, c.stateEvery, c.minFree / gib,
+					(c.minFree + est.need) / gib, static_cast<unsigned long long>(fit));
+				refusal = msg;
 			}
 		}
+		if (dryRun)
+		{
+			JW w;
+			w.beginObject();
+			w.kv("ok", true);
+			w.kv("dry_run", true);
+			w.kv("would_start", refusal.empty() && !s_cap);
+			if (!refusal.empty())
+				w.kv("refusal", refusal);
+			else if (s_cap)
+				w.kv("refusal", "a capture is already active (capture_stop first)");
+			writeDiskBudget(w, c, est, freeNow);
+			w.endObject();
+			return w.take();
+		}
+		if (!refusal.empty())
+			return ReplyError(refusal);
+		if (!EnsureDirectory(dir, &err))
+			return ReplyError(err);
 		u64 threads = 4;
 		if (const JV* t = req.get("hash_threads"))
 			t->toU64(&threads);
@@ -1392,6 +1489,7 @@ namespace AgentDebug
 		w.kv("contents", c.contents);
 		w.kv("fields", c.fields);
 		w.kv("hash_threads", static_cast<unsigned long long>(threads));
+		writeDiskBudget(w, c, est, freeNow);
 		w.kv("note", "frame 0 is the next vsync; the VM must run for frames to be captured");
 		w.endObject();
 		return w.take();

@@ -86,6 +86,7 @@ meaning outside the emulator version that wrote it.
 | Shared-memory view of guest RAM | bulk reads over TCP (32 MiB in about 50 ms) |
 | A field tap for a chosen frame buffer at a chosen PC | `gs_field` reads the displayed circuit; `gs_vram` or `mem_read {space:"gs"}` gives raw GS memory |
 | Ring-mode captures (keep only the last N minutes) | captures stop at `max_frames`, `max_bytes` or the free-space floor |
+| A capture estimate measured from the scene (the first frames' real cost) instead of planning figures | `capture_start` estimates from fixed figures and adds a margin of one half; `capture_status` reports the real `bytes_per_frame` once frames are written |
 | Analysis helpers: bisecting an input script, branch-and-compare automation, a sampling profiler | `diverge`, `history` and `first_where` exist |
 | Loading save states from other PCSX2 versions | refused; regenerate states with this build |
 | The v1 hold for several pad slots at once (`pad_set`, `pad_press`, `step_ticks {pad}`) | one slot at a time; closed-loop driving of two controllers goes through `input_timeline {ports}` |
@@ -96,7 +97,6 @@ meaning outside the emulator version that wrote it.
 
 | Item | Today |
 |---|---|
-| A free-disk floor default inside the engine | `PCSX2_AGENT_MIN_FREE_GB` is applied by the Python client and the MCP bridge; a caller of the raw socket passes `min_free_gb` itself |
 | `test_bios.py`'s memory-footprint check outside macOS | it uses the macOS `footprint` tool; elsewhere the numbers are recorded without a check |
 | A small open-source homebrew test program built from this repository's own code | the three "game" tests need a commercial disc, so nobody else can run them and they were not re-run for the release |
 | Symbol names in `pcsx2_store` queries | numeric addresses only |

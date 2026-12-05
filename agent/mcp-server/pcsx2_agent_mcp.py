@@ -472,7 +472,7 @@ def t_capture(a):
     if act == "start":
         return _call(a, "capture_start", **_pick(a, "dir", "regions", "keyframe_every", "state_every", "contents",
                                                "fields", "codec", "zstd_level", "max_frames", "max_bytes",
-                                               "min_free_gb", "hash_threads"))
+                                               "min_free_gb", "hash_threads", "dry_run"))
     if act == "stop":
         r = _call(a, "capture_stop", _timeout=600)
         m = r.get("manifest", {})

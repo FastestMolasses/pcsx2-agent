@@ -124,7 +124,8 @@ def _brief(obj: dict, limit: int = 160) -> str:
 
 def default_min_free_gb() -> float | None:
     """$PCSX2_AGENT_MIN_FREE_GB: this machine's free-disk floor for captures, used
-    when a `capture_start` request names none (the engine's own default is 20)."""
+    when a `capture_start` request names none (the engine's own default is 2;
+    a capture that names max_frames must also fit above the floor)."""
     v = os.environ.get("PCSX2_AGENT_MIN_FREE_GB")
     if not v:
         return None

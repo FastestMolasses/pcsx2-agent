@@ -383,7 +383,7 @@ player would.
 
 | Command | Params | Reply |
 |---|---|---|
-| `capture_start` | `dir` (new or empty, under the root), `regions` default\|all\|[names], `keyframe_every` (60), `state_every` (= keyframe_every; 0 none), `contents` (true; false = hash-only), `fields` (false), `codec` xor (default)\|raw, `zstd_level` (1), `max_frames`, `max_bytes` (8 GiB), `min_free_gb` (20), `hash_threads` (4) | `dir`, `regions`, `bytes_hashed_per_frame`, ... Frame 0 = the next vsync. |
+| `capture_start` | `dir` (new or empty, under the root), `regions` default\|all\|[names], `keyframe_every` (60), `state_every` (= keyframe_every; 0 none), `contents` (true; false = hash-only), `fields` (false), `codec` xor (default)\|raw, `zstd_level` (1), `max_frames`, `max_bytes` (8 GiB), `min_free_gb` (2; the free-disk floor), `hash_threads` (4), `dry_run` (0.7.0: answer with the disk budget and start nothing) | `dir`, `regions`, `bytes_hashed_per_frame`, ..., `disk` (below). Frame 0 = the next vsync. With `dry_run`: `dry_run`, `would_start`, `refusal`?, `disk`. |
 | `capture_status` | | `frames`, `bytes`, `bytes_per_frame`, `keyframes`, `states`, `fields`, `dirty_pages_per_frame`, stall stats, `stop_reason`, `error` |
 | `capture_stop` | | `finish_s`, `manifest` (run.json: frames, bytes, stall_ms p50/p90/p99/max, states_list, ...) |
 | `restore_frame` | `dir`, `frame`, `verify` (true), `timeout_s` | `keyframe`, `keyframe_state`, `keyframe_input_applied` (the pad was set to the keyframe frame's recorded input after the load), `replayed_frames`, `frames_verified`, `verified`, `first_mismatch_frame`?, `mismatch_regions`?, `stop`, `seconds`. Afterwards the pad holds frame `frame`'s recorded input. |
@@ -402,6 +402,37 @@ at or before the frame, replays the recorded input and checks every replayed
 frame's hashes. A store made with `contents: false` holds every page hash but
 no page contents: a compact hash log that still finds divergence down to the
 page. The on-disk layout is in [FORMATS.md](FORMATS.md) section 1.
+
+### The disk budget of a capture (0.7.0)
+
+`capture_start` checks the disk before it writes anything, and stops the
+capture cleanly (`stop_reason: "min_free_disk"`) when free space on the volume
+of the write root falls under the floor.
+
+- **The floor** is `min_free_gb`, 2 GiB unless given (it was 20). The Python
+  client and the MCP bridge send `PCSX2_AGENT_MIN_FREE_GB` when a request
+  names none. Free space under the floor refuses the start.
+- **A capture that names its length must fit.** With `max_frames` the engine
+  estimates the capture and refuses the start unless free space covers the
+  floor plus the estimate with a margin of one half (at most what `max_bytes`
+  allows, plus the states). The error names the free space, the estimate, the
+  number of frames that fit and the ways out.
+- **A capture without `max_frames`** only needs free space above the floor. It
+  runs until `max_bytes` (8 GiB), until the floor stops it, or until
+  `capture_stop`.
+
+The estimate uses planning figures, not a measurement of your scene: per
+frame 32 KiB of changed pages (2 KiB hash-only) plus 48 KiB with `fields`;
+per keyframe a tenth of the regions' size (3.6 MB for the default regions;
+hash-only 8 bytes per page); per state keyframe 8 MiB. Static screens measure
+well under these, busy scenes with sound nearer to them
+([PERFORMANCE.md](PERFORMANCE.md)).
+
+`disk` in the reply: `free_known`, `free_bytes`, `floor_bytes`,
+`bytes_per_frame_estimate` (keyframes and states spread over their
+intervals), `estimate_bytes` and `need_bytes` (0 without `max_frames`),
+`room_frames` (how many frames fit above the floor, with the margin),
+`bounded`. Ask first with `dry_run: true`.
 
 ## Watch tables
 

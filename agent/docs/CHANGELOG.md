@@ -92,6 +92,23 @@ emulator's last log lines.
 
 Tests: `test_client.py` (new; a fake DebugServer for every case).
 
+**Captures budget the disk (changed).** `capture_start` refused to start with
+less than 20 GiB free, whatever the capture's size, so a short capture could
+not run on a nearly full disk, and a long one on a disk just above the floor
+started and was cut off. Now ([API.md](API.md#the-disk-budget-of-a-capture-070)):
+
+- the floor `min_free_gb` is **2 GiB** by default (it was 20), in the engine,
+  so raw-socket callers get it too; `PCSX2_AGENT_MIN_FREE_GB` still sets a
+  machine's own;
+- a capture that names `max_frames` is estimated (frames, keyframes, states,
+  fields) and refused before anything is written unless it fits above the
+  floor with a margin of one half; the error gives the free space, the
+  estimate, how many frames fit and the ways out;
+- the reply has `disk` {free_bytes, floor_bytes, bytes_per_frame_estimate,
+  estimate_bytes, need_bytes, room_frames, bounded}, and `dry_run: true`
+  returns it without starting;
+- a refused start no longer leaves an empty store folder behind.
+
 ## 0.6.0 (2026-12-05): what runs is reported and checked; input files for every pad; one version number
 
 The first version on the PCSX2 v2.9.217 base (next entry). The game tests were

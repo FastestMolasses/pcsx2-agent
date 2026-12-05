@@ -254,6 +254,9 @@ Options:
   dominate disk use).
 - `regions: "all"` adds the VU1 regions; `max_frames`, `max_bytes` and
   `min_free_gb` stop the capture cleanly.
+- `dry_run: true`: start nothing and reply with the disk budget (the
+  estimate for `max_frames`, free space, how many frames fit). A capture
+  that names `max_frames` is refused up front if it would not fit.
 
 **Query it offline** (no emulator needed; the store may be an absolute path):
 

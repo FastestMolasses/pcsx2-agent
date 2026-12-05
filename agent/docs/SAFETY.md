@@ -374,5 +374,10 @@ addresses, names and descriptions of behaviour instead.
 ## Disk limits
 
 A capture stops cleanly, recording its `stop_reason`, at `max_bytes` (8 GiB by
-default), at `max_frames`, or when free disk space falls under `min_free_gb`
-(20 GiB by default). Typical sizes are in [PERFORMANCE.md](PERFORMANCE.md).
+default), at `max_frames`, or when free disk space falls under the floor,
+`min_free_gb` (2 GiB by default; `PCSX2_AGENT_MIN_FREE_GB` sets this machine's).
+Before it starts, a capture that names `max_frames` is estimated and refused
+if it would not fit above the floor with a margin; `capture_start {dry_run:
+true}` reports the estimate and how many frames fit
+([API.md](API.md#the-disk-budget-of-a-capture-070)). Typical sizes are in
+[PERFORMANCE.md](PERFORMANCE.md).

@@ -411,8 +411,46 @@ def run_tests(c, inst, T: Checks):
          int.from_bytes(vs[4:8], "little") == rows[1]["vsync"], cols["rows"])
 
     # ---------------------------------------------------------------- frame store
+    # 0.7.0: the disk budget.  dry_run answers without starting or writing anything.
+    saved_floor = os.environ.pop("PCSX2_AGENT_MIN_FREE_GB", None)     # the engine's own default floor
+    try:
+        plan = c.call("capture_start", dir="budget", max_frames=30, keyframe_every=30, state_every=30, dry_run=True)
+        longer = c.call("capture_start", dir="budget", max_frames=3000, keyframe_every=30, state_every=30,
+                        fields=True, dry_run=True)
+        open_end = c.call("capture_start", dir="budget", dry_run=True)
+        d = plan["disk"]
+        T.ok("capture_start dry_run: the estimate, free space and the 2 GiB default floor; nothing is written",
+             plan["dry_run"] and not (root / "budget").exists() and d["floor_bytes"] == 2 << 30 and d["free_known"]
+             and d["free_bytes"] > 0 and d["bounded"] and 0 < d["estimate_bytes"] < d["need_bytes"]
+             and d["room_frames"] > 0 and c.call("state")["capture_active"] is False, plan)
+        T.ok("the estimate grows with frames and fields; a capture without max_frames has none",
+             longer["disk"]["estimate_bytes"] > 50 * d["estimate_bytes"]
+             and longer["disk"]["bytes_per_frame_estimate"] > d["bytes_per_frame_estimate"]
+             and open_end["disk"]["bounded"] is False and open_end["disk"]["estimate_bytes"] == 0
+             and open_end["would_start"] == (d["free_bytes"] > d["floor_bytes"]), (longer["disk"], open_end))
+        T.ok("a short capture may start on a nearly full disk: it needs its estimate above the floor, not 20 GiB",
+             plan["would_start"] == (d["free_bytes"] >= d["floor_bytes"] + d["need_bytes"])
+             and d["need_bytes"] < 1 << 30, d)
+        too_many = d["free_bytes"] // d["bytes_per_frame_estimate"] + 1000
+        r = c.call("capture_start", dir="toolong", max_frames=too_many, max_bytes=4 * d["free_bytes"],
+                   keyframe_every=30, state_every=30, check=False)
+        T.ok("a capture whose estimate does not fit is refused before anything is written, with the numbers",
+             not r["ok"] and "frames fit" in r["error"] and "max_frames" in r["error"] and "GiB free" in r["error"]
+             and not (root / "toolong").exists(), r)
+        r = c.call("capture_start", dir="toolong", max_frames=too_many, max_bytes=4 * d["free_bytes"],
+                   keyframe_every=30, state_every=30, dry_run=True)
+        T.ok("the same request as a dry run answers ok with would_start false and the refusal",
+             r["ok"] and r["would_start"] is False and "frames fit" in r["refusal"], r)
+        r = c.call("capture_start", dir="floor", min_free_gb=d["free_bytes"] / (1 << 30) + 1, check=False)
+        T.ok("a named floor above the free space is refused as before and leaves no folder",
+             not r["ok"] and "floor (min_free_gb)" in r["error"] and not (root / "floor").exists(), r)
+    finally:
+        if saved_floor is not None:
+            os.environ["PCSX2_AGENT_MIN_FREE_GB"] = saved_floor
     st = c.call("capture_start", dir="store1", keyframe_every=30, state_every=30, fields=True)
     T.ok("capture_start", st["regions"] >= 10, st)
+    T.ok("capture_start replies with its disk budget", st["disk"]["free_known"] and st["disk"]["bounded"] is False
+         and st["disk"]["room_frames"] > 0 and st["disk"]["bytes_per_frame_estimate"] > 0, st.get("disk"))
     t0 = time.perf_counter()
     c.call("run", until={"vsyncs": 120}, timeout_s=120)
     dt = time.perf_counter() - t0

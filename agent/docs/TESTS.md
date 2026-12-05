@@ -43,7 +43,7 @@ the keep folder holds data read from your BIOS or game. Delete the test's
 | `PCSX2_AGENT_APP` | all emulator tests | the emulator build (a `.app` bundle on macOS, else the executable). Default: the first usual build output found in this checkout ([BUILD.md](BUILD.md)) |
 | `PCSX2_AGENT_BIOS_DIR` | all emulator tests | a folder with the BIOS dumped from your own console. Required, no default; copied into scratch, never written ([SETUP.md](SETUP.md)) |
 | `PCSX2_AGENT_INI` | all emulator tests | optional base `PCSX2.ini`; without it a minimal one is generated |
-| `PCSX2_AGENT_MIN_FREE_GB` | all emulator tests | optional: the free-disk floor for captures on this machine, in GiB. Captures refuse to start with less than 20 GiB free unless a lower floor is given; set this on a fuller disk (the tests' captures need well under 1 GiB) |
+| `PCSX2_AGENT_MIN_FREE_GB` | all emulator tests | optional: the free-disk floor for captures on this machine, in GiB (default 2). The tests' captures need well under 1 GiB, so they run on a nearly full disk without it |
 | `--iso` or `PCSX2_AGENT_ISO` | game tests | your own disc image |
 | `--profile` or `PCSX2_AGENT_PROFILE` | game tests | the game's profile JSON. It must name `tick.pc` and `memory.loop_counter` (a u32 the game adds 1 to once per main-loop pass) |
 | `--state` | `test_step.py`, `test_restore.py` | a save state of that game, saved by this fork (`state_save`), at a point where the pad controls something |
