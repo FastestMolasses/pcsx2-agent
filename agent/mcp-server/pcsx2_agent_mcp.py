@@ -40,6 +40,7 @@ from pcsx2dbg.launcher import DEFAULT_LOCK, DEFAULT_SCRATCH, LaunchConfig, Launc
 from pcsx2dbg.profile import ENV as PROFILE_ENV, Profile, ProfileError, ProfileMismatch  # noqa: E402
 from pcsx2dbg.tables import Table  # noqa: E402
 from pcsx2dbg import sessions as owner_sessions  # noqa: E402
+from pcsx2dbg import cleanup as session_cleanup  # noqa: E402
 
 DOCS = HERE.parent / "docs"
 PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -133,7 +134,8 @@ class Bridge:
         if self.session is None:
             self.session = Session(scratch_base=Path(args.get("scratch") or DEFAULT_SCRATCH),
                                    lock=Path(args["lock"]) if args.get("lock") else DEFAULT_LOCK,
-                                   label=args.get("label") or "pcsx2_agent_mcp")
+                                   label=args.get("label") or "pcsx2_agent_mcp",
+                                   keep_base=Path(args["keep"]) if args.get("keep") else None)
             self.session.open()
         name = args.get("name") or f"i{len(self.session.instances)}"
         prof = None
@@ -252,7 +254,8 @@ def t_instances(a):
     for n, c in BRIDGE.attached.items():
         out.append({"name": n, "port": c.port, "attached": True})
     return {"current": BRIDGE.current, "instances": out,
-            "session_dir": str(BRIDGE.session.dir) if BRIDGE.session else None}
+            "session_dir": str(BRIDGE.session.dir) if BRIDGE.session else None,
+            "keep_dir": str(BRIDGE.session.keep_dir) if BRIDGE.session else None}
 
 
 def t_shutdown(a):
@@ -674,6 +677,15 @@ def t_sessions(a):
     """Every recorded emulator session (owner, age, emulator PIDs, alive), or reap stale ones."""
     if a.get("reap"):
         return _small(owner_sessions.reap(dry_run=bool(a.get("dry_run"))))
+    if a.get("clean"):
+        # Disposable leftovers only.  Deleting keepers has no MCP form: that is
+        # the command line's --delete-keepers, for when the human asked.
+        d = session_cleanup.clean(dry_run=bool(a.get("dry_run")), sessions=a.get("sessions") or None)
+        for row in d["scratch"] + d["keep"]:
+            if len(row.get("keepers", [])) > 8:
+                row["keepers_more"] = len(row["keepers"]) - 8
+                row["keepers"] = row["keepers"][:8]
+        return _small(d)
     d = owner_sessions.list_sessions()
     if BRIDGE.session:
         d["this_bridge_session"] = BRIDGE.session.id
@@ -756,6 +768,9 @@ TOOLS = [
           "rtc": {"type": "string", "description": "fixed real-time clock 'YYYY-MM-DD HH:MM:SS' (default 2026-01-01 00:00:00)"},
           "lease_s": {"type": "integer"}, "fastboot": {"type": "boolean"}, "clone_iso": {"type": "boolean"},
           "scratch": {"type": "string", "description": "scratch base (default PCSX2_AGENT_SCRATCH; on macOS outside ~/Documents)"},
+          "keep": {"type": "string", "description": "keep root: instance roots (everything the emulator writes) "
+                   "live in <keep>/<session id>/<instance> and are never deleted by a tool (default "
+                   "PCSX2_AGENT_KEEP, else <scratch>/keep; on macOS outside ~/Documents)"},
           "lock": {"type": "string", "description": "run lock directory (default PCSX2_AGENT_LOCK)"},
           "wait_vm": {"type": "boolean"}})),
     ("pcsx2_attach", t_attach, "Attach to an already running DebugServer (for example an emulator the human started) by TCP port. "
@@ -770,9 +785,13 @@ TOOLS = [
     ("pcsx2_sessions", t_sessions,
      "List every recorded emulator session on this machine (any agent's): session id, owner PID and label, owner "
      "alive, age, emulator PIDs/ports and whether they are alive, the run lock's holder. reap:true removes only "
-     "sessions whose owner process is dead AND whose emulators are gone (dry_run:true reports). Read-only for "
-     "other agents' live sessions: there is no tool to stop another session.",
-     obj({"reap": {"type": "boolean"}, "dry_run": {"type": "boolean"}})),
+     "sessions whose owner process is dead AND whose emulators are gone (dry_run:true reports). clean:true "
+     "removes the disposable leftovers of ended sessions (BIOS copies, emulator data) and lists the rest with "
+     "owner, age, size and contents (dry_run:true only lists; sessions:[ids] limits it). Neither removes a "
+     "keeper (a capture, state, table, picture, audio file) or touches a live session. Read-only for other "
+     "agents' live sessions: there is no tool to stop another session.",
+     obj({"reap": {"type": "boolean"}, "clean": {"type": "boolean"}, "dry_run": {"type": "boolean"},
+          "sessions": {"type": "array", "items": {"type": "string"}}})),
     ("pcsx2_help", t_help, "Read a doc page (topics: overview = start here, agent-guide, setup, profiles, mcp-tools, api, "
      "protocol-v1, recipes, determinism, formats, safety, performance, troubleshooting, build, upstream-sync, "
      "implementation, tests, roadmap, changelog).", obj({"topic": {"type": "string"}})),

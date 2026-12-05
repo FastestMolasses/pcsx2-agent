@@ -141,12 +141,13 @@ with Session() as s:                                     # takes the run lock
     store = pxfs.Store(inst.root / "first")              # offline reader
     region, offset = store.region_for("ee", prof.addr("loop_counter"))
     print(store.history(region, offset, 4)[:5])          # (frame, bytes) at every change
-# every instance shut down, the lock released; the scratch folder stays
+# every instance shut down, the lock released, the scratch folder (BIOS copies) removed;
+# the capture stays in the session's keep folder (inst.root is inside it)
 ```
 
 `Session()` and `LaunchConfig()` read `PCSX2_AGENT_APP`,
-`PCSX2_AGENT_BIOS_DIR`, `PCSX2_AGENT_INI`, `PCSX2_AGENT_SCRATCH` and
-`PCSX2_AGENT_LOCK` when the package is imported ([SETUP.md](SETUP.md)).
+`PCSX2_AGENT_BIOS_DIR`, `PCSX2_AGENT_INI`, `PCSX2_AGENT_SCRATCH`,
+`PCSX2_AGENT_KEEP` and `PCSX2_AGENT_LOCK` when the package is imported ([SETUP.md](SETUP.md)).
 
 ## 4. Which tool for what
 
@@ -215,7 +216,7 @@ fields:
 | `fastboot` | true | skip the BIOS intro |
 | `clone_iso` | true | macOS: clone a disc image that lies under `~/Documents` into scratch |
 | `port`, `pine_slot` | automatic | see below |
-| `scratch`, `lock` (MCP) | `PCSX2_AGENT_SCRATCH`, `PCSX2_AGENT_LOCK` | scratch base and run lock of the bridge's session; taken from its first launch |
+| `scratch`, `keep`, `lock` (MCP) | `PCSX2_AGENT_SCRATCH`, `PCSX2_AGENT_KEEP`, `PCSX2_AGENT_LOCK` | scratch base (disposable), keep root (instance roots; never deleted by a tool) and run lock of the bridge's session; taken from its first launch |
 | `wait_vm` (MCP) | true | return once the VM runs |
 | `ini_overrides`, `extra_args` (Python) | empty | `{section: {key: value}}` and extra command-line arguments |
 

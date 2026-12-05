@@ -7,7 +7,7 @@ Every tool also takes `instance` (default: the current instance). Commands: [API
 
 Start a HIDDEN emulator instance on a fresh scratch data dir (copies of the BIOS folder + base ini; the human's own emulator data is never touched; run lock held while any instance runs; lease: the emulator exits by itself if the bridge disappears). Boots a disc image (iso: the human's own dump; on macOS one under ~/Documents is cloned into scratch) or the BIOS (bios_only). The BIOS folder comes from bios_dir or PCSX2_AGENT_BIOS_DIR (never included). profile = a per-game profile JSON (or PCSX2_AGENT_PROFILE): its tick PC and symbols are applied once the VM runs, after its serial / crc were compared with the disc that runs (another game = the launch fails and the instance is shut down, unless allow_profile_mismatch). statefile loads a .p2s at boot (the right way to start from a state; it loads only in a build with the same emulator.save_version). Defaults: renderer 13 (software: GS memory holds pixels), presentation off, fixed RTC unless rtc given. Returns ports, PINE socket, the instance root (every file the emulator writes goes there), emulator (PCSX2 version, upstream base, save_version), game (serial, crc, title of what runs) and versions (engine against this client).
 
-Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `lock`, `wait_vm`
+Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
 
 ## `pcsx2_attach`
 
@@ -31,9 +31,9 @@ Parameters: `all`
 
 ## `pcsx2_sessions`
 
-List every recorded emulator session on this machine (any agent's): session id, owner PID and label, owner alive, age, emulator PIDs/ports and whether they are alive, the run lock's holder. reap:true removes only sessions whose owner process is dead AND whose emulators are gone (dry_run:true reports). Read-only for other agents' live sessions: there is no tool to stop another session.
+List every recorded emulator session on this machine (any agent's): session id, owner PID and label, owner alive, age, emulator PIDs/ports and whether they are alive, the run lock's holder. reap:true removes only sessions whose owner process is dead AND whose emulators are gone (dry_run:true reports). clean:true removes the disposable leftovers of ended sessions (BIOS copies, emulator data) and lists the rest with owner, age, size and contents (dry_run:true only lists; sessions:[ids] limits it). Neither removes a keeper (a capture, state, table, picture, audio file) or touches a live session. Read-only for other agents' live sessions: there is no tool to stop another session.
 
-Parameters: `reap`, `dry_run`
+Parameters: `reap`, `clean`, `dry_run`, `sessions`
 
 ## `pcsx2_help`
 

@@ -36,6 +36,7 @@ upstream PCSX2.
    ```sh
    python3 agent/tests/test_offline.py
    python3 agent/tests/test_sessions.py
+   python3 agent/tests/test_cleanup.py
    ```
 
    With an emulator build and your own BIOS also `test_bios.py` and

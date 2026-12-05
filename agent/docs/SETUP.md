@@ -86,12 +86,14 @@ argument). Only the BIOS folder is required.
 | `PCSX2_AGENT_INI` | a base `PCSX2.ini` to start from (read-only) | a minimal generated one (see below) |
 | `PCSX2_AGENT_PROFILE` | the per-game profile JSON | none |
 | `PCSX2_AGENT_ISO` | disc image for the game tests | none |
-| `PCSX2_AGENT_SCRATCH` | scratch base: every instance's data, logs and outputs | `<temp dir>/pcsx2-agent` |
+| `PCSX2_AGENT_SCRATCH` | scratch base: every instance's disposable data folder (generated ini, BIOS copies), removed when the instance shuts down | `<temp dir>/pcsx2-agent` |
+| `PCSX2_AGENT_KEEP` | keep root: what the emulator writes on request (captures, states, tables, pictures, audio) and its log, under `<keep root>/<session id>/<instance>`; never deleted by a tool. Name a durable folder here for recordings that must last (macOS: not under `~/Documents`) | `<scratch base>/keep` |
+| `PCSX2_AGENT_RETAIN_SCRATCH` | `1`: keep each instance's data folder after shutdown (minus the BIOS copies), for debugging; `sessions clean` removes it later | off |
 | `PCSX2_AGENT_LOCK` | the run lock (a directory) shared by everything that runs the emulator | `<temp dir>/pcsx2-agent.lock` |
 | `PCSX2_AGENT_SCRATCH_BASES` | more scratch bases for `sessions list` to scan (`os.pathsep` separated) | none |
 | `PCSX2_AGENT_MIN_FREE_GB` | this machine's free-disk floor for captures, in GiB: the Python client and the MCP bridge add it to a `capture_start` that names no `min_free_gb` | the engine's own default, 20 |
 | `PCSX2_AGENT_OWNER_LABEL` | the name recorded as a session's owner | the script's name |
-| `PCSX2_AGENT_PROTECTED` | more folders that must never be used as scratch (`os.pathsep` separated) | PCSX2's own data folders are always protected |
+| `PCSX2_AGENT_PROTECTED` | more folders that must never be used as scratch or keep root and never deleted from (`os.pathsep` separated) | PCSX2's own data folders are always protected |
 | `PCSX2_AGENT_DISPLAY` | Linux: X display of a virtual server for hidden runs | none |
 | `PCSX2_AGENT_SIGN_IDENTITY` | macOS build: code-signing identity ([BUILD.md](BUILD.md#5-signing)) | ad-hoc |
 
@@ -208,31 +210,42 @@ Next: [PROFILES.md](PROFILES.md) for your game, then [AGENT_GUIDE.md](AGENT_GUID
 
 ## Disk use and cleaning up
 
-Besides the checkout and the builds ([BUILD.md](BUILD.md)), every session
-writes a folder under the scratch base (`PCSX2_AGENT_SCRATCH`, default
-`<temp dir>/pcsx2-agent`; the tests use their `--scratch`). Measured: 50 to
-100 MB for a short BIOS-only session, most of it the emulator's caches and a
-**copy of your BIOS**; a frame-store capture added about 240 KB per frame on
-the BIOS, and a game adds more. A disc image cloned into scratch is removed
-when the session closes; everything else stays, because it may hold recordings
-you want.
+Besides the checkout and the builds ([BUILD.md](BUILD.md)), a session writes
+two folders ([SAFETY.md](SAFETY.md#where-a-sessions-files-are)):
 
-Nothing removes these folders for you after a clean close, so remove them
-yourself, and never while something is running:
+- **Scratch** (`PCSX2_AGENT_SCRATCH`, default `<temp dir>/pcsx2-agent`; the
+  tests use their `--scratch`): the emulator's data folder with a **copy of
+  your BIOS**, about 21 MB per running instance with one BIOS image and the
+  software renderer. It is removed when the instance shuts down.
+- **Keep** (`PCSX2_AGENT_KEEP`, default `<scratch base>/keep`): what you asked
+  the emulator to write, and its log. A frame-store capture added 240 to
+  370 KB per frame on the BIOS, and a game adds more. No tool deletes it. A
+  session that wrote nothing leaves no folder at all.
+
+The default keep root is in the temp directory, which the operating system
+clears by itself after some days or at boot. Point `PCSX2_AGENT_KEEP` at a
+durable folder for recordings you rely on.
 
 ```sh
-python3 -m pcsx2dbg.sessions list              # live sessions, the lock's holder, and "unowned folder" lines
-python3 -m pcsx2dbg.sessions reap --dry-run    # sessions whose owner died: what a reap would remove
-python3 -m pcsx2dbg.sessions reap              # removes those records and their scratch folders
+python3 -m pcsx2dbg.sessions list              # live sessions and the lock's holder
+python3 -m pcsx2dbg.sessions clean --dry-run   # every leftover: owner, age, size, what it holds
+python3 -m pcsx2dbg.sessions clean             # removes what is provably disposable (BIOS copies, emulator data)
+python3 -m pcsx2dbg.sessions reap              # the same for sessions whose owner died, plus their records
 ```
 
-`list` prints each folder left by a cleanly closed session as `unowned
-folder`. The tools never delete those: copy out what you want to keep
-(captures, tables, states), then delete that one folder by its exact path. Do
-not delete a scratch base wholesale while any session is listed as alive, and
-do not publish a scratch folder (it contains your BIOS and game data,
-[LEGAL.md](LEGAL.md)). A command that does this safely is on the
-[ROADMAP.md](ROADMAP.md).
+`clean` also deals with what earlier versions left behind (one scratch folder
+per session, each with a BIOS copy): it removes their data folders and keeps
+whatever they recorded. Keepers go only when you say so, one ended session at
+a time, after the list of paths and sizes is printed:
+
+```sh
+python3 -m pcsx2dbg.sessions clean --session SESSION_ID --delete-keepers --dry-run
+python3 -m pcsx2dbg.sessions clean --session SESSION_ID --delete-keepers
+```
+
+Do not delete under a scratch base or keep root by hand while any session is
+listed as alive, and do not publish either folder (they hold data from your
+BIOS and your game, [LEGAL.md](LEGAL.md)).
 
 ## Linux and Windows (unverified)
 

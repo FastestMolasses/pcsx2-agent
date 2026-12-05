@@ -100,7 +100,7 @@ with Session() as s:                                   # takes the run lock
 | Path | What |
 |---|---|
 | `mcp-server/pcsx2_agent_mcp.py` | MCP server (stdio, standard library only): 59 tools, server instructions, the docs as resources `pcsx2://docs/...` |
-| `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `tables`, `audio` |
+| `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap / clean), `cleanup` (what a session leaves on disk and the only code that deletes it), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `tables`, `audio` |
 | `profiles/example.json` | an example profile with made-up values |
 | `mcp.example.json` | an example `.mcp.json` |
 | `tests/` | `test_offline.py`, `test_sessions.py` (no emulator); `test_bios.py`, `test_mcp.py`, `v1_smoke.py` (your BIOS); `test_game.py`, `test_step.py`, `test_restore.py` (your game + profile) |

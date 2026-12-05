@@ -129,8 +129,19 @@ def main():
         T.ok("pcsx2_input replay installs the log on the paused VM and says how far to run",
              not err and rp["vsyncs"] == 8 and rp["ports"] == [0] and rp["format"] == 2 and "vsyncs: 8" in rp["next"], rp)
         m.tool("pcsx2_input", action="clear")
+        err, inst = m.tool("pcsx2_instances")
         err, r = m.tool("pcsx2_shutdown", all=True)
         T.ok("shutdown", not err and all(x.get("clean_exit") or not x.get("alive_after") for x in r["shutdown"]), r)
+        # 0.7.0: the scratch folder (BIOS copies) goes with the shutdown; what the emulator wrote stays.
+        kept = Path(r["shutdown"][0].get("cleanup", {}).get("kept_in") or "/nonexistent") if not err else Path("/nonexistent")
+        T.ok("shutdown removes the session's scratch folder and reports where its recordings are kept",
+             not err and not Path(inst["session_dir"]).exists() and (kept / "s" / "run.json").is_file()
+             and kept.parent == Path(inst["keep_dir"]) and r["shutdown"][0]["cleanup"]["freed_bytes"] > 1 << 20,
+             r)
+        err, cl = m.tool("pcsx2_sessions", clean=True, dry_run=True, sessions=[Path(inst["keep_dir"]).name])
+        T.ok("pcsx2_sessions clean (dry run) lists the kept capture as a keeper and would free nothing of it",
+             not err and cl["dry_run"] and cl["freed_bytes"] == 0
+             and any(k["kind"] == "frame store" for row in cl["keep"] for k in row.get("keepers", [])), cl)
         T.ok("no inline payload over ~32 KiB", m.max_text < 4 * 8192 + 200, m.max_text)
     finally:
         m.close()

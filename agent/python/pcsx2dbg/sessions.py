@@ -26,13 +26,18 @@ may be another agent's emulator.  So:
     DebugServer itself reports.  Nothing is ever chosen from a process listing;
   * the reaper removes only sessions whose owner process is dead AND whose
     emulators are all gone.  An orphaned emulator (owner dead, emulator alive)
-    is left alone: its lease ends it by itself.
+    is left alone: its lease ends it by itself;
+  * no command here deletes a recording.  close, stop, reap and clean remove
+    the disposable part of a session's scratch (the emulator's data folder
+    with the BIOS copies) and leave keepers where they are (cleanup.py;
+    agent/docs/SAFETY.md, section 6).
 
 Command line (no game, no emulator needed):
 
     python3 -m pcsx2dbg.sessions list          (after `pip install -e agent/python`)
     ... -m pcsx2dbg.sessions reap [--dry-run] [--locks]
     ... -m pcsx2dbg.sessions stop <session id> [--token T] [--rm-scratch]
+    ... -m pcsx2dbg.sessions clean [--dry-run] [--session ID [--delete-keepers]]
     ... -m pcsx2dbg.sessions lock
 """
 from __future__ import annotations
@@ -42,7 +47,6 @@ import hashlib
 import json
 import os
 import secrets
-import shutil
 import signal
 import subprocess
 import sys
@@ -59,7 +63,7 @@ IS_WIN = os.name == "nt"
 
 RECORD_SUFFIX = ".session.json"
 LOCK_OWNER = "owner.json"
-RECORD_VERSION = 1
+RECORD_VERSION = 2            # 2 (0.7.0): keep_dir, keep_base, copies, closed
 
 
 class OwnershipError(RuntimeError):
@@ -95,18 +99,47 @@ def registry_dir() -> Path:
     return Path(os.path.realpath(v)) if v else _tmpdir() / "pcsx2-sessions-registry"
 
 
+ONLY_GIVEN = False     # set by `--only`: scan the given scratch bases and nothing else
+
+
 def known_bases(extra: list[Path] | None = None) -> list[Path]:
     """Scratch bases to scan: the given ones, $PCSX2_AGENT_SCRATCH, every
     <temp dir>/pcsx2-agent* folder and $PCSX2_AGENT_SCRATCH_BASES (os.pathsep
-    separated)."""
+    separated).  With ONLY_GIVEN (the command line's --only): the given ones
+    alone, and no registry pointers either."""
     out: list[Path] = []
-    cands = list(extra or []) + [default_scratch()]
-    cands += sorted(p for p in _tmpdir().glob("pcsx2-agent*") if p.is_dir() and p.suffix != ".lock")
-    cands += [Path(x) for x in os.environ.get("PCSX2_AGENT_SCRATCH_BASES", "").split(os.pathsep) if x]
+    cands = list(extra or [])
+    if not (ONLY_GIVEN and extra):
+        cands += [default_scratch()]
+        cands += sorted(p for p in _tmpdir().glob("pcsx2-agent*") if p.is_dir() and p.suffix != ".lock")
+        cands += [Path(x) for x in os.environ.get("PCSX2_AGENT_SCRATCH_BASES", "").split(os.pathsep) if x]
+    keeps = registered_keep_roots()
     for p in cands:
         rp = Path(os.path.realpath(p))
-        if rp not in out:
+        if rp not in out and rp not in keeps:
             out.append(rp)
+    return out
+
+
+def registered_keep_roots() -> list[Path]:
+    """Keep roots named by $PCSX2_AGENT_KEEP or remembered in the registry
+    (cleanup.remember_keep_root): folders of keepers, never scratch bases."""
+    out = []
+    if os.environ.get("PCSX2_AGENT_KEEP"):
+        out.append(Path(os.path.realpath(os.path.expanduser(os.environ["PCSX2_AGENT_KEEP"]))))
+    out += [Path(x) for x in (_read_json(registry_dir() / "keep-roots.json") or {}).get("roots", [])]
+    return out
+
+
+def protected_dirs() -> list[Path]:
+    """The human's own emulator data, plus $PCSX2_AGENT_PROTECTED (os.pathsep
+    separated): never written, never used as scratch or keep root, never
+    deleted from."""
+    home = Path.home()
+    out = [home / "Library/Application Support/PCSX2",                               # macOS
+           Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "PCSX2",    # Linux
+           home / "Documents" / "PCSX2"]                                             # Windows
+    out += [Path(x).expanduser() for x in os.environ.get("PCSX2_AGENT_PROTECTED", "").split(os.pathsep) if x]
     return out
 
 
@@ -289,18 +322,47 @@ class SessionRecord:
         d = self.data.get("dir")
         return Path(d) if d else None
 
+    @property
+    def keep_dir(self) -> Path | None:
+        """<keep root>/<session id> (records since 0.7.0)."""
+        d = self.data.get("keep_dir")
+        return Path(d) if d else None
+
+    def trusted(self) -> tuple[bool, str | None]:
+        """Whether the record may name folders to clean: it must be called
+        <session id>.session.json and lie next to the scratch folder it names
+        (a record that points elsewhere is not followed)."""
+        if self.path.name != self.id + RECORD_SUFFIX:
+            return False, f"the record {self.path} is not named after its session id"
+        want = Path(os.path.realpath(self.path.parent)) / self.id
+        if self.dir is not None and Path(os.path.realpath(self.dir)) != want:
+            return False, f"the record names {self.dir}, which is not the folder next to it ({want})"
+        return True, None
+
+    def mark_closed(self, by: str = "close") -> None:
+        """The session is over but keepers remain in its scratch folder: the
+        record stays so that `list` and `clean` can say whose they are."""
+        self.data["closed"] = time.time()
+        self.data["closed_by"] = by
+        self.data["emulators"] = {n: e for n, e in self.data.get("emulators", {}).items()
+                                  if proc_alive(e.get("pid"), e.get("start"))}
+        self.save()
+
     @staticmethod
     def path_for(base: Path, session_id: str) -> Path:
         return Path(os.path.realpath(base)) / (session_id + RECORD_SUFFIX)
 
     @classmethod
     def create(cls, base: Path, session_id: str, session_dir: Path | None, owner: dict, token_hash: str,
-               lock: Path | None, lock_held_by: str | None = None, kind: str = "fork") -> "SessionRecord":
+               lock: Path | None, lock_held_by: str | None = None, kind: str = "fork",
+               keep_dir: Path | None = None, keep_base: Path | None = None) -> "SessionRecord":
         base = Path(os.path.realpath(base))
         base.mkdir(parents=True, exist_ok=True)
         now = time.time()
         data = {"version": RECORD_VERSION, "kind": kind, "session_id": session_id,
                 "dir": str(session_dir) if session_dir else None, "base": str(base),
+                "keep_dir": str(keep_dir) if keep_dir else None, "keep_base": str(keep_base) if keep_base else None,
+                "copies": [], "closed": None,
                 "created": now, "created_iso": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
                 "owner": owner, "token_sha256": token_hash,
                 "lock": str(lock) if lock else None, "lock_held_by": lock_held_by, "emulators": {}}
@@ -359,9 +421,15 @@ class SessionRecord:
                          "pine_slot": e.get("pine_slot"), "alive": proc_alive(e.get("pid"), e.get("start")),
                          "lease_s": e.get("lease_s")})
         any_emu = any(e["alive"] for e in emus)
-        state = "live" if owner_alive else ("orphan (owner dead, emulator alive: its lease ends it)" if any_emu
-                                            else "stale (owner dead, emulators gone: reapable)")
-        return {"session_id": self.id, "kind": self.data.get("kind", "fork"), "label": o.get("label"),
+        closed = bool(self.data.get("closed"))
+        if any_emu:
+            state = "live" if owner_alive and not closed else "orphan (owner dead, emulator alive: its lease ends it)"
+        elif closed:
+            state = "closed (keepers left in its scratch folder: `sessions clean --dry-run` lists them)"
+        else:
+            state = "live" if owner_alive else "stale (owner dead, emulators gone: reapable)"
+        return {"session_id": self.id, "closed": closed, "ended": not any_emu and (closed or not owner_alive),
+                "keep_dir": self.data.get("keep_dir"), "kind": self.data.get("kind", "fork"), "label": o.get("label"),
                 "owner_pid": o.get("pid"), "owner_ppid": o.get("ppid"), "owner_alive": owner_alive,
                 "age_s": round(time.time() - self.data.get("created", time.time())), "created": self.data.get("created_iso"),
                 "emulators": emus, "lock": self.data.get("lock"), "dir": self.data.get("dir"),
@@ -374,10 +442,10 @@ def all_records(bases: list[Path] | None = None) -> list[SessionRecord]:
     for b in known_bases(bases):
         paths += sorted(b.glob("*" + RECORD_SUFFIX))
     reg = registry_dir()
-    if reg.is_dir():
+    if reg.is_dir() and not (ONLY_GIVEN and bases):
         for ptr in sorted(reg.glob("*.json")):
             d = _read_json(ptr)
-            if d and d.get("record"):
+            if d and isinstance(d.get("record"), str):
                 paths.append(Path(d["record"]))
     for p in paths:
         rp = os.path.realpath(p)
@@ -396,15 +464,27 @@ def find_record(session_id: str, bases: list[Path] | None = None) -> SessionReco
     return hits[0]
 
 
-def unowned_folders(bases: list[Path] | None = None) -> list[str]:
-    """Session folders with no record (older launcher versions): reported only."""
-    owned = {os.path.realpath(r.dir) for r in all_records(bases) if r.dir}
+def unowned_in(base: Path, records) -> list[str]:
+    """Folders directly in one scratch base that no record names.  Not the
+    default keep root (<base>/keep) and not a keep folder."""
+    owned = {os.path.realpath(r.dir) for r in records if r.dir}
+    keeps = registered_keep_roots()
     out = []
-    for b in known_bases(bases):
-        for d in sorted(b.iterdir()) if b.is_dir() else []:
-            if d.is_dir() and not d.is_symlink() and os.path.realpath(d) not in owned:
-                out.append(str(d))
+    for d in sorted(base.iterdir()) if base.is_dir() else []:
+        if not d.is_dir() or d.is_symlink() or os.path.realpath(d) in owned:
+            continue
+        if d.name == "keep" or Path(os.path.realpath(d)) in keeps or (d / "session.json").is_file():
+            continue
+        out.append(str(d))
     return out
+
+
+def unowned_folders(bases: list[Path] | None = None) -> list[str]:
+    """Session folders with no record (a session that closed before 0.7.0, or
+    one whose record was lost).  `sessions clean` removes their disposable part
+    once nothing uses them."""
+    records = all_records(bases)
+    return [f for b in known_bases(bases) for f in unowned_in(b, records)]
 
 
 # ---------------------------------------------------------------- run lock
@@ -531,23 +611,48 @@ def stop_emulator(entry: dict, timeout: float = 20.0) -> dict:
     return res
 
 
-def _remove_tree(d: Path, base: Path) -> bool:
-    d = Path(d)
-    if d.is_symlink() or not d.is_dir():
-        return False
-    rd, rb = Path(os.path.realpath(d)), Path(os.path.realpath(base))
-    if rb not in rd.parents or rd == rb:
-        return False
-    shutil.rmtree(rd)
-    return True
+def retire_session(rec: SessionRecord, dry_run: bool = False, by: str = "reap") -> dict:
+    """End-of-session cleanup for a record whose emulators are gone
+    (cleanup.py): the disposable part of its scratch folder and an empty keep
+    folder are removed; keepers stay.  The record goes with the scratch folder
+    and stays, marked closed, while keepers remain in it.  Returns
+    {scratch_removed, freed_bytes, keepers: [items left in scratch], kept_in:
+    the keep folder if it still exists, refused: [reasons]}."""
+    from . import cleanup
+    out = {"scratch_removed": True, "freed_bytes": 0, "keepers": [], "kept_in": None, "refused": []}
+    ok, why = rec.trusted()
+    if not ok:
+        out.update(scratch_removed=False, refused=[why])
+        return out
+    if rec.dir:
+        r = cleanup.retire_scratch(rec.dir, rec.path.parent, copies=rec.data.get("copies", []), dry_run=dry_run)
+        out.update(scratch_removed=not r["left"], freed_bytes=r["freed_bytes"], keepers=r["keepers"],
+                   refused=r["refused"])
+    if rec.keep_dir and rec.data.get("keep_base"):
+        k = cleanup.retire_keep(rec.keep_dir, Path(rec.data["keep_base"]), dry_run=dry_run)
+        out["freed_bytes"] += k["freed_bytes"]
+        out["refused"] += k["refused"]
+        if k["left"]:
+            out["kept_in"] = str(rec.keep_dir)
+            out["kept_bytes"] = sum(x["bytes"] for x in k["keepers"])
+    if not dry_run:
+        if out["scratch_removed"]:
+            rec.delete()
+        else:
+            rec.mark_closed(by)
+    return out
 
 
 def stop_session(session_id: str, token: str | None = None, rm_scratch: bool = False,
                  bases: list[Path] | None = None) -> dict:
     """Stop a session's emulators, by session id, if the caller owns it (see
-    caller_owns).  Removes its ISO clones and record; the scratch folder too
-    with rm_scratch; the run lock if the record holds it with the same token
-    and the owner process is dead (a live owner releases its own lock)."""
+    caller_owns).  Then, as a clean close does: its disc clones, the disposable
+    part of its scratch folder (BIOS copies, emulator data) and its record are
+    removed; keepers are never removed (`keepers` lists what stayed in scratch,
+    `kept_in` names the keep folder).  The run lock goes if the record holds it
+    with the same token and the owner process is dead (a live owner releases
+    its own lock).  rm_scratch is accepted for older callers: the scratch
+    folder is removed anyway unless it holds keepers."""
     rec = find_record(session_id, bases)
     how = rec.check_owner(token)
     out = {"session_id": session_id, "authorized_as": how, "emulators": []}
@@ -555,12 +660,6 @@ def stop_session(session_id: str, token: str | None = None, rm_scratch: bool = F
         r = stop_emulator(e)
         r["name"] = name
         out["emulators"].append(r)
-    if rec.dir and rec.dir.is_dir():
-        for clone in rec.dir.glob("iso-*"):
-            if clone.is_file() and not clone.is_symlink():
-                clone.unlink()
-        if rm_scratch:
-            out["scratch_removed"] = _remove_tree(rec.dir, Path(rec.data["base"]))
     lock = rec.data.get("lock")
     owner_alive = proc_alive(rec.owner.get("pid"), rec.owner.get("start"))
     if lock and not owner_alive:
@@ -574,15 +673,22 @@ def stop_session(session_id: str, token: str | None = None, rm_scratch: bool = F
             except OSError:
                 pass
             out["lock_released"] = lock
-    rec.delete()
+    if any(proc_alive(e.get("pid"), e.get("start")) for e in rec.data.get("emulators", {}).values()):
+        out["scratch_removed"] = False
+        out["note"] = "an emulator is still alive: nothing was removed"
+        return out
+    out.update(retire_session(rec, by="stop"))
     return out
 
 
 def reap(bases: list[Path] | None = None, dry_run: bool = False, locks: bool = False) -> dict:
     """Remove sessions whose owner process is dead AND whose emulators are all
-    gone (record, scratch folder, registry pointer).  Live and orphaned sessions
-    are left alone.  With `locks`: also remove the run lock when its owner.json
-    names a dead holder and no recorded emulator anywhere is alive."""
+    gone: the record, the registry pointer and the disposable part of the
+    scratch folder.  Keepers are never removed: a session that still holds
+    some in scratch keeps its record (state "closed") and is listed with them.
+    Live and orphaned sessions are left alone.  With `locks`: also remove the
+    run lock when its owner.json names a dead holder and no recorded emulator
+    anywhere is alive."""
     out = {"removed": [], "kept": [], "dry_run": dry_run}
     records = all_records(bases)
     for r in records:
@@ -591,15 +697,20 @@ def reap(bases: list[Path] | None = None, dry_run: bool = False, locks: bool = F
             out["kept"].append({"session_id": r.id, "state": st["state"]})
             continue
         item = {"session_id": r.id, "label": st["label"], "dir": st["dir"]}
-        if not dry_run:
-            if r.dir:
-                item["scratch_removed"] = _remove_tree(r.dir, Path(r.data["base"]))
-            r.delete()
-        out["removed"].append(item)
+        item.update(retire_session(r, dry_run=dry_run))
+        if not item["refused"]:
+            del item["refused"]
+        if item["scratch_removed"] or item["freed_bytes"]:
+            out["removed"].append(item)
+        else:
+            out["kept"].append({**item, "state": "closed: keepers left in its scratch folder (never removed; "
+                                                 "`sessions clean --dry-run` lists them)"})
     # registry pointers whose record is gone
     reg = registry_dir()
     if reg.is_dir():
         for ptr in reg.glob("*.json"):
+            if ptr.name == "keep-roots.json":
+                continue
             d = _read_json(ptr)
             if not d or not os.path.exists(d.get("record", "")):
                 if not dry_run:
@@ -643,7 +754,7 @@ def _print_table(d: dict) -> None:
         print(f"{s['session_id']}  owner pid {s['owner_pid']} {s['label']!r} "
               f"({'alive' if s['owner_alive'] else 'dead'})  age {s['age_s']} s  [{emus}]  {s['state']}")
     for f in d["unowned_folders"]:
-        print(f"unowned folder (no record; never removed by the tools): {f}")
+        print(f"folder without an owner record (`sessions clean --dry-run` says what it holds): {f}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -651,6 +762,8 @@ def main(argv: list[str] | None = None) -> int:
                                  description="List, stop (owner only) and reap emulator sessions.")
     ap.add_argument("--scratch", type=Path, action="append", default=[],
                     help="extra scratch base to scan (repeatable)")
+    ap.add_argument("--only", action="store_true",
+                    help="scan only the --scratch bases given (not the default ones, not the registry)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list", help="every recorded session: owner, age, emulator PIDs, alive")
     p.add_argument("--json", action="store_true")
@@ -661,10 +774,26 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("stop", help="stop a session you own (same process, a descendant, or --token)")
     p.add_argument("session_id")
     p.add_argument("--token")
-    p.add_argument("--rm-scratch", action="store_true")
+    p.add_argument("--rm-scratch", action="store_true",
+                   help="exit with status 3 when the scratch folder could not be removed because it holds "
+                        "keepers (the disposable files are removed either way)")
+    p = sub.add_parser("clean", help="leftovers of ended sessions: remove what is provably disposable (BIOS "
+                                     "copies, emulator data), list the rest; never a live session, never a keeper")
+    p.add_argument("--dry-run", action="store_true", help="list owner, age, size and contents; delete nothing")
+    p.add_argument("--session", action="append", default=[], metavar="ID", help="only this session (repeatable)")
+    p.add_argument("--delete-keepers", action="store_true",
+                   help="with --session: also delete that ended session's keepers (recordings, states, tables). "
+                        "Every path and size is printed first. Only when the human asked for it")
+    p.add_argument("--keep", type=Path, action="append", default=[], help="extra keep root to list (repeatable)")
+    p.add_argument("--json", action="store_true")
     sub.add_parser("lock", help="who holds the run lock")
     a = ap.parse_args(argv)
     bases = a.scratch or None
+    if a.only:
+        if not bases:
+            ap.error("--only needs --scratch")
+        global ONLY_GIVEN
+        ONLY_GIVEN = True
     if a.cmd == "list":
         d = list_sessions(bases)
         if a.json:
@@ -678,11 +807,37 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "lock":
         print(json.dumps(describe_lock(), indent=1))
         return 0
+    if a.cmd == "clean":
+        from . import cleanup
+        try:
+            if a.delete_keepers:
+                # Show exactly what goes, then delete exactly that.
+                plan = cleanup.clean(bases, a.keep, True, a.session, True)
+                print("--delete-keepers: these keepers " + ("would be" if a.dry_run else "are being") + " deleted:")
+                for k in plan["deleted_keepers"]:
+                    print(f"  {cleanup.fmt_bytes(k['bytes']):>10}  {k['kind']}: {k['path']}"
+                          + (f" ({k['files']} files)" if k["files"] > 1 else ""))
+                print(f"  total {cleanup.fmt_bytes(sum(k['bytes'] for k in plan['deleted_keepers']))} in "
+                      f"{len(plan['deleted_keepers'])} entries", flush=True)
+            d = cleanup.clean(bases, a.keep, a.dry_run, a.session or None, a.delete_keepers)
+        except cleanup.CleanupRefused as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 2
+        if a.json:
+            print(json.dumps(d, indent=1))
+        else:
+            cleanup.print_clean(d)
+        return 0
     try:
-        print(json.dumps(stop_session(a.session_id, a.token, a.rm_scratch, bases), indent=1))
+        d = stop_session(a.session_id, a.token, a.rm_scratch, bases)
+        print(json.dumps(d, indent=1))
     except (OwnershipError, KeyError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
+    if a.rm_scratch and not d.get("scratch_removed"):
+        print("refused: the scratch folder still holds keepers (listed above under \"keepers\"); they are never "
+              "removed by stop. Move them, or see `sessions clean --session ID --delete-keepers`.", file=sys.stderr)
+        return 3
     return 0
 
 

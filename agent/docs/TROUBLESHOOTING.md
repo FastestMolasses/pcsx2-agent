@@ -11,8 +11,9 @@ python3 -m pcsx2dbg.sessions list     # who runs what; the run lock's holder (ne
 python3 agent/tests/test_offline.py   # the Python side works (needs no emulator, BIOS or game)
 ```
 
-and the instance's own log: `emulator.log` in the instance's scratch folder
-(the `log` path in the launch reply).
+and the instance's own log: `<instance>.log` in the session's keep folder,
+next to the instance root (the `log` path in the launch reply; `emulator.log`
+in the tables below means this file).
 
 ## Launching
 
@@ -102,7 +103,9 @@ and the instance's own log: `emulator.log` in the instance's scratch folder
 | `refused: 'shutdown' through pcsx2_raw ...` | the instance was attached, not launched by this bridge | whoever started it stops it |
 | `no instance: call pcsx2_launch (or pcsx2_attach) first` | no instance is current | launch one, or `pcsx2_use {instance}` |
 | An emulator is still alive after its owner died | an orphan | its lease ends it; `python3 -m pcsx2dbg.sessions list` shows it; do not kill it by PID |
-| `sessions list` shows "unowned folder" | a scratch folder without an owner record (a cleanly closed session, or one made by other means) | nothing removes it automatically; delete it yourself when you no longer need its contents |
+| `sessions list` shows a "folder without an owner record" | a scratch folder left by a session of a version before 0.7.0 (they were never removed), or one whose record was lost | `python3 -m pcsx2dbg.sessions clean --dry-run` says what it holds; `clean` removes its BIOS copies and emulator data and keeps what it recorded |
+| `sessions stop --rm-scratch` exits with status 3, or a session is listed as `closed` | its scratch folder still holds keepers (a memory card with data, files of an older layout) | they are never removed for you: move them, or `sessions clean --session ID --delete-keepers` when the human said so ([SAFETY.md](SAFETY.md#6-recordings-and-reference-captures-are-never-deleted)) |
+| A recording is gone from the default keep root after some days or a reboot | the default keep root is in the temp directory, which the operating system clears by itself | set `PCSX2_AGENT_KEEP` to a durable folder |
 | Exit report has `clean_exit: false` | the emulator did not exit within 20 s of the `shutdown` command and was signalled | read `emulator.log`; if it repeats, open an issue on this fork's repository with the log (remove game data from it first) |
 
 ## Build
@@ -115,13 +118,15 @@ update, dependency builds and signing are covered in [BUILD.md](BUILD.md).
 When the launcher itself is in doubt, start one instance by hand. You then
 own every rule in [SAFETY.md](SAFETY.md): check that the run lock is free,
 use only a scratch instance folder, and stop the emulator yourself. The
-simplest scratch folder is one that the launcher made in an earlier session
-(`<scratch base>/<session id>/<instance>`; it stays after the session
-closes): its generated ini already points into that folder and its `bios/`
-holds the copies.
+simplest scratch folder is one that the launcher made: run one session with
+`PCSX2_AGENT_RETAIN_SCRATCH=1`, and its data folder
+(`<scratch base>/<session id>/<instance>/data`) stays after the session
+closes. Its generated ini already points into that folder; the BIOS copies
+were removed, so copy your BIOS files into `data/PCSX2/bios/` again.
 
 ```sh
-S=/path/to/scratch-base/SESSION_ID/INSTANCE      # has data/PCSX2/{inis,bios,...} and root/
+S=/path/to/scratch-base/SESSION_ID/INSTANCE      # has data/PCSX2/{inis,bios,...}
+mkdir -p "$S/root"
 open -g -j -n --env PCSX2_MCP_PORT=21512 --env PCSX2_AGENTDBG_ROOT="$S/root" \
      --env PCSX2_AGENTDBG_LEASE=600 --env PCSX2_AGENTDBG_NOPRESENT=1 \
      -a "$PCSX2_AGENT_APP" --args -datapath "$S/data" -nogui -logfile "$S/emulator.log" -fastboot -bios
@@ -131,4 +136,5 @@ printf '{"cmd":"shutdown"}\n' | nc 127.0.0.1 21512
 
 `PCSX2_AGENT_APP` must name the built `.app` bundle here. The `hello` reply
 shows the server version, the instance (pid, port, root, lease) and the
-command list.
+command list. Afterwards `python3 -m pcsx2dbg.sessions clean` removes the
+retained data folder; files you wrote into `root/` are keepers and stay.

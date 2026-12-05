@@ -5,6 +5,62 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## 0.7.0 (2026-12-05): recordings outlive every cleaning command; scratch is removed at shutdown
+
+**Where files go (changed).** A session now writes two trees
+([SAFETY.md](SAFETY.md#where-a-sessions-files-are)). The write root of every
+instance, `Instance.root`, is `<keep root>/<session id>/<instance>/`, with the
+emulator's log next to it as `<instance>.log`. **It was
+`<scratch base>/<session id>/<instance>/root/`**, with `emulator.log` beside
+it. The keep root is `PCSX2_AGENT_KEEP`, `Session(keep_base=...)` or
+`pcsx2_launch {keep}`, by default `<scratch base>/keep`. Code that takes the
+root from `Instance.root`, from the launch reply or from `hello.instance.root`
+needs no change; code that built the path from the scratch folder does.
+`Session.keep_dir` and `Session.keep_path(name)` name the session's keep
+folder; the tests write their reports there (`<keep root>/<session
+id>/report-bios.json`).
+
+**Scratch is removed when an instance shuts down (changed).** Once the
+emulator process is gone, `Session.shutdown`, `Session.close`,
+`pcsx2_shutdown` and `sessions stop` remove the instance's data folder, BIOS
+copies first, and the session's scratch folder and owner record when nothing
+is left in them. The shutdown result has `cleanup` {`freed_bytes`, `kept_in`}.
+Until now every session left its scratch folder behind, each with a copy of
+the BIOS, and no tool removed it. A session that wrote nothing now leaves
+nothing. `Session(retain_scratch=True)` / `PCSX2_AGENT_RETAIN_SCRATCH=1` keeps
+the data folder (minus the BIOS copies) for debugging.
+
+**No command deletes a recording (fixed).** `sessions reap` and `sessions stop
+--rm-scratch` used to delete a session's whole scratch folder, captures
+included. Now every cleaning command classifies first
+(`pcsx2dbg/cleanup.py`): BIOS copies, emulator data, a memory card nothing was
+written to, disc clones and the launcher's own copies are disposable;
+everything else is a keeper and stays, including the write root of sessions
+made by older versions, a memory card with data and any file the tools do not
+recognise. A session that still has keepers in scratch keeps its record
+(state `closed`); `stop --rm-scratch` then exits with status 3.
+
+**`sessions clean` (new).** Lists every leftover with owner, age, size and
+contents and removes what is provably disposable: closed and dead sessions,
+and scratch folders without a record (one per session of every earlier
+version) once no process uses them. `--dry-run` only lists; `--session ID
+--delete-keepers` deletes one ended session's keepers after printing each path
+and size. MCP: `pcsx2_sessions {clean, dry_run, sessions}`, without a way to
+delete keepers. `--only` limits any `sessions` command to the `--scratch`
+bases given.
+
+**Guards (new or tightened).** Every deletion is checked against the real path
+of its scratch base or keep root; symbolic links are never followed; a record
+is followed only when it lies next to the folder it names (a record could
+previously name any folder for the reaper to delete); the home folder, the
+file-system root and protected folders are refused as scratch base, keep root
+and deletion target; instance names may not start with `.` or `-`; the
+session id `keep` is reserved.
+
+Tests: `test_cleanup.py` (new; synthetic trees for every refuse and allow
+case, and with `--emulator` a BIOS capture that survives `stop`, a crashed
+owner, `reap` and `clean`).
+
 ## 0.6.0 (2026-12-05): what runs is reported and checked; input files for every pad; one version number
 
 The first version on the PCSX2 v2.9.217 base (next entry). The game tests were

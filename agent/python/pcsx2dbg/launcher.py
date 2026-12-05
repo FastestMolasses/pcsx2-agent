@@ -10,7 +10,9 @@ and, optionally, a base PCSX2.ini; nothing about any game is built in.
   PCSX2_AGENT_APP       the built emulator (a .app bundle or the executable)
   PCSX2_AGENT_BIOS_DIR  folder with the BIOS dumped from your own console
   PCSX2_AGENT_INI       base PCSX2.ini (optional; a minimal one is generated)
-  PCSX2_AGENT_SCRATCH   scratch base (default: <temp dir>/pcsx2-agent)
+  PCSX2_AGENT_SCRATCH   scratch base (default: <temp dir>/pcsx2-agent): disposable
+  PCSX2_AGENT_KEEP      keep root (default: <scratch base>/keep): what the
+                        emulator writes on request; never deleted by a tool
   PCSX2_AGENT_LOCK      run lock directory (default: <temp dir>/pcsx2-agent.lock)
   PCSX2_AGENT_PROTECTED more folders that must never be used as scratch
                         (os.pathsep separated)
@@ -20,8 +22,11 @@ Safety rules enforced here (see agent/docs/SAFETY.md):
   * every instance gets its own scratch data directory (-datapath) built from
     READ-ONLY copies of the BIOS folder and the base ini; the user's own
     emulator data, memory cards and save slots are never opened for writing;
-  * the AgentDebug write root (-agentdbg-root) is the instance's scratch "root"
-    folder: the emulator refuses file writes anywhere else;
+  * the AgentDebug write root (-agentdbg-root) is the instance's folder under
+    the keep root, <keep root>/<session id>/<instance>: the emulator refuses
+    file writes anywhere else, and no cleaning command removes what is there;
+  * when an instance has shut down, its disposable scratch (the data folder
+    with the BIOS copies) is removed (cleanup.py; agent/docs/SAFETY.md 6);
   * macOS: scratch must be outside ~/Documents (macOS asks every rebuilt,
     ad-hoc-signed app for Documents access, and while hidden that prompt blocks
     file opens);
@@ -59,9 +64,12 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import cleanup
+from ._version import __version__
 from .client import Client
-from .sessions import (OwnershipError, RunLock, SessionRecord, default_label, default_lock, default_scratch,
-                       new_token, owner_identity, proc_alive, proc_start, terminate_pid, token_sha)
+from .sessions import (OwnershipError, RunLock, SessionRecord, _write_json, default_label, default_lock,
+                       default_scratch, new_token, owner_identity, proc_alive, proc_start, protected_dirs,
+                       terminate_pid, token_sha)
 
 IS_MAC = sys.platform == "darwin"
 IS_WIN = os.name == "nt"
@@ -108,16 +116,6 @@ DEFAULT_SCRATCH = default_scratch()
 # The settings-version line PCSX2 needs to accept an ini without resetting it
 # (and without the first-run wizard); every other key takes PCSX2's default.
 MINIMAL_INI = "[UI]\nSettingsVersion = 1\n"
-
-
-def protected_dirs() -> list[Path]:
-    """The human's own emulator data: never written, never used as scratch."""
-    home = Path.home()
-    out = [home / "Library/Application Support/PCSX2",                               # macOS
-           Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "PCSX2",    # Linux
-           home / "Documents" / "PCSX2"]                                                 # Windows
-    out += [Path(x).expanduser() for x in os.environ.get("PCSX2_AGENT_PROTECTED", "").split(os.pathsep) if x]
-    return out
 
 
 def _tcc_guarded(p: Path) -> bool:
@@ -353,13 +351,15 @@ def _spawn_direct(binary: Path, args: list[str], envs: dict[str, str], visible: 
 
 class Instance:
     def __init__(self, name: str, port: int, pid: int, scratch: Path, cfg: LaunchConfig, pine_slot: int,
-                 start: str | None = None):
+                 start: str | None = None, root: Path | None = None, log: Path | None = None):
         self.name, self.port, self.pid, self.scratch, self.cfg = name, port, pid, scratch, cfg
         self.pine_slot = pine_slot
         self.start = start if start is not None else proc_start(pid)   # PID + start time = this process
-        self.root = scratch / "root"
+        # root: the write root, in the session's keep folder (kept).  scratch and
+        # data: disposable, removed when the instance has shut down.
+        self.root = Path(root) if root else scratch / "root"
         self.data = scratch / "data"
-        self.log = scratch / "emulator.log"
+        self.log = Path(log) if log else scratch / "emulator.log"
         self._client: Client | None = None
 
     def client(self) -> Client:
@@ -436,17 +436,32 @@ class Session:
 
     lock: the run lock to take (mkdir + owner.json; fail fast, or wait up to
     `lock_wait` s).  lock=None with held_lock=<path>: a lane whose parent holds
-    that lock (recorded, never released here)."""
+    that lock (recorded, never released here).
+
+    Files (agent/docs/SAFETY.md, "Where a session's files are"): `dir` =
+    <scratch_base>/<id> is disposable and is removed as instances shut down;
+    `keep_dir` = <keep_base>/<id> holds every instance's write root and log and
+    is never deleted by a tool (it is removed at close only when nothing was
+    written to it).  keep_base: $PCSX2_AGENT_KEEP, else <scratch_base>/keep.
+    retain_scratch (or PCSX2_AGENT_RETAIN_SCRATCH=1): for debugging, remove
+    only the BIOS copies and disc clones at shutdown and leave the rest of the
+    data folder for `sessions clean`."""
 
     def __init__(self, scratch_base: Path = DEFAULT_SCRATCH, lock: Path | None = DEFAULT_LOCK,
                  session_id: str | None = None, label: str | None = None, token: str | None = None,
-                 lock_wait: float = 0.0, held_lock: Path | None = None):
+                 lock_wait: float = 0.0, held_lock: Path | None = None, keep_base: Path | None = None,
+                 retain_scratch: bool | None = None):
         self.scratch_base = Path(scratch_base)
+        self.keep_base = Path(keep_base).expanduser() if keep_base else cleanup.default_keep(self.scratch_base)
+        self.retain_scratch = (os.environ.get("PCSX2_AGENT_RETAIN_SCRATCH", "") not in ("", "0")
+                               if retain_scratch is None else bool(retain_scratch))
         self.lock = Path(lock) if lock else None
         self.held_lock = Path(held_lock) if held_lock else None
         self.lock_wait = lock_wait
         self.id = session_id or (time.strftime("%Y%m%d-%H%M%S-") + f"{os.getpid()}-{os.urandom(2).hex()}")
         self.dir = self.scratch_base / self.id
+        self.keep_dir = self.keep_base / self.id
+        self.cleanup: dict = {"freed_bytes": 0, "keepers": [], "kept_in": None, "refused": []}
         self.label = label or default_label()
         self.token = token or new_token()
         self.owner_pid = os.getpid()
@@ -455,6 +470,11 @@ class Session:
         self._locked = False
         self._runlock: RunLock | None = None
         self._iso_clones: list[Path] = []
+        self._copies: list[str] = []            # the launcher's own copies of a statefile or ELF (disposable)
+        self._marker_instances: list[str] = []
+        self._owner: dict = {}
+        self._created = time.time()
+        self._closed_at: float | None = None
 
     # -------------------------------------------------------------- lock
     def __enter__(self):
@@ -472,9 +492,25 @@ class Session:
     def open(self):
         if _tcc_guarded(self.scratch_base):
             raise LaunchError(f"scratch must be outside ~/Documents (macOS privacy prompt): {self.scratch_base}")
+        if _tcc_guarded(self.keep_base):
+            raise LaunchError("the keep root must be outside ~/Documents (macOS asks before an app may write "
+                              f"there, and a hidden emulator blocks on that question): {self.keep_base}. Name "
+                              "another folder (PCSX2_AGENT_KEEP / keep_base) and copy recordings from there")
         for p in protected_dirs():
             if _under(self.scratch_base, p):
                 raise LaunchError(f"scratch inside protected user data: {p}")
+            if _under(self.keep_base, p):
+                raise LaunchError(f"keep root inside protected user data: {p}")
+        try:
+            cleanup.check_root(self.scratch_base)
+            cleanup.check_root(self.keep_base)
+        except cleanup.CleanupRefused as e:
+            raise LaunchError(f"not usable as scratch base or keep root: {e}") from None
+        if Path(os.path.realpath(self.keep_base)) == Path(os.path.realpath(self.scratch_base)):
+            raise LaunchError("the keep root must not be the scratch base itself (scratch is disposable): "
+                              f"{self.keep_base}")
+        if self.id == cleanup.KEEP_DIRNAME or not re.match(r"^[A-Za-z0-9_.-]{1,80}$", self.id) or self.id in (".", ".."):
+            raise LaunchError(f"session id {self.id!r}: letters, digits, _ . - (max 80), and not 'keep'")
         if self.lock:
             rl = RunLock(self.lock, self.label, self.token, self.id)
             try:
@@ -483,15 +519,90 @@ class Session:
                 # the text "run lock held" is matched by callers that poll
                 raise LaunchError(str(e)) from None
             self._runlock, self._locked = rl, True
+        made: list[Path] = []
         try:
             self.dir.mkdir(parents=True, exist_ok=False)
+            made.append(self.dir)
+            self.keep_base.mkdir(parents=True, exist_ok=True)
+            self.keep_base = Path(os.path.realpath(self.keep_base))
+            self.keep_dir = self.keep_base / self.id
+            if self.keep_dir.exists() and cleanup.read_marker(self.keep_dir) is None and any(self.keep_dir.iterdir()):
+                # A reused session id finds its earlier keep folder (new files go
+                # next to the old ones); any other folder of that name is not ours.
+                raise LaunchError(f"{self.keep_dir} exists and is not a keep folder of this fork (no "
+                                  f"{cleanup.KEEP_MARKER}): choose another session id or keep root")
+            if not self.keep_dir.exists():
+                self.keep_dir.mkdir()
+                made.append(self.keep_dir)
+            self._owner = owner_identity(self.label)
+            self._created = time.time()
+            self._write_marker()
+            if self.keep_base != Path(os.path.realpath(self.scratch_base)) / cleanup.KEEP_DIRNAME:
+                cleanup.remember_keep_root(self.keep_base)
             self.record = SessionRecord.create(
-                self.scratch_base, self.id, Path(os.path.realpath(self.dir)), owner_identity(self.label),
+                self.scratch_base, self.id, Path(os.path.realpath(self.dir)), self._owner,
                 token_sha(self.token), self.lock if self._locked else self.held_lock,
-                lock_held_by="caller" if (self.held_lock and not self._locked) else None)
+                lock_held_by="caller" if (self.held_lock and not self._locked) else None,
+                keep_dir=self.keep_dir, keep_base=self.keep_base)
         except BaseException:
+            for d in made:                      # only what this call created, and only while empty
+                try:
+                    if d == self.keep_dir and (d / cleanup.KEEP_MARKER).is_file() and len(list(d.iterdir())) == 1:
+                        (d / cleanup.KEEP_MARKER).unlink()
+                    d.rmdir()
+                except OSError:
+                    pass
             self._release_lock()
             raise
+
+    def _write_marker(self, closed: float | None = None) -> None:
+        """<keep root>/<session id>/session.json: proof that this fork made the
+        folder, and whose recordings these are."""
+        self.keep_dir.mkdir(parents=True, exist_ok=True)
+        _write_json(self.keep_dir / cleanup.KEEP_MARKER, {
+            "marker": cleanup.KEEP_MARKER_KIND, "session_id": self.id, "label": self.label,
+            "owner": {k: self._owner.get(k) for k in ("pid", "start", "label")},
+            "created": self._created,
+            "created_iso": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self._created)),
+            "fork_version": __version__, "scratch_base": str(self.scratch_base),
+            "instances": sorted(set(self._marker_instances)), "closed": closed})
+
+    def keep_path(self, name: str) -> Path:
+        """A path in this session's keep folder for a file the caller wants kept
+        (a report, say).  The folder and its session.json are made again if
+        close() removed them because nothing had been written."""
+        if Path(name).name != name or name in ("", ".", "..", cleanup.KEEP_MARKER):
+            raise ValueError("keep_path: a plain file name")
+        if not (self.keep_dir / cleanup.KEEP_MARKER).is_file():
+            self._write_marker(closed=self._closed_at)
+        return self.keep_dir / name
+
+    def _retire(self, names: list[str] | None) -> dict:
+        """Remove what ended instances no longer need: their disposable scratch
+        (BIOS copies first) and, if they wrote nothing, their log.  names=None:
+        the whole session (also its disc clones, and the keep folder if it is
+        empty).  Keepers are never removed.  Never raises."""
+        rep = {"freed_bytes": 0, "keepers": [], "kept_in": None, "refused": []}
+        try:
+            s = cleanup.retire_scratch(self.dir, self.scratch_base, copies=self._copies, instances=names,
+                                       only_bios=self.retain_scratch)
+            k = cleanup.retire_keep(self.keep_dir, self.keep_base, instances=names)
+            rep.update(freed_bytes=s["freed_bytes"] + k["freed_bytes"], keepers=s["keepers"],
+                       refused=s["refused"] + k["refused"], scratch_left=s["left"],
+                       kept_in=str(self.keep_dir) if k["left"] else None,
+                       kept_bytes=sum(x["bytes"] for x in k["keepers"]))
+            if names is None and not k["left"] and self.keep_base.name == cleanup.KEEP_DIRNAME:
+                try:
+                    self.keep_base.rmdir()      # the default keep root, when it is empty again
+                except OSError:
+                    pass
+        except Exception as e:  # noqa: BLE001  (cleanup must never break a shutdown)
+            rep["refused"].append(f"{type(e).__name__}: {e}")
+        self.cleanup["freed_bytes"] += rep["freed_bytes"]
+        self.cleanup["keepers"] = rep["keepers"]
+        self.cleanup["kept_in"] = rep["kept_in"]
+        self.cleanup["refused"] += rep["refused"]
+        return rep
 
     def _release_lock(self) -> str | None:
         if self._locked and self._runlock is not None:
@@ -503,26 +614,50 @@ class Session:
         return None
 
     def info(self) -> dict:
-        return {"session_id": self.id, "dir": str(self.dir), "owner_pid": self.owner_pid, "label": self.label,
+        return {"session_id": self.id, "dir": str(self.dir), "keep_dir": str(self.keep_dir),
+                "owner_pid": self.owner_pid, "label": self.label,
                 "record": str(self.record.path) if self.record else None,
                 "lock": str(self.lock) if self._locked else None,
                 "instances": {n: i.info() for n, i in self.instances.items()}}
 
     def close(self) -> list[dict]:
+        """Shut every instance down, then remove what the session no longer
+        needs: disc clones, each instance's disposable scratch (BIOS copies,
+        emulator data), the owner record, and the keep folder if nothing was
+        written to it.  Keepers stay (`self.cleanup` says what and where).
+        Returns the instances' shutdown results."""
         if self.record is None and not self._locked and not self.instances:
             return []
         self._check_owner("close")
         out = []
         for inst in list(self.instances.values()):
             out.append(inst.shutdown())
+        alive = [r["name"] for r in out if r.get("alive_after")]
         self.instances.clear()
-        for clone in self._iso_clones:
-            if clone.exists() and not clone.is_symlink():
-                clone.unlink()
-        self._iso_clones.clear()
+        self._closed_at = time.time()
         if self.record is not None:
-            self.record.delete()
+            if alive:
+                # An emulator that would not die still uses its data folder: its
+                # files stay, and the record keeps naming it (reap or clean later).
+                gone = [r["name"] for r in out if not r.get("alive_after")]
+                if gone:
+                    self._retire(gone)
+                self._write_marker(closed=self._closed_at)
+                self.record.data["closed"] = self._closed_at
+                self.record.data["closed_by"] = "close"
+                self.record.save()
+            else:
+                rep = self._retire(None)
+                if rep.get("kept_in"):
+                    self._write_marker(closed=self._closed_at)
+                if rep.get("scratch_left"):
+                    self.record.mark_closed("close")
+                else:
+                    self.record.delete()
             self.record = None
+        self._iso_clones.clear()
+        for r in out:
+            r["cleanup"] = {k: self.cleanup[k] for k in ("freed_bytes", "kept_in")}
         err = self._release_lock()
         if err:
             out.append({"lock_not_released": err})
@@ -536,8 +671,9 @@ class Session:
             raise LaunchError("open() the session first")
         if name in self.instances:
             raise LaunchError(f"instance {name} exists")
-        if not re.match(r"^[A-Za-z0-9_.-]{1,40}$", name):
-            raise LaunchError("instance names: letters, digits, _ . - (max 40)")
+        if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,39}$", name) or name == "session":
+            raise LaunchError("instance names: letters, digits, _ . - (max 40), not starting with . or -, "
+                              "and not 'session'")
         if not cfg.app:
             raise LaunchError("no emulator: build it (agent/docs/BUILD.md) and set PCSX2_AGENT_APP to the .app "
                               "bundle or the executable, or pass app")
@@ -563,7 +699,13 @@ class Session:
         (root / "bios").mkdir()
         for sub in set(FOLDERS.values()) - {"bios"}:
             (root / sub).mkdir(exist_ok=True)
-        (scratch / "root").mkdir()
+        # The write root and the log live in the keep folder, outside everything
+        # that is removed when the instance ends.
+        write_root = Path(os.path.realpath(self.keep_dir)) / name
+        write_root.mkdir(parents=True, exist_ok=True)
+        log = write_root.with_name(name + ".log")
+        self._marker_instances.append(name)
+        self._write_marker()
         for f in sorted(bios_src.iterdir()):
             if f.is_file():
                 shutil.copy2(f, root / "bios" / f.name)  # .nvm/.mec copies: the BIOS writes them
@@ -576,8 +718,8 @@ class Session:
         # Instance options go through the environment: a binary that predates an
         # option ignores an unknown variable, while an unknown -agentdbg-* flag would
         # make the Qt host show a modal "Unknown parameter" box.
-        args = ["-datapath", str(data), "-nogui", "-logfile", str(scratch / "emulator.log")]
-        envs = {"PCSX2_MCP_PORT": str(port), "PCSX2_AGENTDBG_ROOT": str(scratch / "root"),
+        args = ["-datapath", str(data), "-nogui", "-logfile", str(log)]
+        envs = {"PCSX2_MCP_PORT": str(port), "PCSX2_AGENTDBG_ROOT": str(write_root),
                 "PCSX2_AGENTDBG_LEASE": str(cfg.lease_s), "PCSX2_AGENTDBG_NOPRESENT": "0" if cfg.present else "1"}
         if cfg.upstream_blocks:
             envs["PCSX2_AGENTDBG_UPSTREAM_BLOCKS"] = "1"
@@ -590,6 +732,7 @@ class Session:
             if _tcc_guarded(st):
                 local = scratch / st.name
                 shutil.copy2(st, local)
+                self._note_copy(local)
                 st = local
             args += ["-statefile", str(st)]
         if cfg.elf:
@@ -597,6 +740,7 @@ class Session:
             if _tcc_guarded(elf):
                 local = scratch / elf.name
                 shutil.copy2(elf, local)
+                self._note_copy(local)
                 elf = local
             elf = Path(os.path.realpath(elf))  # see DEFAULT_SCRATCH
             args += ["-elf", str(elf)]
@@ -621,7 +765,7 @@ class Session:
             pid = _spawn_direct(binary, args, envs, cfg.visible)
         if not cfg.visible:
             _hide(pid)
-        inst = Instance(name, port, pid, scratch, cfg, pine_slot)
+        inst = Instance(name, port, pid, scratch, cfg, pine_slot, root=write_root, log=log)
         self.instances[name] = inst
         if self.record is not None:     # recorded before anything can fail: the owner is always known
             self.record.add_emulator(name, pid, inst.start, port, pine_slot, scratch, cfg.lease_s)
@@ -634,16 +778,31 @@ class Session:
                 raise LaunchError(f"port {port} is served by pid {served}, not by our emulator {pid} "
                                   "(another session's instance?)")
             inst.listen_s = time.monotonic() - t0
-            (scratch / "instance.json").write_text(json.dumps(
-                {**inst.info(), "session_id": self.id, "owner_pid": self.owner_pid, "label": self.label},
-                indent=1))
+            info = json.dumps({**inst.info(), "session_id": self.id, "owner_pid": self.owner_pid,
+                               "label": self.label}, indent=1)
+            (scratch / "instance.json").write_text(info)
+            write_root.with_name(name + ".json").write_text(info)
         except Exception:
-            inst.shutdown(5)
+            res = inst.shutdown(5)
             del self.instances[name]
             if self.record is not None:
                 self.record.remove_emulator(name)
+            if not res.get("alive_after"):
+                # The data folder (BIOS copies) goes; the log stays in the keep
+                # folder until close, because it says why the launch failed.
+                try:
+                    cleanup.retire_scratch(self.dir, self.scratch_base, copies=self._copies, instances=[name],
+                                           only_bios=self.retain_scratch)
+                except Exception:  # noqa: BLE001
+                    pass
             raise
         return inst
+
+    def _note_copy(self, path: Path) -> None:
+        self._copies.append(str(path))
+        if self.record is not None:
+            self.record.data.setdefault("copies", []).append(str(path))
+            self.record.save()
 
     def get(self, name: str) -> Instance:
         if name not in self.instances:
@@ -651,11 +810,20 @@ class Session:
         return self.instances[name]
 
     def shutdown(self, name: str) -> dict:
+        """Shut one instance down.  Once its process is gone its disposable
+        scratch is removed (`cleanup` in the result: bytes freed, and where its
+        keepers are); what it wrote into its root stays."""
         self._check_owner(f"shutdown of instance {name}")
         inst = self.instances.pop(name)
         res = inst.shutdown()
-        if self.record is not None:
-            self.record.remove_emulator(name)
+        if not res.get("alive_after"):
+            rep = self._retire([name])
+            res["cleanup"] = {"freed_bytes": rep["freed_bytes"],
+                              "kept_in": str(inst.root) if inst.root.is_dir() else None,
+                              **({"keepers_in_scratch": rep["keepers"]} if rep["keepers"] else {}),
+                              **({"refused": rep["refused"]} if rep["refused"] else {})}
+            if self.record is not None:
+                self.record.remove_emulator(name)
         return res
 
 

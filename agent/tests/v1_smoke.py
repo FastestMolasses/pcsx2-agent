@@ -386,7 +386,7 @@ def main() -> int:
         if not report["sources_unchanged"] or left:
             rc = 2
         report["passed"] = rc == 0 and all(r["ok"] for r in results)
-        out = (sess.dir if sess.dir.is_dir() else a.scratch) / "smoke_report.json"
+        out = sess.keep_path("smoke_report.json")
         out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report.get(k) for k in ("passed", "error", "listen_after_s", "vm_alive_after_s",
                                                       "early_read_memory", "version", "terminated",

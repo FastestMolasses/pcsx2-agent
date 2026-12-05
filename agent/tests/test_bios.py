@@ -792,7 +792,7 @@ def main() -> int:
     T.ok("no emulator crash report", not new_crashes, new_crashes)
     report.update(results=T.results, metrics=T.metrics, passed=T.passed,
                   checks=f"{sum(r['ok'] for r in T.results)}/{len(T.results)}")
-    out = a.report or (sess.dir / "report-bios.json")
+    out = a.report or sess.keep_path("report-bios.json")
     out.write_text(json.dumps(report, indent=1, default=str))
     print(f"{report['checks']} checks passed; report: {out}")
     return 0 if T.passed else 1

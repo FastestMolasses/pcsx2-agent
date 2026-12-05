@@ -96,7 +96,6 @@ meaning outside the emulator version that wrote it.
 
 | Item | Today |
 |---|---|
-| `sessions reap` and `stop --rm-scratch` keeping a session's captures (or refusing while unsaved captures exist), removing the BIOS copy on a clean close, and a command that removes closed sessions' leftover folders | removing scratch removes the recordings in it; every scratch folder keeps a BIOS copy; folders of cleanly closed sessions are only listed (`unowned folder`) and must be deleted by hand ([SETUP.md](SETUP.md#disk-use-and-cleaning-up)) |
 | Client timeouts that tell "emulator busy" from "emulator gone" | a request that outlives its socket timeout raises a plain timeout; the caller has to check `pcsx2_sessions` (or the PID) to learn whether the emulator still runs, and a connection refused after an exit reads like a network error |
 | A free-disk floor default inside the engine | `PCSX2_AGENT_MIN_FREE_GB` is applied by the Python client and the MCP bridge; a caller of the raw socket passes `min_free_gb` itself |
 | `test_bios.py`'s memory-footprint check outside macOS | it uses the macOS `footprint` tool; elsewhere the numbers are recorded without a check |

@@ -110,10 +110,11 @@ id through the tools.
   `pcsx2_raw` refuses `shutdown` on one. `pcsx2_sessions` lists everybody's
   sessions but offers no way to stop another owner's.
 - **The reaper is conservative.** It removes a session only when its owner
-  process is dead and every emulator it recorded is gone. An orphan (owner
-  dead, emulator alive) stays: its lease ends it. A scratch folder without a
-  record is reported and never removed. `reap --locks` also removes a run lock
-  whose holder is dead, but only while no recorded emulator is alive.
+  process is dead and every emulator it recorded is gone, and then only the
+  session's record and the disposable part of its scratch (section 6). An
+  orphan (owner dead, emulator alive) stays: its lease ends it. `reap --locks`
+  also removes a run lock whose holder is dead, but only while no recorded
+  emulator is alive.
 
 Commands (no emulator or game needed; run after `pip install -e agent/python`,
 or prefix with `PYTHONPATH=agent/python`):
@@ -124,10 +125,13 @@ python3 -m pcsx2dbg.sessions lock            # who holds the run lock
 python3 -m pcsx2dbg.sessions reap --dry-run  # what the reaper would remove
 python3 -m pcsx2dbg.sessions reap --locks    # dead owner and emulators gone only; also a dead holder's lock
 python3 -m pcsx2dbg.sessions stop SESSION_ID --token TOKEN   # a session you own
+python3 -m pcsx2dbg.sessions clean --dry-run # every leftover folder: owner, age, size, what it holds
+python3 -m pcsx2dbg.sessions clean           # removes what is provably disposable, nothing else
 ```
 
-`stop` also takes `--rm-scratch`. MCP: `pcsx2_sessions {}` lists and
-`pcsx2_sessions {reap: true, dry_run: true}` reports what a reap would remove.
+MCP: `pcsx2_sessions {}` lists, `pcsx2_sessions {reap: true, dry_run: true}`
+reports what a reap would remove, and `pcsx2_sessions {clean: true, dry_run:
+true}` reports the leftovers. What these commands may delete is section 6.
 
 **Your part.** If the emulator you need is not yours, ask its owner (the
 label says who) or the human, or wait for its lease.
@@ -153,7 +157,8 @@ BIOS files are never written. Everything an instance writes is scratch.
   `PCSX2_AGENT_PROTECTED` (separated like `PATH`).
 - **The write root.** The emulator refuses every file write (states,
   captures, tables, audio, call traces, fields, memory dumps) outside its
-  instance root (`PCSX2_AGENTDBG_ROOT`, set by the launcher). Paths are
+  instance root (`PCSX2_AGENTDBG_ROOT`, set by the launcher: a folder in the
+  session's keep folder, section 6). Paths are
   normalised; `..`, a link that leads out, and a final component that is an
   existing symbolic link are rejected. Without a root, every write is
   refused.
@@ -174,21 +179,35 @@ BIOS files are never written. Everything an instance writes is scratch.
 a folder you are not allowed to change, never copy scratch files over the
 human's cards or saves, and give a game a memory card only as a copy.
 
-### Scratch layout
+### Where a session's files are
+
+A session writes two trees. They are separate so that everything the tools
+may delete is in one and everything worth keeping is in the other.
 
 ```
 <scratch base>/<session id>.session.json   the owner record (section 3)
-<scratch base>/<session id>/               one per Session (date-time-pid-random)
-  iso-<name>                               a cloned disc image (macOS; removed at close)
+<scratch base>/<session id>/               DISPOSABLE: one per Session (date-time-pid-random)
+  iso-<name>                               a cloned disc image (macOS)
   <instance>/
     data/PCSX2/                            -datapath: inis/PCSX2.ini (generated), bios/ (copies),
-                                           sstates/, memcards/, logs/, cache/, ... (empty)
-    root/                                  the write root: every file the emulator writes
-    emulator.log                           the emulator's log
+                                           sstates/, memcards/, logs/, cache/, ...
     instance.json                          port, pid, PINE slot and socket, paths
+    <copy of a statefile or ELF>           macOS only, when the original is under ~/Documents
+
+<keep root>/<session id>/                  KEEPERS: never deleted by a tool (section 6)
+  session.json                             who made this folder, when, with which instances
+  <instance>/                              the write root: every file the emulator writes
+  <instance>.log                           the emulator's log
+  <instance>.json                          a copy of instance.json
 ```
 
 The scratch base is `PCSX2_AGENT_SCRATCH`, by default `<temp dir>/pcsx2-agent`.
+The keep root is `PCSX2_AGENT_KEEP` (`Session(keep_base=...)`, `pcsx2_launch
+{keep}`), by default `<scratch base>/keep`. Both follow the same rules: outside
+the protected folders, and on macOS outside `~/Documents`. Sessions made
+before 0.7.0 have the write root inside the scratch folder
+(`<session id>/<instance>/root/`, with `emulator.log` next to it); the
+cleaning commands know that layout too.
 
 ## 5. Never leave an emulator running
 
@@ -213,8 +232,9 @@ reason, no emulator stays behind.
   after 10 s more, to the recorded PID only. The command must come first: a
   SIGTERM during the VM's own shutdown can abort the emulator.
 - **After a crash.** `python3 -m pcsx2dbg.sessions reap` clears the records
-  (and scratch folders) of sessions whose owner is dead and whose emulators
-  are gone; an emulator that outlived its owner is left to its lease.
+  and the disposable scratch of sessions whose owner is dead and whose
+  emulators are gone; an emulator that outlived its owner is left to its
+  lease.
 - **Evidence.** The exit report of each instance has `clean_exit` and
   `alive_after`; `python3 -m pcsx2dbg.sessions list` shows what is alive.
 
@@ -223,30 +243,103 @@ reason, no emulator stays behind.
 
 ## 6. Recordings and reference captures are never deleted
 
-**Rule.** Captures, save states, input logs, audio and pictures that a
-project uses as reference are kept. No tool deletes them, and no agent does
-either unless the human asks.
+**Rule.** Captures, save states, input logs, tables, audio and pictures are
+kept. No tool deletes them unless a human asked for exactly that, and no agent
+does either. What a session needs only while it runs (the emulator's data
+folder, the BIOS copies) is removed when the session ends.
 
-**Enforcement.**
+### The design
 
-- The emulator has no command that deletes or truncates an existing
-  recording: `capture_start` refuses a folder that exists and is not empty.
-- The Python tools delete only what they created as bookkeeping: the cloned
-  disc images of a session, session records, the run lock, and whole session
-  scratch folders in two cases: `sessions stop --rm-scratch` on your own
-  session, and `sessions reap` for a session whose owner is dead and whose
-  emulators are gone. `Session.close()` and `pcsx2_shutdown` leave the scratch
-  folder in place.
-- Nothing outside a scratch base is ever deleted, and a folder without an
-  owner record is never removed.
+**Two classes of files.**
 
-**Your part.** The instance root is scratch. Copy or move a recording that
-must be kept into a durable folder of your project (outside any repository
-that must stay free of game data) before the session folder is reaped or
-cleaned up, and write new captures to new folders instead of clearing old
-ones. A single file written to an existing path (a state, a table, a WAV) may
-be overwritten: use new names. Scratch folders of cleanly closed sessions stay
-until the human removes them; they hold BIOS copies and disc-derived data.
+| Class | What | Where |
+|---|---|---|
+| Disposable | the emulator's data folder (`data/`: the generated ini, the **BIOS copies** and their NVRAM, caches, logs, a memory card nothing was ever written to), `instance.json`, cloned disc images, the launcher's copies of a statefile or ELF | `<scratch base>/<session id>/` |
+| Keeper | everything the emulator wrote because somebody asked: frame stores, save states, input logs, tables, call traces, pictures, GS dumps, audio, memory dumps; the emulator's log and `instance.json` of an instance that wrote any of these; reports a script put there | `<keep root>/<session id>/` |
+| Keeper found in scratch | a memory card that holds data; anything in the emulator's own `sstates/`, `snaps/`, `videos/` or `textures/` folders; the write root of a session made before 0.7.0; any file the tools do not recognise | stays where it is |
+
+**Keepers are written outside the disposable tree from the start.** The write
+root of every instance is a folder under the keep root, so a capture is never
+inside a folder that a cleaning command removes. The alternative, moving
+keepers out when a session ends, was rejected because it has more ways to
+lose data: a session that crashes never runs the move, so the reaper would
+have to do it for a dead owner; a move across file systems is a copy and a
+delete that can stop half-way or run out of disk; and until the move a
+recording sits where `rm -r` of a scratch folder takes it. With keepers
+outside from the start there is no step that can fail: ending a session
+deletes only what was never worth keeping.
+
+**Name the keep root for anything that must last.** The default keep root is
+under the scratch base, which is in the temp directory by default, and an
+operating system clears old files there by itself (macOS after about three
+days without access; many Linux systems at every boot). Set `PCSX2_AGENT_KEEP`
+to a durable folder of your project (on macOS not under `~/Documents`;
+outside any repository that must stay free of game data), and the emulator
+writes recordings straight into it.
+
+**What deletes what.**
+
+| Command | Removes | Never removes |
+|---|---|---|
+| `Session.close()`, `pcsx2_shutdown`, `sessions stop` | once the emulator is gone: the instance's disposable files (BIOS copies first), the session's disc-image clones, the owner record, and a keep folder nothing was written to | keepers, in the keep folder or in scratch |
+| `sessions reap` | the same, for sessions whose owner is dead and whose emulators are gone | keepers; anything of a live or orphaned session |
+| `sessions clean` | the same, for every leftover: closed and dead sessions, and scratch folders without a record (older versions left one per session) that no process uses and that are at least a minute old | keepers; anything of a live or orphaned session; a folder it does not recognise as a session |
+| `sessions clean --session ID --delete-keepers` | that one ended session's keepers too, after printing each path and its size | anything of a live session; anything it cannot prove this fork made |
+
+- **A session that still holds keepers in scratch is refused, not emptied.**
+  The disposable files go; the keepers stay where they are with their record
+  (`closed`), `sessions stop --rm-scratch` exits with status 3 and lists them,
+  and `reap` and `clean` report them under `keepers`. Move them somewhere
+  durable, or delete them with `--delete-keepers` if the human said so.
+- **Deleting keepers takes an explicit flag and shows the list first.**
+  `--delete-keepers` needs `--session` (one ended session at a time), prints
+  every path with its size and the total before anything is deleted, and has
+  no MCP equivalent. `--dry-run` prints the same list and deletes nothing.
+- **Nothing is followed and nothing outside is touched.** Every deletion is
+  checked against the real path of the scratch base or keep root it belongs
+  to. A symbolic link is never followed: a link among disposable files is
+  removed as a link, and a session folder or data folder that is itself a
+  link is refused. A record is trusted only when it lies next to the folder
+  it names; a keep folder only when it holds the `session.json` this fork
+  wrote. Folders under `PCSX2_AGENT_PROTECTED`, the usual PCSX2 data folders,
+  the home folder and the file-system root are always refused, as a scratch
+  base, as a keep root and as a place to delete from.
+- **A folder in use is left alone.** A scratch folder without a record is
+  cleaned only when the process its `instance.json` names is gone (PID and
+  start time), no running process was started with its data folder, and
+  nothing in it changed during the last minute.
+- **The emulator** has no command that deletes or truncates a recording:
+  `capture_start` refuses a folder that exists and is not empty.
+
+`sessions clean --dry-run` is also the answer to "what is on this disk": for
+each leftover it prints the owner's label and PID, the age, the size and what
+it holds (BIOS copies, emulator data, disc clones, keepers by kind), and for
+each keep folder its size and contents.
+
+### Disk footprint of a session
+
+Measured on one machine (macOS, a BIOS boot; a game's data folder is about
+the same size):
+
+| What | Size | Lifetime |
+|---|---|---|
+| The BIOS copies (`data/PCSX2/bios/`) | the size of your BIOS folder (4 MB for one image; more with several) | removed when the instance shuts down |
+| The rest of the data folder: two blank memory cards (8.3 MiB each), the generated ini, and a shader cache when a hardware renderer is used | 17 MB with the software renderer | removed when the instance shuts down |
+| A cloned disc image | no extra space on APFS (a clone); the image's full size where the file system cannot clone | removed when the session closes |
+| The emulator's log, `instance.json`, `session.json` | under 1 MB | removed at close when the instance wrote nothing else; kept with its keepers otherwise |
+| Keepers | what you asked for: about 240 to 370 KB per captured frame on the BIOS and more with a game ([PERFORMANCE.md](PERFORMANCE.md)), a save state 5 to 30 MB, a field picture under 1 MB | until you move or delete them |
+
+A session that is closed cleanly and wrote nothing therefore leaves nothing
+behind. After a crash, `sessions reap` or `sessions clean` removes the same
+files.
+
+**Your part.** Tell the launcher where recordings belong (`PCSX2_AGENT_KEEP`)
+or copy a recording that must last out of the default keep root, and write
+new captures to new folders instead of clearing old ones. A single file
+written to an existing path (a state, a table, a WAV) may be overwritten: use
+new names. Keep folders hold data derived from the BIOS and the disc: never
+commit or publish one. Do not delete under a scratch base or keep root by
+hand while a session is listed as alive; use `sessions clean`.
 
 ## 7. Big data comes back as paths
 
