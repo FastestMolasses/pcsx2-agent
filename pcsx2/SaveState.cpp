@@ -8,6 +8,7 @@
 #include "Cache.h"
 #include "Config.h"
 #include "Counters.h"
+#include "DebugTools/AgentDebug.h" // agent-debug fork (pad input in exact states)
 #include "DebugTools/Breakpoints.h"
 #include "DebugTools/SymbolImporter.h"
 #include "Elfheader.h"
@@ -25,6 +26,7 @@
 #include "SIO/Sio2.h"
 #include "SPU2/spu2.h"
 #include "SaveState.h"
+#include "SPU2/defs.h" // agent-debug fork (voice decode state)
 #include "StateWrapper.h"
 #include "USB/USB.h"
 #include "VMManager.h"
@@ -42,11 +44,30 @@
 #include "fmt/format.h"
 
 #include <csetjmp>
+#include <cstddef>
 #include <png.h>
 
 using namespace R5900;
 
 static tlbs s_tlb_backup[std::size(tlb)];
+
+// agent-debug fork: set while loading a state saved by this fork
+// (it carries AgentDebugExact.bin). The counters' freeze functions then keep the
+// saved event scheduling instead of recomputing it (rcntFreeze: cpuRcntSet;
+// psxRcntFreeze: psxRcntUpdate, which also runs SPU2/DEV9/USB catch-ups), and
+// PostLoadPrep only rescales vsync timing if the video settings changed. Every
+// value those functions derive is in the state, so the loaded VM continues
+// exactly like the session that saved it (frame-store replays and checkpoints
+// depend on that). Without the entry, loads behave as upstream.
+bool g_AgentDebugExactLoad = false;
+// The pad input carried by that entry (version 2+). It is applied in PostLoadPrep,
+// after every entry (the PAD entry may recreate a pad) has been read.
+static u8 s_agentPadInputs[AgentDebug::PAD_SNAPSHOT_BYTES];
+static bool s_agentPadInputsValid = false;
+// The memory cards' seat carried by that entry (version 3+, fork 0.5.0): applied in
+// PostLoadPrep, after Sio2's own card check has run.
+static u8 s_agentCardSeats[AgentDebug::CARD_SEAT_BYTES];
+static bool s_agentCardSeatsValid = false;
 
 static void PreLoadPrep()
 {
@@ -57,6 +78,9 @@ static void PreLoadPrep()
 
 	// backup current TLBs, since we're going to overwrite them all
 	std::memcpy(s_tlb_backup, tlb, sizeof(s_tlb_backup));
+
+	s_agentPadInputsValid = false; // agent-debug fork
+	s_agentCardSeatsValid = false;
 
 	// clear protected pages, since we don't want to fault loading EE memory
 	mmap_ResetBlockTracking();
@@ -81,7 +105,17 @@ static void PostLoadPrep()
 	CBreakPoints::SetSkipFirst(BREAKPOINT_EE, 0);
 	CBreakPoints::SetSkipFirst(BREAKPOINT_IOP, 0);
 
-	UpdateVSyncRate(true);
+	// agent-debug fork: exact loads keep the saved vsync timing
+	// unless the frame-rate settings differ from the saving session's.
+	UpdateVSyncRate(!g_AgentDebugExactLoad);
+	// ...and give the pads the input they held when the state was saved.
+	if (g_AgentDebugExactLoad && s_agentPadInputsValid)
+		AgentDebug::RestorePadInputs(s_agentPadInputs);
+	s_agentPadInputsValid = false;
+	// ...and the memory cards' terminators and AutoEject countdowns (version 3+).
+	if (g_AgentDebugExactLoad && s_agentCardSeatsValid)
+		AgentDebug::RestoreCardSeats(s_agentCardSeats);
+	s_agentCardSeatsValid = false;
 
 	if (VMManager::Internal::HasBootedELF())
 		R5900SymbolImporter.OnElfLoadedInMemory();
@@ -621,6 +655,119 @@ public:
 	bool IsRequired() const override { return true; }
 };
 
+// agent-debug fork: exact SPU2 voice decode state across a load.
+//
+// Upstream does not save the SPU2 ADPCM decode cache; on load it wipes the cache
+// and re-points every voice's SBuffer at its (now zeroed) cache line. A voice
+// that was in the middle of a 28-sample block then plays zeros for the rest of
+// that block, and a voice that was at a block boundary (SBuffer null: decode the
+// next block) skips that decode, so its ADPCM predictor state drifts. A loaded
+// state therefore never continues exactly like the session that saved it, which
+// breaks frame-store replays (restore_frame) and checkpoints.
+//
+// This optional entry stores, per voice, whether SBuffer was set and the 28
+// decoded samples it pointed at; loading puts them back after the SPU2 entry.
+// Its presence also marks the state as saved by this fork, which makes the load
+// restore the event scheduling exactly (g_AgentDebugExactLoad below) instead of
+// recomputing it. States without the entry load as upstream does; upstream
+// ignores the entry.
+//
+// Version 2 appends the controller input the pads held (AgentDebug::
+// SnapshotPadInputs): upstream states do not carry it, so after a load the game
+// would read whatever the pads held before the load until the next vsync applies
+// new input. Version 1 entries (no pad block) still load.
+//
+// Version 3 (fork 0.5.0) appends the memory cards' seat (AgentDebug::
+// SnapshotCardSeats): each card's terminator byte and AutoEject countdown. Upstream
+// states carry neither, so every load resets the terminator to READY and cancels an
+// eject in progress: a pulled-and-reinserted card that the IOP has not yet checked
+// then reads as the same card in the next session. Version 1 and 2 entries load.
+class SavestateEntry_AgentExact final : public BaseSavestateEntry
+{
+	struct VoiceBlock
+	{
+		u8 has_buffer;
+		u8 pad[3];
+		s16 samples[pcm_DecodedSamplesPerBlock];
+	};
+	struct Data
+	{
+		u32 magic;
+		u32 version;
+		VoiceBlock voices[2][24];
+		u8 pads[AgentDebug::PAD_SNAPSHOT_BYTES]; // version 2+
+		u8 cards[AgentDebug::CARD_SEAT_BYTES]; // version 3+
+	};
+	static constexpr size_t V1_SIZE = offsetof(Data, pads);
+	static constexpr size_t V2_SIZE = offsetof(Data, cards);
+	static constexpr u32 MAGIC = 0x56534741; // "AGSV"
+
+public:
+	~SavestateEntry_AgentExact() override = default;
+
+	const char* GetFilename() const override { return "AgentDebugExact.bin"; }
+	bool IsRequired() const override { return false; }
+
+	bool FreezeOut(SaveStateBase& writer) const override
+	{
+		Data d = {};
+		d.magic = MAGIC;
+		d.version = 3;
+		for (int c = 0; c < 2; c++)
+		{
+			for (int v = 0; v < 24; v++)
+			{
+				const V_Voice& vc = Cores[c].Voices[v];
+				d.voices[c][v].has_buffer = vc.SBuffer != nullptr;
+				if (vc.SBuffer)
+					std::memcpy(d.voices[c][v].samples, vc.SBuffer, sizeof(d.voices[c][v].samples));
+			}
+		}
+		AgentDebug::SnapshotPadInputs(d.pads);
+		AgentDebug::SnapshotCardSeats(d.cards);
+		writer.FreezeMem(&d, sizeof(d));
+		return writer.IsOkay();
+	}
+
+	bool FreezeIn(zip_file_t* zf) const override
+	{
+		if (!zf)
+			return true; // not in this state: upstream behaviour
+		Data d = {};
+		const zip_int64_t got = zip_fread(zf, &d, sizeof(d));
+		if (d.magic != MAGIC || !((d.version == 1 && got == static_cast<zip_int64_t>(V1_SIZE)) ||
+									 (d.version == 2 && got == static_cast<zip_int64_t>(V2_SIZE)) ||
+									 (d.version == 3 && got == static_cast<zip_int64_t>(sizeof(d)))))
+			return true;
+		if (d.version >= 2)
+		{
+			std::memcpy(s_agentPadInputs, d.pads, sizeof(s_agentPadInputs));
+			s_agentPadInputsValid = true;
+		}
+		if (d.version >= 3)
+		{
+			std::memcpy(s_agentCardSeats, d.cards, sizeof(s_agentCardSeats));
+			s_agentCardSeatsValid = true;
+		}
+		for (int c = 0; c < 2; c++)
+		{
+			for (int v = 0; v < 24; v++)
+			{
+				V_Voice& vc = Cores[c].Voices[v];
+				if (!d.voices[c][v].has_buffer)
+				{
+					vc.SBuffer = nullptr;
+					continue;
+				}
+				PcmCacheEntry& line = pcm_cache_data[(vc.NextA & 0xFFFF8) / pcm_WordsPerBlock];
+				std::memcpy(line.Sampledata, d.voices[c][v].samples, sizeof(line.Sampledata));
+				vc.SBuffer = line.Sampledata;
+			}
+		}
+		return true;
+	}
+};
+
 class SavestateEntry_USB final : public BaseSavestateEntry
 {
 public:
@@ -704,6 +851,7 @@ static const std::unique_ptr<BaseSavestateEntry> SavestateEntries[] = {
 	std::unique_ptr<BaseSavestateEntry>(new SavestateEntry_VU0prog),
 	std::unique_ptr<BaseSavestateEntry>(new SavestateEntry_VU1prog),
 	std::unique_ptr<BaseSavestateEntry>(new SavestateEntry_SPU2),
+	std::unique_ptr<BaseSavestateEntry>(new SavestateEntry_AgentExact), // fork: after SPU2
 	std::unique_ptr<BaseSavestateEntry>(new SavestateEntry_USB),
 	std::unique_ptr<BaseSavestateEntry>(new SavestateEntry_PAD),
 	std::unique_ptr<BaseSavestateEntry>(new SavestateEntry_GS),
@@ -924,12 +1072,20 @@ static bool SaveState_ReadScreenshot(zip_t* zf, u32* out_width, u32* out_height,
 // --------------------------------------------------------------------------------------
 //  CompressThread_VmState
 // --------------------------------------------------------------------------------------
-static bool SaveState_AddToZip(zip_t* zf, ArchiveEntryList* srclist, SaveStateScreenshotData* screenshot)
+// agent-debug fork: method_override >= 0 picks the compression
+// explicitly (0 store, 1 zstd, 2 deflate) instead of the user's setting.
+static bool SaveState_AddToZip(zip_t* zf, ArchiveEntryList* srclist, SaveStateScreenshotData* screenshot,
+	int method_override = -1, int level_override = 0)
 {
 	u32 compression = ZIP_CM_DEFAULT;
 	u32 compression_level = 0;
 
-	if (EmuConfig.Savestate.CompressionType == SavestateCompressionMethod::Zstandard)
+	if (method_override >= 0)
+	{
+		compression = (method_override == 1) ? ZIP_CM_ZSTD : (method_override == 2) ? ZIP_CM_DEFLATE : ZIP_CM_STORE;
+		compression_level = static_cast<u32>(level_override);
+	}
+	else if (EmuConfig.Savestate.CompressionType == SavestateCompressionMethod::Zstandard)
 	{
 		compression = ZIP_CM_ZSTD;
 
@@ -1027,6 +1183,91 @@ static bool SaveState_AddToZip(zip_t* zf, ArchiveEntryList* srclist, SaveStateSc
 	}
 
 	return true;
+}
+
+// agent-debug fork: a save state written with an explicit
+// compression (frame-store keyframes, state_save), no screenshot.
+bool SaveState_ZipToDiskEx(std::unique_ptr<ArchiveEntryList> srclist, const char* filename, Error* error,
+	int method, int level)
+{
+	zip_error_t ze = {};
+	zip_source_t* zs = zip_source_file_create(filename, 0, 0, &ze);
+	zip_t* zf = nullptr;
+	if (zs && !(zf = zip_open_from_source(zs, ZIP_CREATE | ZIP_TRUNCATE, &ze)))
+	{
+		Error::SetStringFmt(error, "Failed to open zip file '{}' for save state: {}.", filename, zip_error_strerror(&ze));
+		zip_source_free(zs);
+		return false;
+	}
+	if (!zf)
+	{
+		Error::SetStringFmt(error, "Failed to create zip file '{}'.", filename);
+		return false;
+	}
+	if (!SaveState_AddToZip(zf, srclist.get(), nullptr, method, level))
+	{
+		Error::SetStringFmt(error, "Failed to save state to zip file '{}'.", filename);
+		zip_discard(zf);
+		return false;
+	}
+	if (zip_close(zf) != 0)
+	{
+		Error::SetStringFmt(error, "Failed to save state to zip file '{}': {}.", filename, zip_strerror(zf));
+		zip_discard(zf);
+		return false;
+	}
+	return true;
+}
+
+// agent-debug fork: a save state zipped into memory (checkpoints).
+bool SaveState_ZipToMemory(std::unique_ptr<ArchiveEntryList> srclist, std::vector<u8>* out, Error* error,
+	int method, int level)
+{
+	zip_error_t ze;
+	zip_error_init(&ze);
+	zip_source_t* src = zip_source_buffer_create(nullptr, 0, 0, &ze);
+	if (!src)
+	{
+		Error::SetStringFmt(error, "zip_source_buffer_create: {}", zip_error_strerror(&ze));
+		zip_error_fini(&ze);
+		return false;
+	}
+	zip_source_keep(src);
+	zip_t* zf = zip_open_from_source(src, ZIP_TRUNCATE, &ze);
+	if (!zf)
+	{
+		Error::SetStringFmt(error, "zip_open_from_source: {}", zip_error_strerror(&ze));
+		zip_source_free(src);
+		zip_error_fini(&ze);
+		return false;
+	}
+	if (!SaveState_AddToZip(zf, srclist.get(), nullptr, method, level) || zip_close(zf) != 0)
+	{
+		Error::SetString(error, "Failed to build the in-memory save state.");
+		zip_discard(zf);
+		zip_source_free(src);
+		zip_error_fini(&ze);
+		return false;
+	}
+	bool ok = false;
+	if (zip_source_open(src) == 0)
+	{
+		if (zip_source_seek(src, 0, SEEK_END) == 0)
+		{
+			const zip_int64_t size = zip_source_tell(src);
+			if (size >= 0 && zip_source_seek(src, 0, SEEK_SET) == 0)
+			{
+				out->resize(static_cast<size_t>(size));
+				ok = zip_source_read(src, out->data(), static_cast<zip_uint64_t>(size)) == size;
+			}
+		}
+		zip_source_close(src);
+	}
+	zip_source_free(src);
+	zip_error_fini(&ze);
+	if (!ok)
+		Error::SetString(error, "Failed to read the in-memory save state back.");
+	return ok;
 }
 
 bool SaveState_ZipToDisk(
@@ -1162,6 +1403,8 @@ static bool LoadInternalStructuresState(zip_t* zf, s64 index, Error* error)
 	return true;
 }
 
+static bool SaveState_UnzipFromZip(const std::string& filename, zip_t* zfp, Error* error);
+
 bool SaveState_UnzipFromDisk(const std::string& filename, Error* error)
 {
 	zip_error_t ze = {};
@@ -1177,9 +1420,53 @@ bool SaveState_UnzipFromDisk(const std::string& filename, Error* error)
 		return false;
 	}
 
+	return SaveState_UnzipFromZip(filename, zf.get(), error);
+}
+
+// agent-debug fork: load a save state zipped in memory (checkpoints).
+bool SaveState_UnzipFromMemory(const std::vector<u8>& data, Error* error)
+{
+	zip_error_t ze;
+	zip_error_init(&ze);
+	zip_source_t* src = zip_source_buffer_create(data.data(), data.size(), 0, &ze);
+	if (!src)
+	{
+		Error::SetStringFmt(error, "zip_source_buffer_create: {}", zip_error_strerror(&ze));
+		zip_error_fini(&ze);
+		return false;
+	}
+	zip_t* zf = zip_open_from_source(src, ZIP_RDONLY, &ze);
+	if (!zf)
+	{
+		Error::SetStringFmt(error, "zip_open_from_source: {}", zip_error_strerror(&ze));
+		zip_source_free(src);
+		zip_error_fini(&ze);
+		return false;
+	}
+	const bool ok = SaveState_UnzipFromZip("(checkpoint)", zf, error);
+	zip_discard(zf);
+	zip_error_fini(&ze);
+	return ok;
+}
+
+static bool SaveState_UnzipFromZip(const std::string& filename, zip_t* zfp, Error* error)
+{
+	struct ZipRef
+	{
+		zip_t* p;
+		zip_t* get() const { return p; }
+	} zf{zfp};
+
 	// look for version and screenshot information in the zip stream:
 	if (!CheckVersion(filename, zf.get(), error))
 		return false;
+
+	// agent-debug fork: states saved by this fork restore exactly.
+	struct ExactFlagGuard
+	{
+		ExactFlagGuard(bool on) { g_AgentDebugExactLoad = on; }
+		~ExactFlagGuard() { g_AgentDebugExactLoad = false; }
+	} exact_guard(zip_name_locate(zf.get(), "AgentDebugExact.bin", 0) >= 0);
 
 	// check that all parts are included
 	const s64 internal_index = CheckFileExistsInState(zf.get(), EntryFilename_InternalStructures, true);

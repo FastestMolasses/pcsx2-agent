@@ -804,7 +804,9 @@ bool SaveStateBase::psxRcntFreeze()
 	if (!IsOkay())
 		return false;
 
-	if (IsLoading())
+	// agent-debug fork: an exact load keeps the saved scheduling
+	// (psxRcntUpdate would also run SPU2/DEV9/USB catch-ups at the load point).
+	if (IsLoading() && !g_AgentDebugExactLoad)
 		psxRcntUpdate();
 
 	return true;

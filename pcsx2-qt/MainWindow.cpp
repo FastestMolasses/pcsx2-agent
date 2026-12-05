@@ -2595,6 +2595,15 @@ void MainWindow::onVMStarted()
 
 void MainWindow::onVMPaused()
 {
+	// agent-debug fork: an agent's run engine pauses and resumes the
+	// VM at every stop, hundreds of times a second in a closed loop, and each
+	// update below costs milliseconds (under Rosetta). The UI thread fell minutes
+	// behind, and the host's exit waited behind that backlog. Hidden (-nogui)
+	// instances skip an update that a later transition has already superseded:
+	// the last one queued always matches the VM's state.
+	if (Host::InNoGUIMode() && VMManager::GetState() != VMState::Paused)
+		return;
+
 	// update UI
 	{
 		QSignalBlocker sb(m_ui.actionPause);
@@ -2616,6 +2625,10 @@ void MainWindow::onVMPaused()
 
 void MainWindow::onVMResumed()
 {
+	// agent-debug fork: see onVMPaused().
+	if (Host::InNoGUIMode() && VMManager::GetState() != VMState::Running)
+		return;
+
 	// update UI
 	{
 		QSignalBlocker sb(m_ui.actionPause);

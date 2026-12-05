@@ -284,7 +284,12 @@ GSRendererType GSUtil::GetPreferredRenderer()
 	static GSRendererType preferred_renderer = GSRendererType::Auto;
 	if (preferred_renderer == GSRendererType::Auto)
 	{
-#if defined(__APPLE__)
+#if defined(__APPLE__) && defined(PCSX2_AGENT_NO_METAL_SHADERS) && defined(ENABLE_VULKAN)
+		// agent-debug fork, built without the Metal shader library
+		// (PCSX2_AGENT_SKIP_METAL_SHADERS): Metal cannot start, so the Software
+		// and Null renderers present through Vulkan (MoltenVK) instead.
+		preferred_renderer = GSRendererType::VK;
+#elif defined(__APPLE__)
 		// Mac: Prefer Metal hardware.
 		preferred_renderer = GSRendererType::Metal;
 #elif defined(_WIN32) && defined(ARCH_ARM64)

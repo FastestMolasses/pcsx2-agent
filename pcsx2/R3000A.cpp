@@ -3,6 +3,7 @@
 
 #include "R3000A.h"
 #include "Common.h"
+#include "DebugTools/AgentDebug.h" // agent-debug fork
 
 #include "SIO/Sio0.h"
 #include "Sif.h"
@@ -274,12 +275,15 @@ inline bool psxIsBranchOrJump(u32 addr)
 
 int psxIsBreakpointNeeded(u32 addr)
 {
+	// agent-debug fork: agent probe PCs are compiled like breakpoints.
+	const bool probes = AgentDebug::g_iopProbesArmed;
+
 	int bpFlags = 0;
-	if (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_IOP, addr))
+	if (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_IOP, addr) || (probes && AgentDebug::IsIOPProbePC(addr)))
 		bpFlags += 1;
 
 	// there may be a breakpoint in the delay slot
-	if (psxIsBranchOrJump(addr) && CBreakPoints::IsAddressBreakPoint(BREAKPOINT_IOP, addr + 4))
+	if (psxIsBranchOrJump(addr) && (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_IOP, addr + 4) || (probes && AgentDebug::IsIOPProbePC(addr + 4))))
 		bpFlags += 2;
 
 	return bpFlags;

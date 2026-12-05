@@ -1057,7 +1057,8 @@ bool SaveStateBase::rcntFreeze()
 	Freeze(gsVideoMode);
 	Freeze(gsIsInterlaced);
 
-	if (IsLoading())
+	// agent-debug fork: an exact load keeps the saved scheduling.
+	if (IsLoading() && !g_AgentDebugExactLoad)
 		cpuRcntSet();
 
 	return IsOkay();

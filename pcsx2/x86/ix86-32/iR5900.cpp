@@ -16,6 +16,7 @@
 #include "x86/BaseblockEx.h"
 #include "x86/iR5900.h"
 #include "x86/iR5900Analysis.h"
+#include "DebugTools/AgentDebug.h" // agent-debug fork
 
 #include "common/AlignedMalloc.h"
 #include "common/FastJmp.h"
@@ -1533,6 +1534,16 @@ void dynarecCheckBreakpoint()
 		return;
 	}
 
+	// agent-debug fork: agent probes (counters, call logs, tick,
+	// run-until stops). They never halt unless a stop condition is met.
+	if (AgentDebug::g_eeProbesArmed && AgentDebug::OnEEBreakpointCheck(pc) == AgentDebug::PROBE_HALT)
+	{
+		CBreakPoints::SetBreakpointTriggered(true, BREAKPOINT_EE);
+		VMManager::SetPaused(true);
+		recExitExecution();
+		return;
+	}
+
 	const int bpFlags = isBreakpointNeeded(pc);
 	bool hit = false;
 	//check breakpoint at current pc
@@ -1568,6 +1579,23 @@ void dynarecMemcheck(size_t i)
 	{
 		CBreakPoints::ClearSkipFirst(BREAKPOINT_EE);
 		return;
+	}
+
+	// agent-debug fork: logging memwatches record the access and
+	// continue (or halt when asked); other memchecks fall through to upstream.
+	if (AgentDebug::g_eeMemwatchArmed)
+	{
+		bool halt = false;
+		if (AgentDebug::OnEEMemcheck(i, &halt))
+		{
+			if (halt)
+			{
+				CBreakPoints::SetBreakpointTriggered(true, BREAKPOINT_EE);
+				VMManager::SetPaused(true);
+				recExitExecution();
+			}
+			return;
+		}
 	}
 
 	const auto mc = CBreakPoints::GetMemChecks(BREAKPOINT_EE)[i];
@@ -1690,6 +1718,15 @@ void recompileNextInstruction(bool delayslot, bool swapped_delay_slot)
 	{
 		if(encodeBreakpoint() || encodeMemcheck())
 			xFastCall((void*)CBreakPoints::CommitClearSkipFirst, BREAKPOINT_EE);
+
+		// agent-debug fork: inline agent probe (counter/call log). A call
+		// in place, registers flushed; it does not end the block, so event tests (and
+		// thus emulated timing) are exactly as without the probe.
+		if (AgentDebug::g_eeProbesArmed && AgentDebug::IsEEInlineProbePC(pc))
+		{
+			iFlushCall(FLUSH_EVERYTHING | FLUSH_PC);
+			xFastCall((void*)AgentDebug::OnEEInlineProbe);
+		}
 	}
 	else
 	{
@@ -2344,7 +2381,9 @@ static void recRecompile(const u32 startpc)
 				break;
 			}
 
-			if (pblock->GetFnptr() != (uptr)JITCompile)
+			// Fork: with canonical blocks the extent never depends on what is
+			// already compiled (AgentDebug.h, g_canonicalBlocks).
+			if (!AgentDebug::g_canonicalBlocks && pblock->GetFnptr() != (uptr)JITCompile)
 			{
 				willbranch3 = 1;
 				s_nEndBlock = i;

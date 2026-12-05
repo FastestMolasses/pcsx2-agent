@@ -52,6 +52,10 @@ class ArchiveEntryList;
 
 // Wrappers to generate a save state compatible across all frontends.
 // These functions assume that the caller has paused the core thread.
+// agent-debug fork: true while a state saved by this fork loads
+// (exact scheduling restore; see SaveState.cpp).
+extern bool g_AgentDebugExactLoad;
+
 extern std::unique_ptr<ArchiveEntryList> SaveState_DownloadState(Error* error);
 extern std::unique_ptr<SaveStateScreenshotData> SaveState_SaveScreenshot();
 extern bool SaveState_ZipToDisk(

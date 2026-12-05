@@ -12,6 +12,7 @@
 #include "QtUtils.h"
 #include "SetupWizardDialog.h"
 
+#include "pcsx2/DebugTools/AgentDebug.h" // agent-debug fork
 #include "pcsx2/CDVD/CDVDcommon.h"
 #include "pcsx2/Achievements.h"
 #include "pcsx2/BuildVersion.h"
@@ -2332,6 +2333,27 @@ bool QtHost::ParseCommandLineOptions(const QStringList& args, std::shared_ptr<VM
 			else if (CHECK_ARG(QStringLiteral("-unlimited")))
 			{
 				AutoBoot(autoboot)->start_unlimited = true;
+				continue;
+			}
+			// agent-debug fork: AgentDebug instance options.
+			else if (CHECK_ARG_PARAM(QStringLiteral("-agentdbg-port")))
+			{
+				AgentDebug::SetCommandLinePort((++it)->toInt());
+				continue;
+			}
+			else if (CHECK_ARG_PARAM(QStringLiteral("-agentdbg-root")))
+			{
+				AgentDebug::SetCommandLineRoot((++it)->toStdString());
+				continue;
+			}
+			else if (CHECK_ARG_PARAM(QStringLiteral("-agentdbg-lease")))
+			{
+				AgentDebug::SetCommandLineLease((++it)->toInt());
+				continue;
+			}
+			else if (CHECK_ARG(QStringLiteral("-agentdbg-nopresent")))
+			{
+				AgentDebug::SetCommandLineNoPresent(true);
 				continue;
 			}
 #ifdef ENABLE_RAINTEGRATION
