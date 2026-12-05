@@ -142,8 +142,10 @@ type changes only with a line in the changelog (0.6.0 changed
 ([PROTOCOL_V1.md](PROTOCOL_V1.md)). File formats carry their own version
 ([FORMATS.md](FORMATS.md)). `Client.versions()` returns `{client, engine, same,
 compatible, note}` for the connected engine; `pcsx2_launch` and `pcsx2_attach`
-include it as `versions`. A state file is tied to `emulator.save_version`, not
-to this number.
+include it as `versions`, and refuse a pair that is not supported unless
+`allow_incompatible_engine` is given. A state file is tied to
+`emulator.save_version`, not to this number: `pcsx2dbg.states.state_info(path)`
+(MCP `pcsx2_state {action:"info"}`) reads a file's version without loading it.
 
 The agent `vsync` counter counts from the emulator's start. It is not part of a
 save state and is not rewound by a load.

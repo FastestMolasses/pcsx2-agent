@@ -60,6 +60,9 @@ failures, why the emulator exited).
 
 ## Files and states
 
+Before loading a state from elsewhere, ask what it is: `pcsx2_state {action: "info", path}` reads the file's
+save-state version without loading it and says whether this build loads it.
+
 | Symptom | Cause | Fix |
 |---|---|---|
 | `file writes are disabled: the emulator was started without a write root` | the emulator was started by hand without `PCSX2_AGENTDBG_ROOT` | launch through the bridge or the launcher, or set the variable |

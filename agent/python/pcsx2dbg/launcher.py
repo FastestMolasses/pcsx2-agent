@@ -66,7 +66,7 @@ from pathlib import Path
 
 from . import cleanup
 from ._version import __version__
-from .client import Client
+from .client import Client, compatibility
 from .sessions import (OwnershipError, RunLock, SessionRecord, _write_json, default_label, default_lock,
                        default_scratch, new_token, owner_identity, proc_alive, proc_start, protected_dirs,
                        terminate_pid, token_sha)
@@ -171,6 +171,7 @@ class LaunchConfig:
     pads: int | None = None                  # 1 or 2: DualShock 2 controllers in ports 1..N, none in the others
                                              # (None: as the ini says; PCSX2's default is one, in port 1)
     upstream_blocks: bool = False            # A/B only: upstream block shapes (cache-history-dependent timing)
+    allow_incompatible_engine: bool = False  # keep an emulator build this client cannot drive (compatibility())
     extra_args: list[str] = dataclasses.field(default_factory=list)
     ini_overrides: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
     boot_timeout_s: float = 120.0
@@ -883,10 +884,15 @@ class Session:
             inst.client().wait_listening(60, alive=inst.alive)
             if not cfg.visible:
                 _hide(pid)
-            served = inst.client().call("hello", timeout=30).get("instance", {}).get("pid")
+            hello = inst.client().call("hello", timeout=30)
+            served = hello.get("instance", {}).get("pid")
             if served != pid:
                 raise LaunchError(f"port {port} is served by pid {served}, not by our emulator {pid} "
                                   "(another session's instance?)")
+            vers = compatibility(hello.get("server_version"))
+            if not vers["compatible"] and not cfg.allow_incompatible_engine:
+                raise LaunchError(f"this client cannot drive the emulator build at {app}: {vers['note']}. The "
+                                  "instance was shut down again (allow_incompatible_engine overrides)")
             inst.listen_s = time.monotonic() - t0
             info = json.dumps({**inst.info(), "session_id": self.id, "owner_pid": self.owner_pid,
                                "label": self.label}, indent=1)

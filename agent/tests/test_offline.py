@@ -253,6 +253,36 @@ def mcp_checks(T: Checks, tmp: Path):
              sorted(set(f"pcsx2://docs/{t}" for t in topics["topics"]) - set(res)))
         err, h = m.tool("pcsx2_help", topic="profiles")
         T.ok("pcsx2_help profiles", not err and "pcsx2-agent-profile/1" in h.get("text", ""), str(h)[:120])
+        # A save state's version, read from the file alone (0.7.0).
+        import struct
+        import zipfile
+        from pcsx2dbg import states
+        good = tmp / "made-up.p2s"
+        with zipfile.ZipFile(good, "w") as z:
+            z.writestr("PCSX2 Savestate Version.id", struct.pack("<I", 0x9A5D0000) + b"Unknown".ljust(32, b"\0"))
+            z.writestr("AgentDebugExact.bin", b"\0" * 16)
+            z.writestr("eeMemory.bin", b"\0" * 64, zipfile.ZIP_DEFLATED)
+        info = states.state_info(good)
+        T.ok("state_info reads a save state's version from the file, without an emulator",
+             info["save_version"] == "0x9a5d0000" and info["exact"] and not info["screenshot"]
+             and info["entries"]["eeMemory.bin"] == 64, info)
+        T.ok("loads_in: the same version loads, another does not and says what to do, an old engine is unknown",
+             states.loads_in(info, {"emulator": {"save_version": "0x9a5d0000"}})["loads_here"] is True
+             and states.loads_in(info, {"emulator": {"save_version": "0x9a510000"}})["loads_here"] is False
+             and "make the state again" in states.loads_in(info, {"emulator": {"save_version": "0x9a510000"}})["why"]
+             and states.loads_in(info, {"emulator": {"save_version": 0}})["loads_here"] is None)
+        bad = tmp / "not-a-state.p2s"
+        bad.write_bytes(b"this is not an archive")
+        refused = 0
+        for path in (bad, tmp / "absent.p2s"):
+            try:
+                states.state_info(path)
+            except states.StateFileError:
+                refused += 1
+        T.ok("state_info refuses a file that is not a save state, and a missing one", refused == 2, refused)
+        err, r = m.tool("pcsx2_state", action="info", path=str(good))
+        T.ok("pcsx2_state info works without an instance and says how to compare",
+             not err and r["save_version"] == "0x9a5d0000" and r["loads_here"] is None and r["entries"] == 3, r)
         err, r = m.tool("pcsx2_profile", action="show")
         T.ok("pcsx2_profile show without a profile", not err and r.get("profile") is None, r)
         err, r = m.tool("pcsx2_profile", action="load", path=str(AGENT / "profiles/example.json"))

@@ -3,19 +3,19 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 31258 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 31542 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
 Start a hidden emulator on fresh scratch data and make it the current instance. Boots iso (the human's own disc image) or the BIOS (bios_only). profile: its tick PC and symbols are applied once the VM runs; a profile for another game fails the launch. statefile: start from a .p2s made by this build. Takes the run lock (the error 'run lock held' means another agent runs emulators: wait, never remove it); the emulator exits by itself after lease_s without a request. Returns instance {port, pid, root, log}, emulator {pcsx2_version, save_version}, game {serial, crc, title} and versions. root is the only folder the emulator writes to: give file paths relative to it; no tool deletes it. Next: pcsx2_run.
 
-Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
+Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `allow_incompatible_engine`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
 
 ## `pcsx2_attach`
 
-Use an emulator that already runs (one the human started, say) by its DebugServer port; it becomes the current instance. Never shut down by this bridge. Returns its hello (versions, game). Next: pcsx2_state_info.
+Use an emulator that already runs (one the human started, say) by its DebugServer port; it becomes the current instance. Never shut down by this bridge. An engine this bridge cannot drive (another major version, or too old) is refused. Returns its hello (versions, game). Next: pcsx2_state_info.
 
-Parameters: `port` (required), `name`
+Parameters: `port` (required), `name`, `allow_incompatible_engine`
 
 ## `pcsx2_instances`
 
@@ -95,7 +95,7 @@ Parameters: `cpu`
 
 ## `pcsx2_state`
 
-Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's save_version (pcsx2_launch reports it); checkpoint_save / checkpoint_restore / checkpoint_list / checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size. Needs an instance. Next: pcsx2_run or pcsx2_step_ticks.
+Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's save_version; info {path} reads a file's save_version without loading it and says whether it loads here (works without an instance); checkpoint_save / checkpoint_restore / checkpoint_list / checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size. Needs an instance. Next: pcsx2_run or pcsx2_step_ticks.
 
 Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`
 

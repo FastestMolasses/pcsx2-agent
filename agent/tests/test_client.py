@@ -79,7 +79,7 @@ def handle(c):
             elif cmd == "state":
                 rep = {"ok": True, **state}
             elif cmd == "hello":
-                rep = {"ok": True, "server": "pcsx2-agentdebug", "server_version": req.get("v", "0.7.0"),
+                rep = {"ok": True, "server": "pcsx2-agentdebug", "server_version": sys.argv[2],
                        "emulator": {}, "instance": {"pid": os.getpid(), "root": None}}
             elif cmd == "set":
                 state.update(req.get("values", {})); rep = {"ok": True}
@@ -115,11 +115,13 @@ while True:
 '''
 
 
-def start_fake(tmp: Path, mode: str = "normal") -> tuple[subprocess.Popen, int]:
+def start_fake(tmp: Path, mode: str = "normal", version: str | None = None) -> tuple[subprocess.Popen, int]:
+    import pcsx2dbg
     script = tmp / "fake_debugserver.py"
     if not script.exists():
         script.write_text(FAKE)
-    p = subprocess.Popen([sys.executable, str(script), mode], stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([sys.executable, str(script), mode, version or pcsx2dbg.__version__],
+                         stdout=subprocess.PIPE, text=True)
     pid, port = (int(x) for x in p.stdout.readline().split())
     return p, port
 
@@ -374,6 +376,16 @@ def run(tmp: Path, procs: list) -> None:
                PCSX2_AGENT_LOCK=str(tmp / "mcp.lock"))
     m = MCP(env)
     try:
+        op, oport = start_fake(tmp, version="0.3.0")
+        procs.append(op)
+        err, r = m.tool("pcsx2_attach", port=oport, name="old")
+        ok("bridge: an engine too old for this client is refused at attach, with the reason and the remedy",
+           err and "not attached" in str(r) and "0.3.0" in str(r) and "rebuild" in str(r), r)
+        err, r = m.tool("pcsx2_instances")
+        ok("bridge: ... and is not kept as an instance", not err and r["instances"] == [], r)
+        err, r = m.tool("pcsx2_attach", port=oport, name="old", allow_incompatible_engine=True)
+        ok("bridge: allow_incompatible_engine attaches anyway and reports the versions",
+           not err and r["versions"]["compatible"] is False, r)
         err, r = m.tool("pcsx2_attach", port=mport, name="fake")
         ok("bridge: attach to the fake", not err and r.get("attached") == "fake", r)
         err, r = m.tool("pcsx2_run", until={"vsyncs": 50}, timeout_s=0.2)
@@ -390,7 +402,7 @@ def run(tmp: Path, procs: list) -> None:
         err, r = m.tool("pcsx2_state_info")
         ok("bridge: a dead emulator is a structured gone reply that says what to do",
            err and isinstance(r, dict) and r.get("error") == "gone" and any("pcsx2_launch" in n for n in r.get("next", []))
-           and r.get("bridge", {}).get("removed_instances") == [{"name": "fake", "attached": True}], r)
+           and {"name": "fake", "attached": True} in r.get("bridge", {}).get("removed_instances", []), r)
         err, r = m.tool("pcsx2_state_info")
         ok("bridge: afterwards the dead instance is forgotten (no instance, launch or attach again)",
            err and "no instance" in str(r), r)

@@ -336,6 +336,11 @@ def run_tests(c, inst, T: Checks):
     t0 = time.perf_counter()
     ss = c.call("state_save", path="states/a.p2s")
     T.ok("state_save to a path", ss["bytes"] > 1 << 20, ss)
+    from pcsx2dbg import states
+    si = states.state_info(root / "states/a.p2s")
+    T.ok("state_info reads the saved file's version without loading it; it equals the build's and loads here",
+         si["save_version"] == h["emulator"]["save_version"] and si["exact"]
+         and states.loads_in(si, h)["loads_here"] is True, {k: si[k] for k in ("save_version", "exact")})
     T.ok("state_save reports the save version hello announced", ss["save_version"] == h["emulator"]["save_version"],
          (ss.get("save_version"), h["emulator"]["save_version"]))
     T.metric("state_save_ms", round((time.perf_counter() - t0) * 1000, 1))

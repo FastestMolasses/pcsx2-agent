@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "python"))
 
-from pcsx2dbg import __version__, inputs as input_logs, pxfs, symbols  # noqa: E402
+from pcsx2dbg import __version__, inputs as input_logs, pxfs, states, symbols  # noqa: E402
 from pcsx2dbg.audio import AudioTap  # noqa: E402
 from pcsx2dbg.client import AgentDebugError, Client, EmulatorBusy, EmulatorGone, compatibility  # noqa: E402
 from pcsx2dbg.launcher import DEFAULT_LOCK, DEFAULT_SCRATCH, LaunchConfig, LaunchError, Session  # noqa: E402
@@ -147,7 +147,8 @@ class Bridge:
             prof = Profile.load(args.get("profile"))   # fail before anything starts
         cfg = LaunchConfig(unlimited=True, rtc="2026-01-01 00:00:00")
         for k in ("renderer", "fastboot", "unlimited", "lease_s", "present", "rtc", "mtvu", "clone_iso", "pads",
-                  "bios_only", "upstream_blocks", "port", "pine_slot", "audio_backend", "visible"):
+                  "bios_only", "upstream_blocks", "port", "pine_slot", "audio_backend", "visible",
+                  "allow_incompatible_engine"):
             if k in args:
                 setattr(cfg, k, args[k])
         for k in ("iso", "elf", "statefile", "app", "bios_dir", "ini"):
@@ -273,6 +274,11 @@ def t_launch(a):
 def t_attach(a):
     c = Client(int(a["port"]))
     h = c.call("hello")
+    vers = compatibility(h.get("server_version"))
+    if not vers["compatible"] and not a.get("allow_incompatible_engine"):
+        c.close()
+        raise LaunchError(f"not attached: this bridge cannot drive the emulator on port {a['port']}: {vers['note']} "
+                          "(allow_incompatible_engine:true attaches anyway)")
     name = a.get("name") or f"port{a['port']}"
     BRIDGE.attached[name] = c
     BRIDGE.attached_roots.pop(name, None)
@@ -418,8 +424,21 @@ def t_state(a):
     m = {"save": "state_save", "load": "state_load", "checkpoint_save": "checkpoint_save",
          "checkpoint_restore": "checkpoint_restore", "checkpoint_list": "checkpoint_list",
          "checkpoint_drop": "checkpoint_drop"}
+    if act == "info":
+        # The file's save-state version, read without loading it; with an
+        # instance, also whether this build can load it.
+        info = states.state_info(BRIDGE.local_path(a))
+        info["entries"] = len(info["entries"])
+        try:
+            name, c = BRIDGE.client(a.get("instance"))
+        except LaunchError:
+            info["loads_here"] = None
+            info["why"] = "no instance runs: compare save_version with emulator.save_version of a launch reply"
+        else:
+            info.update(states.loads_in(info, c.call("hello")))
+        return info
     if act not in m:
-        raise ValueError("action: " + " | ".join(m))
+        raise ValueError("action: info | " + " | ".join(m))
     if "slot" in a:
         raise ValueError("slot-based saves are refused (they would touch the user's save slots); use path")
     return _call(a, m[act], **_pick(a, "path", "name", "compression", "exact", "tick"), _timeout=300)
@@ -789,7 +808,7 @@ TOOLS = [
      "file paths relative to it; no tool deletes it. Next: pcsx2_run.",
      obj({"name": S, "iso": S, "bios_only": B, "statefile": S, "elf": S,
           "profile": d("per-game profile JSON (default PCSX2_AGENT_PROFILE)", **S),
-          "allow_profile_mismatch": B,
+          "allow_profile_mismatch": B, "allow_incompatible_engine": B,
           "bios_dir": d("the human's BIOS folder (default PCSX2_AGENT_BIOS_DIR; required one way or the other)", **S),
           "ini": d("base PCSX2.ini (default: a minimal one)", **S),
           "app": d("emulator .app or executable (default: this checkout's build)", **S),
@@ -808,8 +827,9 @@ TOOLS = [
           "wait_vm": B}, instance=False)),
     ("pcsx2_attach", t_attach,
      "Use an emulator that already runs (one the human started, say) by its DebugServer port; it becomes the current "
-     "instance. Never shut down by this bridge. Returns its hello (versions, game). Next: pcsx2_state_info.",
-     obj({"port": I, "name": S}, ["port"], instance=False)),
+     "instance. Never shut down by this bridge. An engine this bridge cannot drive (another major version, or too "
+     "old) is refused. Returns its hello (versions, game). Next: pcsx2_state_info.",
+     obj({"port": I, "name": S, "allow_incompatible_engine": B}, ["port"], instance=False)),
     ("pcsx2_instances", t_instances,
      "This bridge's instances (launched and attached), the current one, and the session's scratch and keep folders. "
      "Needs nothing.", obj({}, instance=False)),
@@ -891,10 +911,11 @@ TOOLS = [
     ("pcsx2_state", t_state,
      "Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that "
      "replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's "
-     "save_version (pcsx2_launch reports it); checkpoint_save / checkpoint_restore / checkpoint_list / "
+     "save_version; info {path} reads a file's save_version without loading it and says whether it loads here "
+     "(works without an instance); checkpoint_save / checkpoint_restore / checkpoint_list / "
      "checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size." + NEEDS
      + " Next: pcsx2_run or pcsx2_step_ticks.",
-     obj({"action": enum("save", "load", "checkpoint_save", "checkpoint_restore", "checkpoint_list",
+     obj({"action": enum("save", "load", "info", "checkpoint_save", "checkpoint_restore", "checkpoint_list",
                          "checkpoint_drop"),
           "path": S, "name": S, "compression": d("zstd1 (default) | zstd3 | deflate | store", **S), "exact": B,
           "tick": I}, ["action"])),
