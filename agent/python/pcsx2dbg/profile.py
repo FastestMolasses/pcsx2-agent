@@ -141,7 +141,9 @@ class Profile:
         # 0.8.0: recordings made by 0.4.0-0.7.x with the tick armed replay exactly
         # only with split probe blocks (DETERMINISM.md); a project that keeps such
         # recordings pins the shape here and apply() selects it.
-        timing = data.get("timing") or {}
+        timing = data.get("timing", {})
+        if timing is None:
+            timing = {}
         if not isinstance(timing, dict) or timing.get("probe_blocks") not in (None, "split", "whole"):
             raise ProfileError('timing: an object; timing.probe_blocks: "split" | "whole"')
         self.probe_blocks: str | None = timing.get("probe_blocks")

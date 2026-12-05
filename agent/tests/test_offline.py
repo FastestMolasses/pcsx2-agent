@@ -568,6 +568,16 @@ def timing_checks(T: Checks, tmp: Path):
         T.ok("profile timing.probe_blocks: another value is refused", False)
     except ProfileError as e:
         T.ok("profile timing.probe_blocks: another value is refused", "probe_blocks" in str(e), str(e))
+    wrong = []
+    for bad in ([], "split", 3, False):
+        try:
+            Profile({**base, "timing": bad})
+        except ProfileError as e:
+            wrong.append("timing: an object" in str(e))
+    T.ok("profile timing of the wrong type (a list, a string, a number, false) is refused, naming the key; null is absent",
+         wrong == [True] * 4 and Profile({**base, "timing": None}).probe_blocks is None, wrong)
+    ex = Profile.load(AGENT / "profiles/example.json")
+    T.ok("the example profile shows crc and timing, and loads", ex.crc == 0x12345678 and ex.probe_blocks == "whole", ex.summary())
 
 
 def discover_checks(T: Checks, tmp: Path):
