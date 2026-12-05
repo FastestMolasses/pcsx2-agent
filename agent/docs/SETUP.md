@@ -58,13 +58,13 @@ agent/.venv/bin/python agent/tests/test_offline.py   # needs no emulator, a few 
 ```
 
 Run on the current base with Python 3.13: the install pulls `zstandard` from
-PyPI, and `test_offline.py` passes 28/28 with that interpreter. Use
+PyPI, and `test_offline.py` passed with that interpreter (it is run with Python 3.14 since). Use
 `agent/.venv/bin/python` wherever these docs write `python3`, or activate the
 environment (`. agent/.venv/bin/activate`) so that `python3` is that one.
 
 Dependencies: none on Python 3.14+. Older Pythons get `zstandard` (frame stores
 are zstd-compressed). Optional extras: `pip install -e 'agent/python[numpy]'`
-(watch tables as arrays), `[verify]` (`xxhash`, re-checking stored page hashes),
+(watch tables as arrays), `[verify]` (`xxhash`, re-checking stored page hashes; the system's libxxhash is used when the package is absent),
 `[windows]` (`psutil`, required on Windows).
 
 The MCP server and the tests also run straight from a checkout without
@@ -89,6 +89,7 @@ argument). Only the BIOS folder is required.
 | `PCSX2_AGENT_SCRATCH` | scratch base: every instance's data, logs and outputs | `<temp dir>/pcsx2-agent` |
 | `PCSX2_AGENT_LOCK` | the run lock (a directory) shared by everything that runs the emulator | `<temp dir>/pcsx2-agent.lock` |
 | `PCSX2_AGENT_SCRATCH_BASES` | more scratch bases for `sessions list` to scan (`os.pathsep` separated) | none |
+| `PCSX2_AGENT_MIN_FREE_GB` | this machine's free-disk floor for captures, in GiB: the Python client and the MCP bridge add it to a `capture_start` that names no `min_free_gb` | the engine's own default, 20 |
 | `PCSX2_AGENT_OWNER_LABEL` | the name recorded as a session's owner | the script's name |
 | `PCSX2_AGENT_PROTECTED` | more folders that must never be used as scratch (`os.pathsep` separated) | PCSX2's own data folders are always protected |
 | `PCSX2_AGENT_DISPLAY` | Linux: X display of a virtual server for hidden runs | none |
@@ -113,9 +114,9 @@ audio output, PINE on its own slot).
 
 Without `PCSX2_AGENT_INI` the base is one line (`[UI] SettingsVersion = 1`) and
 every other key takes PCSX2's built-in default. The BIOS-only suite and the
-MCP suite pass on that path on the current base (macOS, 97/97 and 22/22). It
-has not been run with a game. For a game, the path with the longer
-record is a full ini: run the built emulator once by hand on a throw-away data
+MCP suite pass on that path on the current base (macOS, 131/131 and 22/22),
+and so do the three game tests with one commercial game. If a game misbehaves
+on it, the other path is a full ini: run the built emulator once by hand on a throw-away data
 folder, finish the first-run wizard, and use the ini it wrote:
 
 ```sh
@@ -189,8 +190,8 @@ python3 -m pcsx2dbg.sessions list              # nothing running, lock free
 python3 agent/tests/test_bios.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-test"   # boots your BIOS hidden, about 80 s
 ```
 
-All of these were run on the current base on macOS (28/28, 35/35, and the BIOS
-test 97/97). The BIOS test prints `SKIPPED: ...` when the emulator build or
+All of these were run on the current base on macOS (59/59, 35/35, and the BIOS
+test 131/131). The BIOS test prints `SKIPPED: ...` when the emulator build or
 `PCSX2_AGENT_BIOS_DIR` is missing. Each `--scratch` folder must not exist yet;
 delete them afterwards (next section). A first BIOS-only session by hand:
 

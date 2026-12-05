@@ -10,7 +10,7 @@ exists today so that you can work around the gap. Changes that landed are in
 | Item | Today |
 |---|---|
 | Verify the Linux launch path (hidden run on a virtual X display, `PCSX2_AGENT_DISPLAY`) | the code exists, never run; the build is untested there too ([BUILD.md](BUILD.md)) |
-| Verify the Windows launch path (hidden start-up window, `psutil` for process ownership, the write-root and free-disk checks) | the code exists, never run |
+| Verify the Windows launch path (hidden start-up window, `psutil` for process ownership, `hello.instance.pid`, the write-root guard's link and junction test, the free-disk query) | the code exists, never run; only the guard's string rules are unit-tested for the Windows convention (`tests/ctest/core/agent_path_tests.cpp`) |
 | Native x86-64 hosts (Intel Mac, Linux, Windows) | never built or run with this layer; the recompilers it hooks are x86-64 |
 | Native arm64 (Apple Silicon without Rosetta 2) | not available: PCSX2 has no arm64 EE/IOP/VU recompilers, and this layer's probes, ticks and memwatches live in the x86-64 recompilers. Today's Apple Silicon builds are x86_64 under Rosetta 2, which Apple has announced it will phase out after macOS 27 (check Apple's current statement) |
 | Probes, ticks and memwatches in the interpreters | recompilers only |
@@ -68,7 +68,8 @@ meaning outside the emulator version that wrote it.
 
 | Item | Today |
 |---|---|
-| Report the running disc's serial and CRC, and the build's save-state version, in `hello`; check the serial against the profile's `serial` | the profile's `serial` is informational, so nothing stops a profile for another game from being applied; a client cannot tell before loading whether a state fits the build |
+| Check a state file against the build before loading it: read the save-state version (and the game's serial) from a `.p2s` without loading | `hello.emulator.save_version` names the build's version, and `state_load` refuses another version with a message, but a client cannot inspect a file first |
+| Refuse, not just report, an engine the client cannot drive (`versions.compatible` false) at `pcsx2_launch` | the reply carries `versions` with a note; the launch goes on |
 | A `profile discover` helper that automates the [PROFILES.md](PROFILES.md) procedures (main-loop top, frame counter, pad block, pad latency) | the procedures are manual, and they are the first hour of every new game |
 
 ## Engine
@@ -87,16 +88,18 @@ meaning outside the emulator version that wrote it.
 | Ring-mode captures (keep only the last N minutes) | captures stop at `max_frames`, `max_bytes` or the free-space floor |
 | Analysis helpers: bisecting an input script, branch-and-compare automation, a sampling profiler | `diverge`, `history` and `first_where` exist |
 | Loading save states from other PCSX2 versions | refused; regenerate states with this build |
-| An input log for every pad port | the input log records one port (the timeline's, else port 0), so a two-player recording cannot be replayed from its log |
+| The v1 hold for several pad slots at once (`pad_set`, `pad_press`, `step_ticks {pad}`) | one slot at a time; closed-loop driving of two controllers goes through `input_timeline {ports}` |
+| Analog button pressure in input records | a record holds a pressed/released mask per slot and a replay presses fully; a host controller's partial pressure is not reproduced |
+| Controllers on multitap slots from the launcher | `pads` sets one or two controllers; slots 2..7 are recorded and replayed but need `ini_overrides` to exist |
 
 ## Tools and bridge
 
 | Item | Today |
 |---|---|
-| `pcsx2_table {action:"read"}` and `pcsx2_audio {action:"analyze"}` with relative paths on attached instances | they fail with a `TypeError` instead of resolving the path or naming the problem; give absolute paths |
-| `pcsx2_symbols {action:"build"}` warning about what it could not parse | lines or whole sources in a format it does not recognize are dropped without a message (the reply shows only a per-source count), so a symbol set can be silently incomplete |
 | `sessions reap` and `stop --rm-scratch` keeping a session's captures (or refusing while unsaved captures exist), removing the BIOS copy on a clean close, and a command that removes closed sessions' leftover folders | removing scratch removes the recordings in it; every scratch folder keeps a BIOS copy; folders of cleanly closed sessions are only listed (`unowned folder`) and must be deleted by hand ([SETUP.md](SETUP.md#disk-use-and-cleaning-up)) |
-| `test_offline.py` removing its own temporary folder | each run leaves a small folder of made-up files in the temp dir, which `sessions list` then reports as unowned |
+| Client timeouts that tell "emulator busy" from "emulator gone" | a request that outlives its socket timeout raises a plain timeout; the caller has to check `pcsx2_sessions` (or the PID) to learn whether the emulator still runs, and a connection refused after an exit reads like a network error |
+| A free-disk floor default inside the engine | `PCSX2_AGENT_MIN_FREE_GB` is applied by the Python client and the MCP bridge; a caller of the raw socket passes `min_free_gb` itself |
+| `test_bios.py`'s memory-footprint check outside macOS | it uses the macOS `footprint` tool; elsewhere the numbers are recorded without a check |
 | A small open-source homebrew test program built from this repository's own code | the three "game" tests need a commercial disc, so nobody else can run them and they were not re-run for the release |
 | Symbol names in `pcsx2_store` queries | numeric addresses only |
 | A de-swizzle helper for raw GS memory in `pcsx2dbg` | not shipped |

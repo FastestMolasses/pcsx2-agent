@@ -295,7 +295,9 @@ pcsx2_input {action: "log_off"}
 pcsx2_hash_regions {}                                          # the end state's root hash, to check a replay
 ```
 
-The log holds the pad of one port: the timeline's port, else port 0.
+The log is two files: `take.inputs` (32-byte records of one port: the timeline's first slot, else port 0) and
+`take.inputs.ports` (every pad slot, since 0.6.0). Keep both; a replay uses every slot when the second file is
+there ([FORMATS.md](FORMATS.md)). `pcsx2_input {action: "log_info", path}` summarises a log.
 
 Keep what must last: the instance root is scratch ([SAFETY.md](SAFETY.md),
 section 6).
@@ -342,46 +344,40 @@ pcsx2_halt  {}
 pcsx2_state {action: "load", path: "/path/to/take_start.p2s"}   # the reply has paused: true
 ```
 
-Then turn the log into a timeline and run the same number of vsyncs as the
-take (its end vsync minus its start vsync):
+Then install the log and run as many vsyncs as it has records. Over MCP:
+
+```text
+pcsx2_input {action: "replay", path: "/path/to/take.inputs"}   # every recorded pad slot + its card re-seats;
+                                                                # the reply has vsyncs: N
+pcsx2_run   {until: {vsyncs: N}}
+pcsx2_hash_regions {}                                           # equals the take's end hash
+```
+
+In Python (`pcsx2dbg.inputs`; the same code the MCP action runs):
 
 ```python
-import struct
+from pcsx2dbg.inputs import read_log, replay
 
-def timeline_from_log(path):
-    """[[offset, buttons, lx, ly, rx, ry], ...] with offset 0 = the first logged vsync;
-    also the card re-seats marked in the log: (offset, port, slot, frames)."""
-    raw = open(path, "rb").read()
-    entries, reseats, last, v0 = [], [], None, None
-    for o in range(0, len(raw) - 31, 32):
-        vsync, tick, buttons, lx, ly, rx, ry, port, source = struct.unpack_from("<IIHBBBBBB", raw, o)
-        v0 = vsync if v0 is None else v0
-        if raw[o + 16] & 1:                               # a card_reseat began at this vsync
-            reseats.append((vsync - v0, raw[o + 17], raw[o + 18], struct.unpack_from("<H", raw, o + 20)[0]))
-        pad = (buttons, lx, ly, rx, ry)
-        if pad != last:
-            entries.append([vsync - v0, *pad]); last = pad
-    return entries, reseats
-
-TAKE_VSYNCS = 1800                                        # the take's end vsync - start vsync (your notes)
-entries, reseats = timeline_from_log("/path/to/take.inputs")
-now = c.call("state")["vsync"]                            # the VM is paused at the start state
-for off, port, slot, frames in reseats:
-    c.call("card_reseat", at_vsync=now + 1 + off, port=port, slot=slot, frames=frames)
-c.call("input_timeline", entries=entries, index="vsync")  # offset 0 = the next vsync
-c.call("run", until={"vsyncs": TAKE_VSYNCS}, timeout_s=600)
-print(c.call("hash_regions")["root_hash"])                # equals the take's end hash
+log = read_log("/path/to/take.inputs")       # format 1 (one port) or 2 (every pad slot)
+r = replay(c, log)                           # the VM is paused at the start state
+c.call("run", until={"vsyncs": r["vsyncs"]}, timeout_s=600)
+print(c.call("hash_regions")["root_hash"])   # equals the take's end hash
 ```
+
+`replay` schedules a `card_reseat` for every marked record and uploads one
+timeline track per recorded slot (offset 0 = the next vsync), holding the last
+state. `log.timeline()` gives the `input_timeline` parameters if you want to
+edit them first; `log.records[i]["pads"]` is the pad of every slot at vsync i.
 
 Conditions for an exact replay: the same start state, the same launch options
 (renderer, MTVU, block shapes), the same stop probes and tick PC armed, and
 the log turned on at the point where the replay installs the timeline (both
 paused at the start state). The record layout is in
-[FORMATS.md](FORMATS.md) ("inputs.bin"). Frame-store replays
-(`restore_frame`) repeat marked card re-seats by themselves; an input-log
-replay must schedule them, as above. This script follows the record layout
-and the timeline rules; it is not part of the test suite, so confirm each
-replay by its end hash (or capture both runs hash-only and use
+[FORMATS.md](FORMATS.md) ("Input records"). Frame-store replays
+(`restore_frame`) repeat marked card re-seats by themselves; `replay`
+schedules them for an input log. `test_bios.py` replays a two-controller log
+and a one-port log recorded by 0.5.0; still confirm each replay of your own
+takes by its end hash (or capture both runs hash-only and use
 [section 7](#7-find-where-two-runs-diverge)).
 
 ## 7. Find where two runs diverge

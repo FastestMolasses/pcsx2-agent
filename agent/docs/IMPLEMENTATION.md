@@ -22,9 +22,10 @@ New files (the engine; GPL-3.0+ like PCSX2):
 | `pcsx2/DebugTools/DebugServer.{h,cpp}` | The TCP server and the v1 protocol (ported from PCSX2-MCP commit `fe9056c`, written against PCSX2 v2.6.3; kept byte-compatible) + `version`/`capabilities`. Dispatches every AgentDebug command name to `AgentDebug::HandleCommand`; sends blobs after the reply line; `OnVSync()` calls the engine before and after the v1 pad injection. |
 | `pcsx2/DebugTools/AgentDebug.h` | The whole surface upstream code sees: flags + hook functions. |
 | `pcsx2/DebugTools/AgentDebugInternal.h`, `AgentJson.h` | Engine internals; a JSON DOM parser (bare hex accepted) and writer. |
-| `pcsx2/DebugTools/AgentCore.cpp` | Config (port/root/lease/no-present), the agent exit (`shutdown` and the lease: below), write-root guard, async file writer, side-effect-free guest memory access, register blocks, hook orchestration, command table, `hello`/`state`/`regions`/`display`/`mem_*`. |
+| `pcsx2/DebugTools/AgentCore.cpp` | Config (port/root/lease/no-present), the agent exit (`shutdown` and the lease: below), write-root guard, async file writer, side-effect-free guest memory access, register blocks, hook orchestration, command table, `hello` (build, upstream base, save version, the running game)/`state`/`regions`/`display`/`mem_*`. |
+| `pcsx2/DebugTools/AgentPathGuard.h` | The write-root guard's string rules (separators, ASCII case, "inside a folder") for both path conventions, free of file-system calls; unit-tested by `tests/ctest/core/agent_path_tests.cpp`. |
 | `pcsx2/DebugTools/AgentRun.cpp` | Probes (inline and block), tick, run/halt/run_wait, `step_ticks`, state save/load, checkpoints, `jit_reset`, code-cache canonicalisation. |
-| `pcsx2/DebugTools/AgentInput.cpp` | Input timeline, applied-input log, replay application, memory-card re-seat and seat snapshot. |
+| `pcsx2/DebugTools/AgentInput.cpp` | Input timeline (one track per pad slot), applied-input log (the 32-byte record of one port and the every-slot record), replay application, memory-card re-seat and seat snapshot. |
 | `pcsx2/DebugTools/AgentStore.cpp` | Frame store (hash pool, compressor thread, keyframes, state keyframes, fields), `restore_frame`, `hash_regions`. |
 | `pcsx2/DebugTools/AgentWatch.cpp` | Watch tables, logging memwatches. |
 | `pcsx2/DebugTools/AgentTaps.cpp` | Audio tap, GS field/VRAM reads, GS dumps. |
@@ -47,14 +48,17 @@ in the recompilers say `Fork:`):
 | `pcsx2/Counters.cpp`, `pcsx2/IopCounters.cpp` | `rcntFreeze` / `psxRcntFreeze`: keep the saved scheduling on exact loads. |
 | `pcsx2-qt/QtHost.cpp` | `-agentdbg-port/-root/-lease/-nopresent` flags in `ParseCommandLineOptions`. |
 | `pcsx2-qt/MainWindow.cpp` | `onVMPaused` / `onVMResumed`: with `-nogui`, skip an update a later VM transition has superseded (below). |
-| `pcsx2/CMakeLists.txt` | The new sources and headers; option `PCSX2_AGENT_SKIP_METAL_SHADERS` (defines `PCSX2_AGENT_NO_METAL_SHADERS`); option `PCSX2_AGENT_SIGN_APP` (runs `agent/scripts/sign_app.sh` after macdeployqt: ad-hoc signing unless `PCSX2_AGENT_SIGN_IDENTITY` names an identity). |
+| `pcsx2/CMakeLists.txt` | `AgentVersion.h` generated from `agent/python/pcsx2dbg/_version.py` (the fork's version and upstream base: one source for the engine and the Python side); the new sources and headers; option `PCSX2_AGENT_SKIP_METAL_SHADERS` (defines `PCSX2_AGENT_NO_METAL_SHADERS`); option `PCSX2_AGENT_SIGN_APP` (runs `agent/scripts/sign_app.sh` after macdeployqt: ad-hoc signing unless `PCSX2_AGENT_SIGN_IDENTITY` names an identity). |
 | `pcsx2/GS/GSUtil.cpp` | `GetPreferredRenderer`: Vulkan as the preferred renderer on macOS when the Metal shaders are skipped. |
+
+One upstream file outside those two folders: `tests/ctest/core/CMakeLists.txt`
+lists the fork's `tests/ctest/core/agent_path_tests.cpp` in `core_test`.
 
 Outside the emulator tree:
 
 | Path | Contents |
 |---|---|
-| `agent/python/pcsx2dbg/` | Python package (`pip install -e agent/python`): `client` (DebugServer client), `launcher` (hidden instances on scratch data), `sessions` (ownership, run lock, registry), `profile` (per-game profiles), `symbols` (symbol list converter), `pxfs` / `tables` / `audio` (offline readers). |
+| `agent/python/pcsx2dbg/` | Python package (`pip install -e agent/python`): `_version` (the fork's version and upstream base, read by the emulator build too), `client` (DebugServer client, version compatibility), `launcher` (hidden instances on scratch data), `sessions` (ownership, run lock, registry), `profile` (per-game profiles, checked against the running game), `symbols` (symbol list converter), `inputs` (input logs: read, replay), `pxfs` / `tables` / `audio` (offline readers). |
 | `agent/mcp-server/pcsx2_agent_mcp.py` | The MCP bridge (stdio; 59 tools; the docs as resources). |
 | `agent/tests/` | The tests ([TESTS.md](TESTS.md)). |
 | `agent/scripts/` | `build_deps_macos_x64.sh`, `sign_app.sh` ([BUILD.md](BUILD.md)). |
@@ -268,8 +272,22 @@ during a frame-store replay. The card file is never reopened.
   therefore passes instance options as environment variables.
 - The write-root guard (`ResolveWritePath`, AgentCore.cpp) confines every file
   the engine writes to the configured root and refuses a path whose final
-  component is an existing symbolic link. Without a root, every write is
-  refused.
+  component is an existing symbolic link (on Windows also a junction). Without
+  a root, every write is refused. The comparison rules are in
+  `AgentPathGuard.h` (host separators; ASCII case folded on Windows only),
+  unit-tested for both conventions; links are tested with
+  `std::filesystem::symlink_status`. The Windows side has never been run.
+- **Every pad slot (0.6.0).** `Input_OnVSyncAfterPad` builds, besides the
+  32-byte record, an 80-byte record of slots 0..7 (`Pad::GetPad(slot)`; a slot
+  counts when it holds a DualShock 2) and hands both to the store and the log.
+  `s_slotSource[slot]` (CPU thread) says who set each slot at this vsync. A
+  timeline is a vector of tracks, one per slot, on one base; `tracks[0]` is
+  "the timeline's port" of the 32-byte record. `restore_frame` reads
+  `inputs_ports.bin` when its header is a version it knows and applies each
+  recorded slot after the one-port record; a store without the file replays
+  as before. Measured on one game and the BIOS: a log, its start state and a
+  store made by 0.5.0 replay on 0.6.0 to the end hash and cycle counts 0.5.0
+  recorded, so the change moved no timing.
 
 ## Breakpoint effectiveness by backend
 

@@ -18,8 +18,8 @@ actually built and run.
 on that platform before the fork was generalized for release. On the current
 base (PCSX2 v2.9.217) the dependencies and the tree were built from scratch
 with the commands below, and the emulator-free tests, the BIOS-only suite and
-the MCP suite were run on that build ([TESTS.md](TESTS.md) has the counts);
-the tests that need a game were not re-run. If you verify another platform,
+the MCP suite were run on that build, and so were the three game tests, with
+one commercial game ([TESTS.md](TESTS.md) has the counts). If you verify another platform,
 add a row and say what you ran ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 All build products go into git-ignored folders (`/build*` is in the root

@@ -31,9 +31,10 @@ image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md
 Base: PCSX2 v2.9.217 ([docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md); states
 made on an earlier base load only with a build of that base). Built and run on
 **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**; on this base
-`test_offline.py` 28/28, `test_sessions.py` 35/35, `test_bios.py`
-97/97 and `test_mcp.py` 22/22 pass, and the tests that need a game were not
-re-run ([docs/TESTS.md](docs/TESTS.md)). Linux and Windows code paths exist in
+(version 0.6.0) `test_offline.py` 59/59, `test_sessions.py` 35/35,
+`v1_smoke.py --full` 70/70, `test_bios.py` 131/131 and `test_mcp.py` 22/22
+pass, and with one commercial game `test_game.py` 39/39, `test_step.py` 8/8
+and `test_restore.py` 11/11 ([docs/TESTS.md](docs/TESTS.md)). Linux and Windows code paths exist in
 the launcher but are unverified; a native arm64 build is not available.
 Details: [docs/BUILD.md](docs/BUILD.md).
 
@@ -64,9 +65,9 @@ Then, as an agent (MCP), first the BIOS alone (the path the test suites cover):
 3. `pcsx2_gs {action: "field", path: "now.png"}`
 4. `pcsx2_shutdown {all: true}`
 
-and then your game (a game launch on the generated minimal ini has not been
-run since the fork was made game-agnostic; [docs/SETUP.md](docs/SETUP.md#the-base-ini)
-describes the full-ini path with the longer record):
+and then your game (the game tests pass on the generated minimal ini with one
+game; if yours misbehaves, [docs/SETUP.md](docs/SETUP.md#the-base-ini)
+describes the full-ini path). A profile is checked against the disc that runs:
 
 1. `pcsx2_launch {iso: "/path/to/your/game.iso", profile: "/path/to/profile.json"}`
 2. `pcsx2_run {until: {ticks: 600}}`

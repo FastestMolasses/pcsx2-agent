@@ -123,7 +123,8 @@ git diff --stat $OLD upstream/master -- pcsx2/VMManager.cpp pcsx2/R5900.cpp pcsx
     pcsx2/x86/ix86-32/iR5900.cpp pcsx2/x86/iR3000A.cpp pcsx2/SaveState.cpp pcsx2/SaveState.h \
     pcsx2/Counters.cpp pcsx2/IopCounters.cpp pcsx2/SPU2/spu2.cpp \
     pcsx2/GS/Renderers/Common/GSRenderer.cpp pcsx2/GS/GSUtil.cpp pcsx2/CMakeLists.txt \
-    pcsx2-qt/QtHost.cpp pcsx2-qt/MainWindow.cpp AGENTS.md README.md      # which hooked files upstream touched
+    pcsx2-qt/QtHost.cpp pcsx2-qt/MainWindow.cpp tests/ctest/core/CMakeLists.txt \
+    AGENTS.md README.md                                                  # which hooked files upstream touched
 ```
 
 ## 2. Merge or rebase
@@ -161,11 +162,14 @@ git grep -n "agent-debug fork\|Fork:" -- pcsx2 pcsx2-qt ':!pcsx2/DebugTools'
 git grep -n "AgentDebug::\|DebugServer::" -- pcsx2 pcsx2-qt ':!pcsx2/DebugTools'
 ```
 
-The first command must list the twelve new files under `pcsx2/DebugTools/`
+The first command must list the thirteen new files under `pcsx2/DebugTools/`
 (`AgentCore.cpp`, `AgentDebug.h`, `AgentDebugInternal.h`, `AgentInput.cpp`,
-`AgentJson.h`, `AgentRun.cpp`, `AgentStore.cpp`, `AgentSymbols.cpp`,
-`AgentTaps.cpp`, `AgentWatch.cpp`, `DebugServer.cpp`, `DebugServer.h`) and
-exactly these fifteen modified upstream files. Check each hook is still in the
+`AgentJson.h`, `AgentPathGuard.h`, `AgentRun.cpp`, `AgentStore.cpp`,
+`AgentSymbols.cpp`, `AgentTaps.cpp`, `AgentWatch.cpp`, `DebugServer.cpp`,
+`DebugServer.h`) and exactly these fifteen modified upstream files. One more
+upstream file is changed outside `pcsx2` and `pcsx2-qt`:
+`tests/ctest/core/CMakeLists.txt` (last row), next to the fork's own
+`tests/ctest/core/agent_path_tests.cpp`. Check each hook is still in the
 named function and still means the same:
 
 | Upstream file | Marked edits | What the hook does | Conflict risk |
@@ -182,7 +186,8 @@ named function and still means the same:
 | `pcsx2/SPU2/spu2.cpp` | 2 | `spu2Output`: forwards each mixed sample to `OnSPU2Output` while the audio tap is active | low |
 | `pcsx2/GS/Renderers/Common/GSRenderer.cpp` | 3 | `AgentSubmitWithoutPresent()` (a one-pixel readback every 4 vsyncs so GPU work is submitted) and, in `GSRenderer::VSync`, a branch taken while `g_skipPresent` is set, placed before upstream's own skip-present branch | medium: `VSync`'s present path changes now and then |
 | `pcsx2/GS/GSUtil.cpp` | 1 | `GetPreferredRenderer`: Vulkan on macOS when built with `PCSX2_AGENT_NO_METAL_SHADERS` | low |
-| `pcsx2/CMakeLists.txt` | 5 | the new sources and headers in `pcsx2DebugToolsSources` / `pcsx2DebugToolsHeaders`; option `PCSX2_AGENT_SKIP_METAL_SHADERS` (defines `PCSX2_AGENT_NO_METAL_SHADERS`, and skips the `.metallib` steps in `setup_main_executable`); option `PCSX2_AGENT_SIGN_APP` (adds `agent/scripts/sign_app.sh` to the `pcsx2-postprocess-bundle` target after macdeployqt) | medium: source lists and the macOS bundle steps change |
+| `tests/ctest/core/CMakeLists.txt` | 1 | `agent_path_tests.cpp` in the `core_test` sources: the write-root guard's path rules, run by upstream's `unittests` target | low |
+| `pcsx2/CMakeLists.txt` | 6 | the block before `pcsx2DebugToolsSources` that reads the fork's version and upstream base from `agent/python/pcsx2dbg/_version.py` and writes `<build>/common/include/AgentVersion.h` (included by `DebugServer.h`); the new sources and headers in `pcsx2DebugToolsSources` / `pcsx2DebugToolsHeaders`; option `PCSX2_AGENT_SKIP_METAL_SHADERS` (defines `PCSX2_AGENT_NO_METAL_SHADERS`, and skips the `.metallib` steps in `setup_main_executable`); option `PCSX2_AGENT_SIGN_APP` (adds `agent/scripts/sign_app.sh` to the `pcsx2-postprocess-bundle` target after macdeployqt) | medium: source lists and the macOS bundle steps change |
 | `pcsx2-qt/QtHost.cpp` | 2 | `ParseCommandLineOptions`: `-agentdbg-port`, `-agentdbg-root`, `-agentdbg-lease`, `-agentdbg-nopresent` | low |
 | `pcsx2-qt/MainWindow.cpp` | 2 | `onVMPaused` / `onVMResumed`: in `-nogui` mode, return at once when the VM state has already moved on | low |
 
@@ -202,6 +207,17 @@ These are used by the fork's own files, so a change shows up as a compile
 error or, worse, as changed behaviour. Confirm each still exists and means
 the same:
 
+- What runs, for `hello.game` (`writeGame` in `AgentCore.cpp`):
+  `VMManager::GetDiscSerial`, `GetDiscCRC`, `GetCurrentCRC`, `GetTitle`,
+  `GetDiscVersion`, `GetDiscELF`, `CDVDsys_GetSourceType()` with
+  `CDVD_SourceType::NoDisc`, `GSDumpReplayer::IsReplayingDump()`, and the
+  rule in `VMManager::UpdateDiscDetails` that a run without a disc has CRC 0
+  unless an ELF was booted directly (the `kind` values depend on it).
+  `BuildVersion::GitTagHi/Mid/Lo` give `emulator.pcsx2_version`.
+- Pads, for the input files and timelines (`AgentInput.cpp`):
+  `Pad::GetPad(unifiedSlot)` over slots 0..7, `PadBase::GetType`,
+  `SetRawPressureButton`, `SetRawAnalogs`, `GetRawInput`, and the slot
+  numbering of `sioConvertPortAndSlotToPad` (documented in FORMATS.md).
 - Debugger: `CBreakPoints` (AddBreakPoint, AddMemCheck,
   ChangeMemCheckInstrumentation, GetBreakpoints, GetMemChecks, SetSkipFirst,
   Get/SetBreakpointTriggered, GetNumMemchecks), `MemCheck::totalHits`,
@@ -312,13 +328,17 @@ A test that prints `SKIPPED` has proved nothing: supply its inputs.
 - Update the base commit and PCSX2 version wherever they are cited
   (`git grep -n "ed0665a5c\|2\.9\.217" -- agent AGENTS.md README.md`),
   including the top of this page, "Bases so far" and
-  [IMPLEMENTATION.md](IMPLEMENTATION.md).
+  [IMPLEMENTATION.md](IMPLEMENTATION.md). `UPSTREAM_BASE_TAG` and
+  `UPSTREAM_BASE_COMMIT` in `agent/python/pcsx2dbg/_version.py` are the
+  machine-read copy: the build puts them into `hello.emulator.base`, and
+  `test_bios.py` compares.
 - Record what was built and which tests ran on the new base, with counts
   ([BUILD.md](BUILD.md), [TESTS.md](TESTS.md), the root `README.md`).
 - Add a [CHANGELOG.md](CHANGELOG.md) entry: the new base, a save-version
-  change if there was one, and anything whose behaviour changed. Raise
-  `DebugServer::SERVER_VERSION` (`pcsx2/DebugTools/DebugServer.h`) when
-  behaviour visible to clients changed.
+  change if there was one, and anything whose behaviour changed. Raise the
+  fork's version (`__version__` in `agent/python/pcsx2dbg/_version.py`, the
+  one place it is written; [API.md](API.md#versions)) when behaviour visible
+  to clients changed.
 - If the file or hook lists changed, update [IMPLEMENTATION.md](IMPLEMENTATION.md)
   and the table in step 3.
 - If MCP tools changed, regenerate the tool list:

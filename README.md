@@ -44,15 +44,18 @@ Nothing about any game is built in.
   load only with a build of that base (branch `base/v2.9.114`;
   [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
 - **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
-  build under Rosetta 2. On this base: `test_offline.py` 28/28,
-  `test_sessions.py` 35/35, `test_bios.py` 97/97, `test_mcp.py` 22/22 (BIOS
-  boot, no game).
+  build under Rosetta 2. On this base (version 0.6.0): `test_offline.py`
+  59/59, `test_sessions.py` 35/35, `v1_smoke.py --full` 70/70, `test_bios.py`
+  131/131, `test_mcp.py` 22/22 (BIOS boot, no game), and with one commercial
+  game `test_game.py` 39/39, `test_step.py` 8/8, `test_restore.py` 11/11: tick
+  stepping, exact save/load, replay and probes without observer effect hold
+  on this base ([agent/docs/TESTS.md](agent/docs/TESTS.md)).
 - **Platform risk**: that configuration depends on Rosetta 2, which Apple plans
   to phase out, and the layer lives in the x86-64 recompilers, so there is no
   native arm64 path yet ([agent/docs/ROADMAP.md](agent/docs/ROADMAP.md)).
-- **Untested**: Linux, Windows and Intel Macs (never built or run); the tests
-  that need a game were not re-run since the fork was made game-agnostic, nor
-  on this base.
+- **Untested**: Linux, Windows and Intel Macs (never built or run). The game
+  tests were run with one game only; run them with yours before you rely on
+  exact replay.
 - **Known issues and gaps**: [agent/docs/ROADMAP.md](agent/docs/ROADMAP.md),
   [agent/docs/TROUBLESHOOTING.md](agent/docs/TROUBLESHOOTING.md).
 

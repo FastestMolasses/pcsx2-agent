@@ -52,7 +52,8 @@ strings.
 | `tick.pc` | **yes** | PC of the game's **main-loop top**: executed once per pass of the main loop, and a branch target (so a stop there is exact). 4-byte aligned. This defines a "tick" for `run {until:{ticks}}`, `step_ticks`, tick tables and every record's tick stamp |
 | `tick.cpu` | no | `ee` (default) or `iop` |
 | `name` | no | free text for humans |
-| `serial` | no | the disc's serial, for humans and your own tools. Not checked against the running disc (the server does not report one yet) |
+| `serial` | no, recommended | the disc's serial as `hello.game.serial` reports it (`pcsx2_launch` shows it). Compared with the running disc before the profile is applied; punctuation and case are ignored, so `SLUS-000.00` and `slus_00000` are the same serial |
+| `crc` | no | the disc's CRC as `hello.game.crc` reports it (a number or a `"0x..."` string): tells apart discs that share a serial (revisions, patched images). Compared too |
 | `memory` | no | named ranges: `{addr, len (default 4, up to 1 MiB), space ee\|iop\|spu2\|gs (default ee), note}`. `pcsx2_step_ticks {reads:"profile"}`, `pcsx2_table {spans:"profile"}` and `pcsx2_profile {action:"read"}` use all of them, in file order. Any names are allowed; four have a documented meaning (below) |
 | `pad.port` | no | controller port your inputs go to (default 0) |
 | `pad.latency_ticks` | no | how many ticks after a pad hold is set the game's own pad memory shows it. Informational: your scripts use it to line inputs up with what the game sees |
@@ -229,6 +230,35 @@ pcsx2_table {action: "read", path: "tables/t.tbl", max: 5}
 
 Then run the game tests with it ([TESTS.md](TESTS.md)); `test_game.py` checks
 tick stepping, determinism and probes against your game in about a minute.
+
+## The profile is checked against the running game
+
+A profile's addresses belong to one program. Applying it to another game sets
+a tick PC that is never passed (or worse, one that is) and reads memory that
+means something else, and nothing would say so. So before a profile is
+applied, its `serial` and `crc` are compared with what the engine reports as
+running (`hello.game`, [API.md](API.md)):
+
+| Situation | Result |
+|---|---|
+| the serial (and the crc, when the profile has one) are equal | applied; `game.match` is true |
+| another serial or another crc | **an error.** Nothing is applied; `pcsx2_launch {profile}` shuts the instance down again and says so; `pcsx2_profile {action:"load"}` does not keep the profile |
+| the profile names neither | applied, `checked` false: add `serial` to get the check |
+| a BIOS boot, or the VM has not started | not checked (`pcsx2_launch {bios_only}` does not apply a profile anyway) |
+| an ELF booted directly (`-elf` without a disc) | only `crc` is compared: the "serial" PCSX2 reports is the file's name |
+| an engine older than 0.6.0 (it does not report the game) | applied, `checked` false, with the reason |
+
+Override, for another pressing of the same program whose addresses you know to
+be equal: `pcsx2_launch {profile, allow_profile_mismatch: true}`,
+`pcsx2_profile {action: "load" | "apply", allow_profile_mismatch: true}`, or
+`Profile.apply(client, root, allow_mismatch=True)` in Python. The reply then
+carries a `warning`. `pcsx2_profile {action: "check"}` (Python:
+`Profile.check_game(client.call("hello"))`) only compares and returns
+`{checked, match, profile, running, why}`.
+
+To fill the two keys for a new game: launch it without a profile and copy
+`game.serial` and `game.crc` from the reply of `pcsx2_launch` (they are in
+`hello.game`). They identify your disc; they are not game content.
 
 ## Keeping profiles
 

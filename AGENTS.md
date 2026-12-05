@@ -36,9 +36,9 @@ First the BIOS alone, the path the test suites cover:
 3. `pcsx2_gs {action: "field", path: "now.png"}`
 4. `pcsx2_shutdown {all: true}`
 
-Then a game, with its profile (a game launch on the generated minimal ini has
-not been run since the fork was made game-agnostic; if it misbehaves, give a
-full base ini, [agent/docs/SETUP.md](agent/docs/SETUP.md#the-base-ini)):
+Then a game, with its profile (checked against the disc that runs; the game
+tests pass on the generated minimal ini with one game: if yours misbehaves,
+give a full base ini, [agent/docs/SETUP.md](agent/docs/SETUP.md#the-base-ini)):
 
 1. `pcsx2_launch {iso: "/path/to/game.iso", profile: "/path/to/profile.json"}`
 2. `pcsx2_run {until: {ticks: 600}}`

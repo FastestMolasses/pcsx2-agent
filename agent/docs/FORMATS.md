@@ -20,7 +20,8 @@ the game that was running. Treat them like the game itself
 <dir>/states/kf_NNNNNNNN.p2s      save state taken right after frame N's vsync
 <dir>/states/kf_NNNNNNNN.json     hashes and counters at that clean point
 <dir>/fields/index.bin + NNNNNN.dat   displayed field per frame (optional)
-<dir>/inputs.bin                  32-byte applied-pad record per frame
+<dir>/inputs.bin                  32-byte applied-pad record per frame (one port)
+<dir>/inputs_ports.bin            every pad slot per frame (stores made by engine 0.6.0+)
 ```
 
 A frame is one vsync (one video field; 59.94 Hz for an NTSC game). Frame 0 is
@@ -33,7 +34,10 @@ truncated tail; readers count only frames whose records all exist.
 
 The manifest. Written at `capture_start` with `"final": false` and rewritten by
 `capture_stop` with `"final": true`. Keys: `format` (`"pxfs/1"`), `page_size`
-(4096), `emulator` {tag, hash, renderer, mtvu, save_version}, `trigger`
+(4096), `emulator` {tag, hash, renderer, mtvu, save_version, server_version
+(0.6.0+)}, `inputs` {format, file, record_bytes, ports_file,
+ports_record_bytes} (0.6.0+; a manifest without it means input format 1),
+`trigger`
 (`"vsync"`), `keyframe_every`, `state_every`, `contents`, `codec`
 (`"xor+zstd"`, `"zstd"` or `"hash-only"`), `zstd_level`, `fields`,
 `start_vsync`, `start_unix_ms`, `tick_pc`, `regions` [{id, name, size, base,
@@ -156,9 +160,51 @@ read rectangle: DISPFB (FBP, FBW, PSM, DBX, DBY) with width (DW+1)/(MAGH+1) and
 height (DH+1)/(MAGV+1), halved when interlaced in field mode. One record per
 enabled circuit.
 
-### inputs.bin (also the `input_log` file)
+### Input records: `inputs.bin` and `inputs_ports.bin` (also the `input_log` files)
 
-32-byte records: u32 vsync; u32 tick; u16 buttons (libpad mask, 1 = pressed:
+The pad state actually applied at each vsync, whatever set it. Two formats:
+
+| Format | Files | Written by |
+|---|---|---|
+| 1 | one file of 32-byte records: one port | every engine before 0.6.0 |
+| 2 | the same file, unchanged, plus a second file with every pad slot | 0.6.0 and later |
+
+| | the 32-byte records | the every-slot file |
+|---|---|---|
+| frame store | `<dir>/inputs.bin` | `<dir>/inputs_ports.bin` |
+| `input_log {path}` | `path` | `path` + `.ports` |
+
+Nothing in the first file changed, so a tool or an engine that knows format 1
+reads a format-2 recording as a one-port recording. A reader tells the formats
+apart by the presence of the second file (`run.json` also says: `inputs.format`).
+`pcsx2dbg.inputs.read_log()` and `read_store_inputs()` read both and return the
+same records (`pads` holds one slot for format 1, every recorded slot for
+format 2); `pcsx2dbg.inputs.replay()` and `restore_frame` replay both. The
+record of the first file names one port: the timeline's first slot, else 0.
+
+**The every-slot file** (format 2). Header, 64 bytes: `PXPADS01`, u32 version
+(1), u32 header size (64), u32 record size (80), u32 slots (8), zeros. A
+reader uses the header's sizes, refuses a version it does not know, and ignores
+record bytes beyond those it knows. Record, 80 bytes, one per vsync, in step
+with the first file:
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | u32 | vsync |
+| 4 | u32 | tick |
+| 8 | u32 | frame (0xFFFFFFFF outside a capture) |
+| 12 | u8 | slots that hold a controller (bit = slot) |
+| 13 | u8 | the port of this vsync's 32-byte record |
+| 14 | u16 | 0 |
+| 16 + 8·slot | u16, u8 × 4, u8, u8 | buttons, lx, ly, rx, ry, source (as below), flags (bit 0 = this slot holds a controller) |
+
+Slots are PCSX2's unified pad slots: 0 and 1 are the console's two controller
+ports, 2..4 port 1's multitap slots B..D, 5..7 port 2's. A slot without a
+DualShock 2 has flags 0 and neutral values; a replay leaves it alone. Buttons
+are a pressed/released mask: analog button pressure is not recorded (a replay
+presses fully), as in format 1.
+
+**The 32-byte records** (both formats): u32 vsync; u32 tick; u16 buttons (libpad mask, 1 = pressed:
 SELECT 0x1, L3 0x2, R3 0x4, START 0x8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT
 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000,
 CROSS 0x4000, SQUARE 0x8000); u8 lx, ly, rx, ry; u8 port; u8 source (0 host, 1
@@ -273,7 +319,8 @@ for a game are in [PROFILES.md](PROFILES.md); an example with made-up values is
 | Key | Required | Value |
 |---|---|---|
 | `schema` | yes | `"pcsx2-agent-profile/1"` |
-| `name`, `serial` | no | free text, informational |
+| `name` | no | free text |
+| `serial`, `crc` | no | the disc's serial (`"SLUS-00000"`; punctuation and case are ignored) and its CRC (`hello.game.crc`); compared with the running game before the profile is applied ([PROFILES.md](PROFILES.md#the-profile-is-checked-against-the-running-game)) |
 | `tick` | yes | {`pc` (the tick PC, 4-byte aligned), `cpu` ee\|iop} |
 | `memory` | no | {name: {`addr`, `len` (default 4; 1 to 1 MiB), `space` ee\|iop\|spu2\|gs (default ee), `note`}}: named ranges. `loop_counter`, `vsync_counter`, `pad` and `rng` have documented meanings; any other name is allowed |
 | `pad` | no | {`port`, `latency_ticks`, `memory` (a name from `memory`)} |

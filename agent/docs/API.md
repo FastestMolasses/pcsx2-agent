@@ -66,7 +66,7 @@ the ini. On macOS the socket is `$TMPDIR/pcsx2.sock` for slot 28011, else
 
 | Command | Params | Reply |
 |---|---|---|
-| `hello` | | `server` (`"pcsx2-agentdebug"`), `server_version`, `protocol` (2), `emulator` {tag, rev, hash, arch, ee, iop (recompiler/interpreter), mtvu, canonical_blocks, renderer, save_version (always 0 here; `state_save` reports the real one)}, `instance` {pid, port, root, lease_s, present, pine_enabled, pine_slot, datapath}, `vm`, `commands` [...], `limits` {mem_read_max 64 MiB, hex_reply_max 1 MiB, probes_max 65536, memwatch_max 16, tables_max 32} |
+| `hello` | | `server` (`"pcsx2-agentdebug"`), `server_version` (see "Versions"), `protocol` (2), `emulator` {tag, rev, hash, arch, ee, iop (recompiler/interpreter), mtvu, canonical_blocks, renderer, `save_version` (the build's save-state version as a hex string, `"0x9a5d0000"`: a state loads only where it is equal; before 0.6.0 this was the number 0), `pcsx2_version` (`"2.9.217"`), `base` {tag, commit}: the upstream release the build derives from}, `game` (below), `instance` {pid, port, root, lease_s, present, pine_enabled, pine_slot, datapath}, `vm`, `commands` [...], `limits` {mem_read_max 64 MiB, hex_reply_max 1 MiB, probes_max 65536, memwatch_max 16, tables_max 32} |
 | `capabilities` (fork addition to v1) | | the v1 fields + `fork_commands` (all v2 names) + `features` {ee_breakpoints, probes, frame_store, audio_tap, ...}; see [PROTOCOL_V1.md](PROTOCOL_V1.md) |
 | `heartbeat` | | `lease_s`, `vsync` (refreshes the lease; every request does) |
 | `shutdown` | | `note`: "exit requested" (or "exit already requested"). About 0.1 s later the VM shuts down (memory cards, captures and open files are closed), then the emulator exits; about 0.5 s in all, also after thousands of stops. Never asks a question, never shows a window. Last resort: the emulator ends itself 10 s after the VM has shut down |
@@ -74,6 +74,48 @@ the ini. On macOS the socket is `$TMPDIR/pcsx2.sock` for slot 28011, else
 | `regions` | | named address ranges per space: [{name, space ee\|iop\|spu2\|gs, base, size, note}] (see "Memory") |
 | `display` | `present` bool | `present`: copy frames to the hidden window or not (no effect on emulation) |
 | `help_v2` | | command list |
+
+**`hello.game`** (0.6.0) says what is running, so that a client can tell
+before it applies a profile or loads a state whether they belong to this
+program: `running` (a VM exists), `kind`, `has_disc` (`kind` is `disc`),
+`serial`, `crc`, `current_crc`, `title`, `disc_version`, `disc_elf`.
+
+| `kind` | `serial` | `crc` |
+|---|---|---|
+| `disc` | the disc's serial (`SLUS-00000`) | the CRC of the disc's boot executable, as PCSX2's game list and GameDB show it |
+| `elf` (an ELF booted directly) | the ELF's file name | the ELF's CRC |
+| `bios` (no disc) | the BIOS's own serial | 0 |
+| `gsdump`, `none` (no VM yet) | the dump's, or empty | the dump's, or 0 |
+
+`current_crc` is the executable running now; it differs from `crc` while the
+BIOS still runs before the game's executable starts. CRCs are hex strings. A
+profile's `serial` and `crc` are compared with these values
+([PROFILES.md](PROFILES.md#the-profile-is-checked-against-the-running-game)).
+
+### Versions
+
+The engine (`hello.server_version`, v1 `version`), the Python package
+(`pcsx2dbg.__version__`) and the MCP server (`serverInfo.version`) share one
+version number, MAJOR.MINOR.PATCH. It is written in one place,
+`agent/python/pcsx2dbg/_version.py`; the emulator build reads that file, so a
+tree always builds a matching set. [CHANGELOG.md](CHANGELOG.md) lists what each
+number changed.
+
+| Engine against client | Supported | What to expect |
+|---|---|---|
+| same MAJOR.MINOR | yes: the tested pair | everything in these docs |
+| engine newer, same MAJOR | yes | the engine only adds commands and reply keys within a MAJOR; the client does not know the newer ones |
+| engine older, at least `MIN_ENGINE` (0.5) | yes, reduced | commands added since answer `Unknown command`, newer reply keys are absent (`hello.game`, `emulator.save_version` as a string, `input_timeline {ports}`); the client treats a missing key as "unknown" |
+| engine older than `MIN_ENGINE`, or another MAJOR | no | rebuild the emulator from the client's tree |
+
+Within a MAJOR, v2 commands and reply keys are only added; a key's meaning or
+type changes only with a line in the changelog (0.6.0 changed
+`hello.emulator.save_version`). Protocol v1 never changes
+([PROTOCOL_V1.md](PROTOCOL_V1.md)). File formats carry their own version
+([FORMATS.md](FORMATS.md)). `Client.versions()` returns `{client, engine, same,
+compatible, note}` for the connected engine; `pcsx2_launch` and `pcsx2_attach`
+include it as `versions`. A state file is tied to `emulator.save_version`, not
+to this number.
 
 The agent `vsync` counter counts from the emulator's start. It is not part of a
 save state and is not rewound by a load.
@@ -238,9 +280,19 @@ the pad held before the load until the next vsync.
 
 | Command | Params | Reply |
 |---|---|---|
-| `input_timeline` | `entries` [[offset, buttons, lx, ly, rx, ry], ...] or [{at, buttons, lx...}], `mode` replace\|append\|clear, `index` vsync\|tick, `base` (number), `port`, `hold_last` (true), `end` | `entries`, `index`, `base_vsync`, `base_tick` |
-| `input_log` | `on`, `path` | logs the pad state actually applied every vsync (32-byte records, [FORMATS.md](FORMATS.md)) |
-| `input_status` | `port` (default: the timeline's, else 0) | timeline/replay/log state, `pad` {port, buttons, lx, ly, rx, ry}: the pad the game reads now |
+| `input_timeline` | `entries` [[offset, buttons, lx, ly, rx, ry], ...] or [{at, buttons, lx...}] with `port` (pad slot, default 0), or `ports` {"0": [entries], "1": [entries]} \| [{port, entries}] for several pad slots at once (0.6.0); `mode` replace\|append\|clear, `index` vsync\|tick, `base` (number), `hold_last` (true), `end` | `entries` (all tracks), `index`, `base_vsync`, `base_tick`, `ports` [slots] |
+| `input_log` | `on`, `path` | logs the pad state actually applied every vsync: `path` holds 32-byte records of one port, `path`.ports every pad slot ([FORMATS.md](FORMATS.md)). On: `path`, `ports_path`, `format` (2). Off: `records` |
+| `input_status` | `port` (default: the timeline's first slot, else 0) | timeline/replay/log state, `pad` {port, buttons, lx, ly, rx, ry}: the pad the game reads now on that slot; `pads` [the same for every slot that holds a controller]; with a timeline `ports` [its slots] |
+
+**Pad slots.** `port` is PCSX2's unified pad slot, 0..7: 0 and 1 are the
+console's two controller ports, 2..4 are port 1's multitap slots B..D and 5..7
+port 2's. A slot only takes input when it holds a DualShock 2 (`[Pad1]`,
+`[Pad2]`, ... `Type` in the ini; the launcher's `pads: 2` sets two). A timeline
+has one track per slot; all tracks share `index`, the base, `hold_last` and
+`end`, and without `hold_last` the timeline ends one vsync after the last entry
+of any track. `mode:"append"` adds entries to the track of `port` (a new track
+when the timeline has none for it; without `port`, the first track). The v1
+hold (`pad_set`, `pad_press`, `step_ticks {pad}`) drives one slot at a time.
 
 A timeline is a step function: entry `[o, ...]` holds from offset `o` until the
 next entry. Offsets count vsyncs from the next vsync (index vsync) or ticks from
