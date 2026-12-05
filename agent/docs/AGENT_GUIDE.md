@@ -33,7 +33,7 @@ the real values for your game come from your profile.
 | **Tick** | One hit of the **tick PC**: the top of the game's main loop, so one tick is one game frame. The tick PC comes from the profile (`tick.pc`) or `pcsx2_tick {pc}`. Every stop, table row and record carries the vsync and the tick. |
 | **Stop** | Every run ends with a `stop`: `reason` (vsync, tick, pc, probe, memwatch, breakpoint, pause, timeout), `pc`, `vsync`, `tick`, `ee_cycle`, `iop_cycle` (64-bit), `exact`. |
 | **Profile** | A JSON file of your project that holds everything game-specific ([PROFILES.md](PROFILES.md)). With a profile loaded, `pcsx2_step_ticks {reads:"profile"}` and `pcsx2_table {action:"add", spans:"profile"}` use its named memory. |
-| **Region** | A named part of the machine state that is hashed and recorded: `ee_ram`, `ee_scratch`, `ee_hw`, `gs_priv`, `iop_ram`, `spu2_ram`, `cpu_ee`, ... ([API.md](API.md), "Frame store"). Equal root hashes mean equal machine state. |
+| **Region** | A named part of the machine state that is hashed and recorded: `ee_ram`, `ee_scratch`, `ee_hw`, `gs_priv`, `iop_ram`, `spu2_ram`, `cpu_ee`, ... ([API.md](API.md), "Frame store"). Equal root hashes mean equal contents of the hashed regions (RAM, scratchpad, hardware-register arrays, VU0, SPU2, CPU registers); they do not cover the cycle counters, GS local memory or device internals, so compare `ee_cycle` and `iop_cycle` too ([EXACTNESS.md](EXACTNESS.md#what-the-instruments-cover)). |
 
 Addresses are numbers, `"0x..."` strings, or loaded symbol names (`"name"`,
 `"name+0x10"`). Memory spaces are `ee`, `iop`, `spu2` and `gs`.
@@ -67,6 +67,12 @@ rules to work by:
    `statefile`, or let the disc reach the game first.
 9. **Fields and `gs_vram` are exact only with the software renderer** (13, the
    default): hardware renderers do not keep rendered pixels in GS memory.
+   With a hardware renderer a field or VRAM read, and a capture with fields,
+   also **changes the GS's state** (measured on one game with Metal: cycle
+   counts and memory hashes stay equal, the GS entry of a save state taken
+   afterwards differs; the read downloads render targets into GS memory). Take
+   ground-truth captures with the software renderer
+   ([EXACTNESS.md](EXACTNESS.md#the-reference-configuration)).
 
 ## 2. Operating rules (short form)
 

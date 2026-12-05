@@ -5,6 +5,67 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## 0.9.0 (2026-12-05): the exactness audit: configuration provenance, cycle-verified restores, a ledger
+
+The audit's ledger is [EXACTNESS.md](EXACTNESS.md): every exactness claim the
+fork makes, the test behind it and its units, what was disproved and what is
+still untested. No timing changed: the timing model is still 3, and the
+reference digests of 0.8.0 recordings are unchanged.
+
+**Configuration provenance (new).** `config` reports the emulation-affecting
+configuration in force, after the game database and per-game settings were
+applied: speed hacks, clamp modes, the floating-point control words (round
+modes), the game fixes by name, patches, the renderer and frame rates, the
+timing model and the BIOS identity (checksum, description, an XXH3 of the ROM
+image; no content), as flat keys with one fingerprint. `hello.emulator` gains
+`config_fingerprint` and `reference_config`. Every recording carries the
+object: a frame store's `run.json` (`config`, `game`), `<state>.json` next to
+a `state_save`, `<log>.json` next to an input log. `restore_frame` replies
+`config_check`, `state_load` replies `config_recorded` / `config_differing` /
+`config_warning`, `pcsx2dbg.inputs.replay()` returns `config`, and the new
+module `pcsx2dbg.provenance` (`recorded`, `check`, `diff`, `live`) compares
+recordings with an instance or with each other, naming the differing keys.
+Before 0.9.0 a recording said nothing about speed hacks, clamping, rounding,
+game fixes, patches or the BIOS, and nothing warned when a replay ran on a
+different machine.
+
+**The reference configuration (new).** `reference-1`: what a ground-truth
+capture runs with and why ([EXACTNESS.md](EXACTNESS.md#the-reference-configuration)).
+`config` lists every deviation. `LaunchConfig.preset` (`"auto"` | `"reference"`
+| `"none"`): with the launcher's generated minimal ini the reference values
+are now written into the ini explicitly (they are PCSX2's defaults on this
+base, so timing is unchanged) and the clock is fixed at 2026-01-01 00:00:00
+unless `rtc` says otherwise; before, the generated ini left all of it to
+PCSX2's built-in defaults and a cold boot from Python read the host clock.
+With a base ini of your own nothing is forced unless you pass
+`preset="reference"`.
+
+**`restore_frame` verifies cycle counts (changed).** `verified` was a
+comparison of root hashes only; the cycle counters are in no hashed region,
+so a replay that reached the recorded memory at another emulated instant
+verified. Now every replayed frame's `ee_cycle` and `iop_cycle` must equal the
+recorded ones too (`cycles_verified`, `first_cycle_mismatch_frame`).
+
+**The divergence finder compares `iop_cycle`** and reports both stores'
+lengths (`same_length`); before, equal roots and EE cycles over the common
+prefix counted as no divergence.
+
+**Stop probes at a PC a path may run through are flagged.** `set_tick_pc`
+replies `path_may_run_through` and `probe_add {action:"stop"}` replies
+`run_through_pcs`, both with a `timing_note`: the one documented case in which
+arming a stop probe is not timing-neutral is no longer silent.
+
+**Corrected claims.** Memory watches do change timing while armed (README
+said they had no observer effect; measured: 2 to 5 EE cycles at the first
+vsync); "equal root hashes mean equal machine state" is now "equal contents
+of the hashed regions"; a frame record is the machine inside the vsync start,
+before that vsync's interrupt bits, and differs from a stop at the same vsync
+in three register regions ([FORMATS.md](FORMATS.md)); with no client attached
+the fork runs its own timing model, not upstream's.
+
+- New test `agent/tests/test_exactness.py`; new engine file
+  `pcsx2/DebugTools/AgentConfig.cpp`; new module `pcsx2dbg/provenance.py`.
+
 ## 0.8.0 (2026-12-05): arming the tick PC no longer changes timing
 
 **Timing (changed).** Until 0.7.x an armed stop probe (the tick PC, a `stop`

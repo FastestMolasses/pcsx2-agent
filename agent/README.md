@@ -8,8 +8,11 @@ drive any PS2 game deterministically and observe it without disturbing it:
   loop (a "tick"), or to a PC, in one request; step one tick at a time with pad
   input and memory reads in the same request.
 - **Observation without observer effect**: inline count/log probes, per-tick
-  watch tables, logging memory watches, an emulated-time audio tap, exact GS
-  reads (displayed field, VRAM, GS dumps).
+  watch tables, an emulated-time audio tap, GS reads (displayed field, VRAM,
+  GS dumps; exact with the software renderer): each measured against the run
+  without it, in cycles and whole-machine state
+  ([docs/EXACTNESS.md](docs/EXACTNESS.md)). Logging memory watches find the
+  writer of an address; they change timing while armed.
 - **Frame stores**: every frame's memory (delta-compressed), hashes and inputs,
   queried offline: read, diff, value history, "first frame where", and a
   divergence finder between two runs.
@@ -31,12 +34,13 @@ image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md
 Base: PCSX2 v2.9.217 ([docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md); states
 made on an earlier base load only with a build of that base). Built and run on
 **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**; on this base
-(version 0.8.0) `test_offline.py` 74/74, `test_sessions.py` 35/35,
+(version 0.9.0) `test_offline.py` 74/74, `test_sessions.py` 35/35,
 `test_cleanup.py` 82/82, `test_client.py` 40/40, `v1_smoke.py --full` 70/70,
 `test_bios.py` 144/144 and `test_mcp.py` 31/31
 pass, and with one commercial game `test_game.py` 41/41, `test_step.py` 8/8,
-`test_restore.py` 11/11 and `test_observer.py` 25/25 ([docs/TESTS.md](docs/TESTS.md)). The four game tests
-also run on the fork's own test program, with no game (43/43, 8/8, 11/11, 27/27). CI
+`test_restore.py` 11/11, `test_observer.py` 25/25 and `test_exactness.py` 78/78 ([docs/TESTS.md](docs/TESTS.md)). The five game tests
+also run on the fork's own test program, with no game (43/43, 8/8, 11/11, 27/27, 78/78). What they prove and
+what they do not, claim by claim: [docs/EXACTNESS.md](docs/EXACTNESS.md). CI
 runs the emulator-free tests on Linux, macOS and Windows and builds the
 emulator on Linux (the Windows build job has not completed a run yet); it
 starts no emulator, so the launcher's Linux and Windows paths remain
@@ -126,6 +130,7 @@ with Session() as s:                                   # takes the run lock
 | [docs/API.md](docs/API.md) | you call the socket protocol (v2 commands) directly |
 | [docs/PROTOCOL_V1.md](docs/PROTOCOL_V1.md) | you use the v1 debugger commands (registers, breakpoints, memchecks) |
 | [docs/DETERMINISM.md](docs/DETERMINISM.md) | a replay is not exact, or you need to know what "exact" covers |
+| [docs/EXACTNESS.md](docs/EXACTNESS.md) | you are about to cite this tool as ground truth: every exactness claim, the test that proves it and in which units, what is not proven, the reference configuration |
 | [docs/FORMATS.md](docs/FORMATS.md) | you read a file the tools wrote (frame store, table, input log, audio marks, profile) |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | you plan a long capture or a tight loop |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | something fails |

@@ -15,7 +15,11 @@ upstream PCSX2.
    code. [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md) lists every hook; update it when
    you add one.
 3. **Do not change emulation.** The engine observes and schedules; with no
-   agent connected the emulator must behave like upstream. Anything that can
+   agent connected the emulator must run the same machine as with one: the
+   fork's timing model ([DETERMINISM.md](DETERMINISM.md); upstream's block
+   shapes are the opt-in `PCSX2_AGENTDBG_UPSTREAM_BLOCKS=1`, and that the idle
+   engine then equals an unmodified upstream build is an assumption, not a
+   measurement: [EXACTNESS.md](EXACTNESS.md)). Anything that can
    change what the guest executes is opt-in and documented in
    [DETERMINISM.md](DETERMINISM.md).
 4. **Protocol v1 stays byte-compatible** ([PROTOCOL_V1.md](PROTOCOL_V1.md));

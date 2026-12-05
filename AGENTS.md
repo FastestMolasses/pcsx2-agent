@@ -63,6 +63,7 @@ No emulator needed to check the toolkit: `python3 agent/tests/test_offline.py`.
 | [agent/docs/MCP_TOOLS.md](agent/docs/MCP_TOOLS.md) | a tool's parameters |
 | [agent/docs/API.md](agent/docs/API.md), [agent/docs/PROTOCOL_V1.md](agent/docs/PROTOCOL_V1.md) | calling the socket protocol directly |
 | [agent/docs/DETERMINISM.md](agent/docs/DETERMINISM.md) | a replay is not exact |
+| [agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md) | before you cite a capture as ground truth: what is proven, how, under which configuration, and what is not |
 | [agent/docs/FORMATS.md](agent/docs/FORMATS.md) | reading files the tools wrote |
 | [agent/docs/TROUBLESHOOTING.md](agent/docs/TROUBLESHOOTING.md), [agent/docs/PERFORMANCE.md](agent/docs/PERFORMANCE.md) | something fails; planning long runs |
 | [agent/docs/TESTS.md](agent/docs/TESTS.md), [agent/docs/CONTRIBUTING.md](agent/docs/CONTRIBUTING.md) | changing this fork |

@@ -30,6 +30,7 @@ New files (the engine; GPL-3.0+ like PCSX2):
 | `pcsx2/DebugTools/AgentWatch.cpp` | Watch tables, logging memwatches. |
 | `pcsx2/DebugTools/AgentTaps.cpp` | Audio tap, GS field/VRAM reads, GS dumps. |
 | `pcsx2/DebugTools/AgentSymbols.cpp` | Symbol sets, resolve/symbolize, import into the symbol database. |
+| `pcsx2/DebugTools/AgentConfig.cpp` | Configuration provenance (0.9.0): the effective emulation-affecting configuration as flat keys with one fingerprint, the reference configuration and its deviations, the `config` command, the provenance side files and the recorded-against-live comparison. Reads `EmuConfig` (after the game database was applied), the BIOS identity globals and the active patch count; changes nothing. |
 
 Upstream files the fork changes (15; the list is what
 `git diff --name-status ed0665a5cbd3166bd9b1b5a4a50d5f7722b7f880 -- pcsx2 pcsx2-qt`

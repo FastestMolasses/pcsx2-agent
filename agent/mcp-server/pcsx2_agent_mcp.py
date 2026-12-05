@@ -1018,7 +1018,8 @@ TOOLS = [
           "align": I, "max": I, "page": I})),
     ("pcsx2_hash_regions", t_hash_regions,
      "XXH3 hashes of the machine's regions now: a root hash and one per region (pages:true adds page vectors). "
-     "Equal roots mean equal machine state: compare two runs with it." + NEEDS,
+     "Equal roots mean equal contents of the hashed regions; the cycle counters, GS local memory and device internals are "
+     "not hashed, so compare ee_cycle and iop_cycle too (docs: exactness)." + NEEDS,
      obj({"regions": ARR, "pages": B})),
     ("pcsx2_symbols", t_symbols,
      "Symbols (names and addresses only). build {sources: [paths], tag, out?, load (true)} merges symbol lists "
@@ -1095,7 +1096,7 @@ TOOL_MAP = {name: (fn, desc, schema) for name, fn, desc, schema in TOOLS}
 
 RESOURCE_FILES = {
     "overview": "../README.md",  # agent/README.md: what the fork adds, quick start, the docs map
-    "agent-guide": "AGENT_GUIDE.md", "setup": "SETUP.md", "profiles": "PROFILES.md", "mcp-tools": "MCP_TOOLS.md",
+    "agent-guide": "AGENT_GUIDE.md", "setup": "SETUP.md", "profiles": "PROFILES.md", "mcp-tools": "MCP_TOOLS.md", "exactness": "EXACTNESS.md",
     "api": "API.md", "protocol-v1": "PROTOCOL_V1.md", "recipes": "RECIPES.md", "determinism": "DETERMINISM.md",
     "formats": "FORMATS.md", "safety": "SAFETY.md", "performance": "PERFORMANCE.md",
     "troubleshooting": "TROUBLESHOOTING.md", "build": "BUILD.md", "upstream-sync": "UPSTREAM_SYNC.md",

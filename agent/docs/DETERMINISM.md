@@ -1,7 +1,12 @@
 # Determinism and observer effects (measured)
 
-What you can rely on when you compare runs, rewind, or observe. Every statement
-here comes from a test in `agent/tests/` ([TESTS.md](TESTS.md)). The numbers
+What you can rely on when you compare runs, rewind, or observe, and why (the
+block model). The standing ledger of every claim, the repository test behind
+it, its units and what is still untested is [EXACTNESS.md](EXACTNESS.md):
+where this page and the ledger differ, the ledger is right. Most statements
+here come from a test in `agent/tests/` ([TESTS.md](TESTS.md)); some figures
+(frame counts, the four-process replay, runs on older versions) were hand
+runs, and the ledger says which. The numbers
 were measured on one machine (Apple M1 Pro, macOS, the x86_64 build with its
 recompilers under Rosetta 2, base PCSX2 v2.9.114), with the software renderer
 unless noted, on the PS2 BIOS and on one commercial game. The fork has since
@@ -166,7 +171,9 @@ as upstream compiles them and still split blocks while armed.
 | Halting at any stop probe (EE or IOP) against not halting, same probes armed | identical at every vsync, also at a PC a path runs through (`test_observer.py`) |
 | Inline probes (`count`, `log`, table triggers) | 1,200 armed on function entries: hash log identical to the free run over 600 frames, speed unchanged (237 vs 238 vsyncs/s); 0.8.0: 6 on the test program (59 million hits in 60 vsyncs) and one on a game: every vsync's ee_cycle, iop_cycle and hash equal the unarmed run |
 | Captures without state keyframes (`state_every: 0`), with contents and fields | identical to the free run over 600 frames |
-| Watch tables, audio tap, GS reads, memory reads | read-only taps |
+| Watch tables, audio tap, GS reads (software renderer), memory reads including the hardware-register arrays, status queries; at every stop and from a second client while running (0.9.0) | each on against off from one checkpoint: every vsync's ee_cycle, iop_cycle and all-region hash, and at the end every save-state entry and GS local memory (`test_exactness.py`) |
+| A run with no stop inside against the same run stopped and hashed at every vsync (0.9.0) | the end record and the whole end state are equal: the stepping in every other test is itself neutral (`test_exactness.py`) |
+| Captures, with state keyframes too; saves that are never restored; `restore_frame` then on; presentation on; symbols; a GS dump; `halt` at random host times (0.9.0) | as above (`test_exactness.py`) |
 | Replay from a state saved by this fork (including the pad it was saved with) | live run vs loaded state: byte-identical over 120 frames (BIOS, MTVU on and off) and 240 frames (game); 4 separate processes replaying one state file: identical; `restore_frame` verified at 8 random frames |
 | Same checkpoint, same run, twice | identical over 600 frames |
 | Closed-loop pad stepping, `step_ticks` (0.3.0) or `pad_set` sent while paused + `run {ticks:1}` | 600 gameplay ticks with a pad script from one fork state: 6 `step_ticks` runs (3 idle, 3 under 10 `yes` processes, host load average up to 38) and 2 `pad_set` + `run` runs: every per-tick ee_cycle, iop_cycle, vsync and region hash identical (`test_step.py`). The pad set while paused reaches the controller at the next vsync start; `step_ticks` refuses a running VM, so it cannot land a vsync early or late |
@@ -179,7 +186,7 @@ as upstream compiles them and still split blocks while armed.
 | Stop probes (`kind: stop`, `run {until:{pc}}` targets, the tick) at a PC that some path **runs through** | that path ends a block there (different cycle rounding; on the EE an extra event test after more than 6 instructions). Nothing else: since 0.8.0 a stop probe at a PC reached only by branches has no effect (section above). The same in every run with the same probes, halting or not | pick branch targets (loop tops, function entries); otherwise arm the same stop probes in the runs you compare. Recordings say which were armed (`run.json` `stop_probes`) |
 | Split probe blocks (`probe_blocks: split`, every version before 0.8.0) | every armed EE stop probe splits the block at its PC, also at a branch target (test program: 4 cycles at the first vsync) | only to replay recordings made that way |
 | v1 breakpoints (`set_breakpoint`) | compiled as upstream does: the PC is a one-instruction block while the breakpoint exists | use probes; remove breakpoints before a run you compare |
-| Memwatches (and v1 memchecks) | while any is armed every memory instruction compiles as its own block, and every access is checked: slower, and event timing can change | arm for short windows; `stop:false` keeps it running |
+| Memwatches (and v1 memchecks) | while any is armed every memory instruction compiles as its own block, and every access is checked: slower, and event timing changes (measured, 0.9.0: a log-only watch on 16 bytes that are never written moved ee_cycle by 2 on the test program and by 5 on one game at the first vsync) | arm for short windows; `stop:false` keeps it running |
 | Arming/disarming a stop probe or memwatch in the middle of a run | the block shapes around its PCs change from then on (the cache drop itself is timing-neutral since 0.4.0) | for exact A/B comparisons, arm the same probes at the same point in both runs, or start both from the same `checkpoint_restore`/`state_load` and arm right after it, as the tests do |
 | v1 `pause` from a client while running | lands at the next vsync boundary (exact) | fine |
 | A breakpoint halt in the middle of a block (v1 breakpoints are compiled as block starts, so this does not occur with v1/v2 tools) | n/a | n/a |
@@ -249,7 +256,10 @@ without it load exactly as upstream; the entry's layout is in
 - **Cold boots read the host clock** unless the RTC is fixed. The MCP bridge's
   `pcsx2_launch` fixes it to 2026-01-01 00:00:00 by default; from Python set
   `LaunchConfig.rtc` yourself (it has no default).
-- **Different settings are different machines.** Compare runs only between
+- **Different settings are different machines.** Since 0.9.0 every recording
+  carries the configuration it was made under and the tools name the keys
+  that differ ([EXACTNESS.md](EXACTNESS.md#the-reference-configuration)).
+  Compare runs only between
   instances with the same renderer, MTVU setting and timing model
   (`hello.emulator.timing_model`), started the same way; stop probes at PCs a
   path runs through must be the same too.

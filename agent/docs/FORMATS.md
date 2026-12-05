@@ -40,7 +40,10 @@ upstream blocks, 2 canonical blocks with split probe blocks, 3 canonical
 blocks with whole probe blocks; 0.8.0+: a manifest without it was written
 before 0.8.0, which means model 2 unless the instance ran upstream blocks)},
 `stop_probes` [{cpu, pc}] (0.8.0+: the stop probes armed when the capture
-started, the tick PC among them; a replay arms the same ones), `inputs` {format, file, record_bytes, ports_file,
+started, the tick PC among them; `restore_frame` warns when the armed set differs),
+`config` (0.9.0+: {`fingerprint`, `keys` {name: value as a string}, `reference` {name, conforms, deviations}}: the
+emulation-affecting configuration in force when the capture started, section 9), `game` (0.9.0+: {serial, crc,
+external_writes}), `inputs` {format, file, record_bytes, ports_file,
 ports_record_bytes} (0.6.0+; a manifest without it means input format 1),
 `trigger`
 (`"vsync"`), `keyframe_every`, `state_every`, `contents`, `codec`
@@ -242,6 +245,16 @@ pad state actually applied at that vsync.
 | 22 | u8[6] | reserved |
 | 28 | u32 | frame |
 
+**The instant of a frame record.** A frame's hashes, pages and cycle counts
+are taken inside the vsync start, before the emulator raises that vsync's
+interrupt bits; a `run {vsyncs}` stop is parked after it. At the same vsync
+and the same `ee_cycle` and `iop_cycle`, a frame record therefore differs from
+`hash_regions` / `step_ticks {hash}` at the stop in `ee_hw` (the INTC status
+word at 0x1000F000: the vertical-blank bits are not set yet), `iop_hw` (the
+IOP interrupt status word at 0x1F801070) and `cpu_ee`; RAM, scratchpad, VU and
+SPU2 regions are equal (`test_exactness.py`). Compare a store with a store and
+a stop with a stop; `restore_frame` verifies at the frame record's instant.
+
 ## 2. Watch tables (`table_add`)
 
 `<path>`: 256-byte header, then fixed-size rows. `<path>.json`: the schema.
@@ -340,3 +353,38 @@ for a game are in [PROFILES.md](PROFILES.md); an example with made-up values is
 | `extra` | no | the project's own keys; the tools ignore them |
 
 Addresses are JSON numbers or `"0x..."` strings.
+
+## 9. Provenance: the configuration of a recording (0.9.0)
+
+The same object in three places: a frame store's `run.json` (`config`,
+`game`), `<path>.json` next to a state written by `state_save`, and
+`<path>.json` next to an input log (`input_log {on, path}`). The two side
+files are `pcsx2-agent-provenance/1`:
+
+```json
+{"format": "pcsx2-agent-provenance/1", "kind": "state",
+ "server_version": "0.9.0", "pcsx2_rev": "v2.9.217-...", "save_version": "0x9a5d0000",
+ "game": {"serial": "...", "crc": "0x........", "external_writes": 0},
+ "config": {"fingerprint": "0x................",
+            "keys": {"speedhack.wait_loop": "true", "clamp.fpu_overflow": "true", "gamefixes": "", "...": "..."},
+            "reference": {"name": "reference-1", "conforms": true, "deviations": []}}}
+```
+
+`keys` is the effective configuration, after the game database and per-game
+settings were applied, every value a string: `timing.model`; `cpu.*`
+(recompiler or interpreter per unit, fastmem, EE cache, extra memory); `fp.*`
+(the host floating-point control word each unit runs under: round mode and
+denormal handling); `clamp.*`; `speedhack.*` (EE cycle rate and skip, fast
+CDVD, INTC status and wait-loop fast-forward, VU flag hack, MTVU, instant
+VU1); `gamefixes` (the names of the game fixes in force, comma-separated);
+`core.*` (game fixes, patches, cheats, widescreen and no-interlacing patches,
+host file system, fast boot); `patches.active` (a count); `rtc.manual`,
+`rtc.start`; `gs.*` (renderer, frame rates, software mipmapping and auto
+flush, the hardware upscale); `bios.*` (PCSX2's checksum, description and
+zone of the BIOS, and an XXH3 of the ROM image: identity only, no content).
+`fingerprint` is the XXH3-64 of the lines `key=value\n` in key order.
+`external_writes` counts the agent's writes to the machine since the process
+started (`mem_write`, v1 writes, state loads, restores): 0 means the machine
+was never altered from outside. Read them with `pcsx2dbg.provenance`
+([API.md](API.md#configuration-provenance-090)). A recording made before
+0.9.0 has none of this.

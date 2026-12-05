@@ -534,12 +534,38 @@ is loaded at run time over shared addresses. Loaded names work as address
 parameters everywhere and appear as `symbol` in stops, probe lists and
 memwatch records.
 
+## Configuration provenance (0.9.0)
+
+PCSX2 changes emulation per setting and per game (the game database's fixes,
+clamp and rounding overrides). A capture is reproducible, and comparable with
+one made on another machine, only when all of that is known.
+
+| Command | Params | Result |
+|---|---|---|
+| `config` | `against` (a recorded `config` object, optional) | `config` {`fingerprint`, `keys` {name: value}, `reference` {`name`, `conforms`, `deviations` [{key, value, reference, why}]}}, `external_writes`; with `against`: `config_fingerprint`, `config_recorded`, `config_differing` [{key, recorded, now}], `config_warning`. Read-only; the keys are the effective configuration, after the game database was applied ([FORMATS.md](FORMATS.md#9-provenance-the-configuration-of-a-recording-090)) |
+
+`hello.emulator` carries `config_fingerprint` and `reference_config` (the
+configuration in force is the reference configuration:
+[EXACTNESS.md](EXACTNESS.md#the-reference-configuration)). Every recording
+carries the full object: a frame store's `run.json`, `<state>.json` next to a
+`state_save`, `<log>.json` next to an input log. `restore_frame` replies
+`config_check`, `state_load` replies `config_fingerprint`, `config_recorded`
+and, when the keys differ, `config_differing` and `config_warning` naming
+them; `pcsx2dbg.inputs.replay()` returns `config` (the same check, from
+`pcsx2dbg.provenance.check(client, provenance.recorded(path))`), and
+`provenance.diff(a, b)` compares two recordings offline. A difference is a
+warning, never a refusal: the tool cannot know whether a differing key matters
+for the game at hand, so it names it.
+
 ## External mutations
 
 `mem_write`, v1 `write_memory`/`write_register`/`set_pc`, `state_load`,
 `checkpoint_restore` and `restore_frame` count as external mutations; an active
 capture forces a keyframe (and a state keyframe when `state_every > 0`) at the
-next vsync and flags the frame.
+next vsync and flags the frame. `state.external_mutations`, `config` and every
+provenance record (`external_writes`) give the count since the process
+started, so a recording says whether the machine had been altered before it
+began.
 
 ## Limits worth knowing
 

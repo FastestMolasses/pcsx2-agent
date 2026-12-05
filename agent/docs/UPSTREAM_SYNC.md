@@ -162,8 +162,8 @@ git grep -n "agent-debug fork\|Fork:" -- pcsx2 pcsx2-qt ':!pcsx2/DebugTools'
 git grep -n "AgentDebug::\|DebugServer::" -- pcsx2 pcsx2-qt ':!pcsx2/DebugTools'
 ```
 
-The first command must list the thirteen new files under `pcsx2/DebugTools/`
-(`AgentCore.cpp`, `AgentDebug.h`, `AgentDebugInternal.h`, `AgentInput.cpp`,
+The first command must list the fourteen new files under `pcsx2/DebugTools/`
+(`AgentConfig.cpp`, `AgentCore.cpp`, `AgentDebug.h`, `AgentDebugInternal.h`, `AgentInput.cpp`,
 `AgentJson.h`, `AgentPathGuard.h`, `AgentRun.cpp`, `AgentStore.cpp`,
 `AgentSymbols.cpp`, `AgentTaps.cpp`, `AgentWatch.cpp`, `DebugServer.cpp`,
 `DebugServer.h`) and exactly these fifteen modified upstream files. One more

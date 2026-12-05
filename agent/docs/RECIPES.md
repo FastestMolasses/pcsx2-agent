@@ -408,7 +408,9 @@ pcsx2_capture {action: "stop"}
 pcsx2_store   {action: "diverge", store: "a", other: "b", align: "frame"}
 ```
 
-The reply names the first frame whose root hash or EE cycle differs, the
+The reply names the first frame whose root hash, EE cycle or IOP cycle
+(0.9.0) differs, and `same_length` says whether both stores hold the same
+number of frames (only the common prefix is compared); it also names the
 regions that differ and their pages; with contents in both stores
 (`contents: true`) also up to 64 differing bytes with their addresses.
 `align: "vsync"` or `"tick"` pairs frames by counter instead of by index, for
@@ -418,7 +420,9 @@ instances or sessions.
 
 For a quick equality check without a capture, compare
 `pcsx2_hash_regions {}` (or `pcsx2_step_ticks {hash: true}`) between the runs:
-equal root hashes mean equal machine state.
+equal root hashes mean equal contents of the hashed regions. The cycle
+counters, GS local memory and device internals are not hashed: compare
+`ee_cycle` and `iop_cycle` as well ([EXACTNESS.md](EXACTNESS.md#what-the-instruments-cover)).
 
 ## 8. GS reads (the picture)
 

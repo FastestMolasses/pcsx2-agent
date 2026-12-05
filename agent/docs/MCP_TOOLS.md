@@ -3,7 +3,7 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 32220 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 32341 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
@@ -167,7 +167,7 @@ Parameters: `action`, `space`, `addr`, `len`, `path`, `hex`, `start`, `end`, `pa
 
 ## `pcsx2_hash_regions`
 
-XXH3 hashes of the machine's regions now: a root hash and one per region (pages:true adds page vectors). Equal roots mean equal machine state: compare two runs with it. Needs an instance.
+XXH3 hashes of the machine's regions now: a root hash and one per region (pages:true adds page vectors). Equal roots mean equal contents of the hashed regions; the cycle counters, GS local memory and device internals are not hashed, so compare ee_cycle and iop_cycle too (docs: exactness). Needs an instance.
 
 Parameters: `regions`, `pages`
 

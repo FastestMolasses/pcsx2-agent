@@ -10,8 +10,10 @@ Nothing about any game is built in.
 
 - Step exactly: run to a vsync, a PC, or the Nth pass of the game's main loop
   (a "tick"); step one tick with pad input and memory reads in one request.
-- Record per-tick memory tables; arm count/log probes and memory watches that
-  have no observer effect.
+- Record per-tick memory tables and arm count/log probes: neither changes the
+  run by one cycle (measured, [agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md)).
+  Memory watches find the writer of an address; they do change timing while
+  armed.
 - Capture frame stores (every frame's memory, hashes and inputs), query them
   offline, and find the first frame where two runs diverge.
 - Read the GS exactly (displayed field, VRAM, GS dumps); tap the audio in
@@ -44,14 +46,16 @@ Nothing about any game is built in.
   load only with a build of that base (branch `base/v2.9.114`;
   [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
 - **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
-  build under Rosetta 2. On this base (version 0.8.0): `test_offline.py`
+  build under Rosetta 2. On this base (version 0.9.0): `test_offline.py`
   74/74, `test_sessions.py` 35/35, `test_cleanup.py` 82/82, `test_client.py`
   40/40, `v1_smoke.py --full` 70/70, `test_bios.py` 144/144, `test_mcp.py`
   31/31 (BIOS boot, no game), and with one commercial
   game `test_game.py` 41/41, `test_step.py` 8/8, `test_restore.py` 11/11,
-  `test_observer.py` 25/25: tick
-  stepping, exact save/load, replay and probes without observer effect hold
-  on this base ([agent/docs/TESTS.md](agent/docs/TESTS.md)).
+  `test_observer.py` 25/25, `test_exactness.py` 78/78: tick
+  stepping, exact save/load, replay and observation without observer effect
+  hold on this base, feature by feature in cycles and whole-machine state
+  ([agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md): 93 claims, 12 proven,
+  45 proven with limits, 17 disproved and fixed or documented, 19 untested) ([agent/docs/TESTS.md](agent/docs/TESTS.md)).
 - **Platform risk**: that configuration depends on Rosetta 2, which Apple plans
   to phase out, and the layer lives in the x86-64 recompilers, so there is no
   native arm64 path yet ([agent/docs/ROADMAP.md](agent/docs/ROADMAP.md)).
@@ -68,6 +72,11 @@ Nothing about any game is built in.
   yours before you rely on exact replay.
 - **Known issues and gaps**: [agent/docs/ROADMAP.md](agent/docs/ROADMAP.md),
   [agent/docs/TROUBLESHOOTING.md](agent/docs/TROUBLESHOOTING.md).
+
+Before you cite a capture as ground truth, read
+[agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md): every exactness claim, the
+test behind it and its units, what was disproved, what is untested, and the
+reference configuration for comparable captures.
 
 ## Documentation
 
