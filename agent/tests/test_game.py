@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 PCSX2 agent-debug fork contributors
 # SPDX-License-Identifier: MIT
-"""Game test + performance measurement (needs the user's own disc image).
+"""Game test + performance measurement (the fork's test program, or the user's own disc image).
 
 Boots the ISO cold (hidden, scratch data, fixed RTC, presentation off, unlimited
 speed, software renderer) under the run lock, then measures and checks:
@@ -23,10 +23,15 @@ speed, software renderer) under the run lock, then measures and checks:
     and leaves the recorded pad; state_load / checkpoint_restore restore the pad
     a fork state was saved with; the pad held before a load does not matter.
 
-Game knowledge comes from the user's profile JSON (agent/docs/PROFILES.md; it
-must name memory.loop_counter); the fork itself knows nothing about any game.
-Without a disc image and a profile the test prints SKIPPED and exits 0.
+Game knowledge comes from a profile JSON (agent/docs/PROFILES.md; it must name
+memory.loop_counter); the fork itself knows nothing about any game. Without
+--iso and --profile the game is the fork's own test program
+(agent/tests/testprog/build.py: generated into the scratch folder, no disc
+needed; it ignores the pad, so the divergence check flips a bit in memory
+instead of pressing a button). A BIOS and an emulator build are always needed;
+without them the test prints SKIPPED and exits 0.
 
+    python3 agent/tests/test_game.py --scratch "$TMPDIR/pcsx2-agent-test"            # the test program
     python3 agent/tests/test_game.py --iso /path/to/game.iso --profile /path/to/profile.json \\
         --scratch "$TMPDIR/pcsx2-agent-test" [--symbols symbols.txt ...] [--audio-after-vsyncs N --expect-sound]
 """
@@ -55,9 +60,16 @@ def u32(c, addr):
     return c.u32(addr)
 
 
+CAPTURE_OPTIONS: dict = {}      # --min-free-gb: passed to every capture_start
+
+
+def capture_start(c, **kw):
+    return c.call("capture_start", **{**CAPTURE_OPTIONS, **kw})
+
+
 def hashlog(c, name: str, vsyncs: int, timeout=900) -> float:
     """Hash-only capture of `vsyncs` frames (no states, no contents); returns seconds."""
-    c.call("capture_start", dir=name, contents=False, keyframe_every=600, state_every=0)
+    capture_start(c, dir=name, contents=False, keyframe_every=600, state_every=0)
     t0 = time.perf_counter()
     c.call("run", until={"vsyncs": vsyncs}, timeout_s=timeout)
     dt = time.perf_counter() - t0
@@ -145,7 +157,7 @@ def run_tests(c, inst, sess, cfg, prof, T: Checks, a):
 
     # Tick-stepped run.
     from_c()
-    c.call("capture_start", dir="h_step", contents=False, keyframe_every=600, state_every=0)
+    capture_start(c, dir="h_step", contents=False, keyframe_every=600, state_every=0)
     for _ in range(a.stepped):
         c.call("run", until={"ticks": 1}, timeout_s=60)
     c.call("capture_stop")
@@ -180,7 +192,7 @@ def run_tests(c, inst, sess, cfg, prof, T: Checks, a):
     # ---------------------------------------------------------------- frame store modes
     # observe: contents + fields, no state keyframes -> must equal the free run exactly.
     from_c()
-    c.call("capture_start", dir="s_observe", keyframe_every=a.keyframe_every, state_every=0, fields=True)
+    capture_start(c, dir="s_observe", keyframe_every=a.keyframe_every, state_every=0, fields=True)
     t0 = time.perf_counter()
     c.call("run", until={"vsyncs": V}, timeout_s=900)
     T.metric("vsyncs_per_s_observe(contents+fields, no states)", round(V / (time.perf_counter() - t0), 1))
@@ -191,7 +203,7 @@ def run_tests(c, inst, sess, cfg, prof, T: Checks, a):
     stores = {}
     for mode, kw in (("contents", {"fields": False}), ("full", {"fields": True})):
         from_c()
-        c.call("capture_start", dir=f"s_{mode}", keyframe_every=a.keyframe_every, state_every=a.keyframe_every, **kw)
+        capture_start(c, dir=f"s_{mode}", keyframe_every=a.keyframe_every, state_every=a.keyframe_every, **kw)
         t0 = time.perf_counter()
         c.call("run", until={"vsyncs": V}, timeout_s=900)
         dt = time.perf_counter() - t0
@@ -289,11 +301,15 @@ def run_tests(c, inst, sess, cfg, prof, T: Checks, a):
     T.ok("second instance: own port and PINE slot", inst_b.port != inst.port and inst_b.pine_slot != inst.pine_slot,
          (inst.port, inst_b.port, inst.pine_slot, inst_b.pine_slot))
     cb.call("halt")
+    # The same stop probes in runs that are compared (DETERMINISM.md): the tick PC is
+    # compiled as a block of its own, so arming it moves the EE cycle rounding of the
+    # block that starts there (1 cycle per pass on the test program).
+    cb.call("set_tick_pc", pc=tick_pc)
     lb = cb.call("state_load", path=str(root / "C.p2s"))  # reading another instance's root is allowed
     T.ok("state_load into a VM that booted the game: no warning", "warning" not in lb, lb.get("warning"))
     c.call("state_load", path=str(root / "C.p2s"))
-    cb.call("capture_start", dir="h_par", contents=False, keyframe_every=600, state_every=0)
-    c.call("capture_start", dir="h_par", contents=False, keyframe_every=600, state_every=0)
+    capture_start(cb, dir="h_par", contents=False, keyframe_every=600, state_every=0)
+    capture_start(c, dir="h_par", contents=False, keyframe_every=600, state_every=0)
     # Run both at once.
     import threading
     th = threading.Thread(target=lambda: cb.call("run", until={"vsyncs": 300}, timeout_s=600))
@@ -309,16 +325,27 @@ def run_tests(c, inst, sess, cfg, prof, T: Checks, a):
 
     # ---------------------------------------------------------------- divergence finder
     c.call("state_load", path=str(root / "C.p2s"))
-    c.call("capture_start", dir="h_in_a", contents=True, keyframe_every=600, state_every=0)
+    capture_start(c, dir="h_in_a", contents=True, keyframe_every=600, state_every=0)
     c.call("run", until={"vsyncs": 120}, timeout_s=300)
     c.call("capture_stop")
     c.call("state_load", path=str(root / "C.p2s"))
-    c.call("input_timeline", entries=[[0, 0], [30, a.diverge_buttons], [32, 0]], hold_last=False)  # a press at +30
-    c.call("capture_start", dir="h_in_b", contents=True, keyframe_every=600, state_every=0)
-    c.call("run", until={"vsyncs": 120}, timeout_s=300)
+    if prof["reads_pad"]:
+        c.call("input_timeline", entries=[[0, 0], [30, a.diverge_buttons], [32, 0]], hold_last=False)  # a press at +30
+        capture_start(c, dir="h_in_b", contents=True, keyframe_every=600, state_every=0)
+        c.call("run", until={"vsyncs": 120}, timeout_s=300)
+        what = "a different input"
+    else:
+        # The game ignores the pad (the test program): the deliberate difference is one
+        # flipped bit in the profile's rng word, written while paused after 30 frames.
+        capture_start(c, dir="h_in_b", contents=True, keyframe_every=600, state_every=0)
+        c.call("run", until={"vsyncs": 30}, timeout_s=300)
+        word = u32(c, prof["poke"]) ^ 0x10
+        c.call("mem_write", space="ee", addr=prof["poke"], hex=word.to_bytes(4, "little").hex())
+        c.call("run", until={"vsyncs": 90}, timeout_s=300)
+        what = "a memory write"
     c.call("capture_stop")
     d = pxfs.diverge(pxfs.Store(root / "h_in_a"), pxfs.Store(root / "h_in_b"))
-    T.ok("divergence finder: a different input diverges at or after its frame, down to bytes",
+    T.ok(f"divergence finder: {what} diverges at or after its frame, down to bytes",
          d["diverged"] and d["frame_a"] >= 30 and any(r.get("bytes") for r in d["regions"]),
          {k: d.get(k) for k in ("frame_a",)} | {"regions": [(r["region"], r["n_pages"]) for r in d.get("regions", [])]})
     T.metric("input_divergence_first_frame", d.get("frame_a"))
@@ -342,7 +369,7 @@ def pad_across_loads(c, root, T: Checks):
     # from a later keyframe).
     c.call("state_load", path=str(root / "C.p2s"))
     c.call("input_timeline", entries=[[0, 0], [20, DOWN], [26, 0], [50, UP], [55, 0]], hold_last=False)
-    c.call("capture_start", dir="s_press", keyframe_every=30, state_every=30)
+    capture_start(c, dir="s_press", keyframe_every=30, state_every=30)
     c.call("run", until={"vsyncs": 150}, timeout_s=300)
     c.call("capture_stop")
     seq = []
@@ -384,7 +411,7 @@ def pad_across_loads(c, root, T: Checks):
         c.call("run", until={"vsyncs": 3}, timeout_s=60)
         c.call("state_load", path=str(root / "P_up.p2s"))
         c.call("input_timeline", entries=[[0, UP], [5, 0]], hold_last=False)
-        c.call("capture_start", dir=f"h_pre{i}", contents=True, keyframe_every=600, state_every=0)
+        capture_start(c, dir=f"h_pre{i}", contents=True, keyframe_every=600, state_every=0)
         c.call("run", until={"vsyncs": 60}, timeout_s=120)
         c.call("capture_stop")
         logs.append(pxfs.Store(root / f"h_pre{i}"))
@@ -414,7 +441,12 @@ def main() -> int:
     ap.add_argument("--diverge-buttons", type=lambda x: int(x, 0), default=0x0008,
                     help="libpad mask of a press that changes this game's state at the checkpoint (default START)")
     ap.add_argument("--renderer", type=int, default=13)
+    ap.add_argument("--min-free-gb", type=float,
+                    help="free disk space a capture insists on (the engine's default is 20 GiB; the test "
+                         "program's captures need well under 1 GiB)")
     a = ap.parse_args()
+    if a.min_free_gb is not None:
+        CAPTURE_OPTIONS["min_free_gb"] = a.min_free_gb
     prof, why = game_inputs(a)
     if why:
         return skip(why)

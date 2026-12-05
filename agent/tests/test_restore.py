@@ -55,7 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from pcsx2dbg.launcher import DEFAULT_LOCK, LaunchConfig, Session, sources_fingerprint  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_bios import Checks, crash_reports, env_path, game_inputs, skip  # noqa: E402
+from test_bios import Checks, crash_reports, env_path, game_inputs, make_state, skip  # noqa: E402
 from test_step import Load, load_avg, pad_at, v1_new_connection  # noqa: E402
 
 
@@ -83,6 +83,7 @@ class Inst:
                 break
         self.last = None
         self.hold_ok: list[bool] = []
+        self.poke = prof.get("poke")     # a game that ignores the pad: detours also flip a bit here
 
     def play(self, lo: int, hi: int, padfn=pad_at) -> list:
         out = []
@@ -98,6 +99,15 @@ class Inst:
                         r["hashes"]["ee_ram"]])
         return out
 
+    def detour_play(self, t: int, m: int) -> None:
+        """The discarded detour: another pad for m ticks and, for a game that does
+        not read the pad, a flipped bit in its memory first, so that the detour
+        really leaves the straight run's path before the restore."""
+        if self.poke is not None:
+            word = self.c.u32(self.poke) ^ 0x10
+            self.c.call("mem_write", space="ee", addr=self.poke, hex=word.to_bytes(4, "little").hex())
+        self.play(t, t + m, detour_pad)
+
     def detour(self, kind: str, t: int, m: int, tag: str) -> None:
         c = self.c
         if kind == "hold":
@@ -106,7 +116,7 @@ class Inst:
             # in force at the save, not leave the detour's last pad held (0.4.0).
             before = self.last
             c.call("checkpoint_save", name=tag)
-            self.play(t, t + m, detour_pad)
+            self.detour_play(t, m)
             r = c.call("checkpoint_restore", name=tag)
             c.call("checkpoint_drop", name=tag)
             self.last = before
@@ -116,12 +126,12 @@ class Inst:
             return
         if kind == "checkpoint":
             c.call("checkpoint_save", name=tag)
-            self.play(t, t + m, detour_pad)
+            self.detour_play(t, m)
             c.call("checkpoint_restore", name=tag)
             c.call("checkpoint_drop", name=tag)
         elif kind == "file":
             saved = c.call("state_save", path=f"{tag}.p2s")
-            self.play(t, t + m, detour_pad)
+            self.detour_play(t, m)
             c.call("state_load", path=f"{tag}.p2s", tick=saved["tick"])   # the tick counter is the session's
         elif kind == "jit":
             c.call("jit_reset", cpu="all")
@@ -157,7 +167,10 @@ def main() -> int:
     ap.add_argument("--mtvu", choices=["ini", "on", "off"], default="ini")
     ap.add_argument("--report", type=Path)
     a = ap.parse_args()
+    own_game = bool(a.iso or a.profile)
     prof, why = game_inputs(a)
+    if not why and not own_game and not a.state:
+        a.state = make_state(a, prof, "test_restore")    # the test program: make the state here
     if not why and not (a.state and a.state.is_file()):
         why = "no save state: pass --state, a state of that game saved by this fork (pcsx2_state save)"
     if why:
