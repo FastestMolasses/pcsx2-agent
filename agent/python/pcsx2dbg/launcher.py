@@ -304,11 +304,16 @@ def _clone_file(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst)
 
 
-def _spawn_macos(app: Path, args: list[str], envs: dict[str, str], data: Path, visible: bool) -> int:
+def _spawn_macos(app: Path, args: list[str], envs: dict[str, str], data: Path, visible: bool,
+                 stderr: Path | None = None) -> int:
     """LaunchServices start of a .app bundle (hidden: -g -j). `open` does not
-    report the PID, so it is found by this instance's unique -datapath."""
+    report the PID, so it is found by this instance's unique -datapath.
+    stderr: a file for the emulator's standard error (the DebugServer and the
+    agent exit write their own lines there, not into the emulator's log)."""
     env = [x for k, v in envs.items() for x in ("--env", f"{k}={v}")]
     flags = ["-n"] if visible else ["-g", "-j", "-n"]
+    if stderr is not None:
+        flags += ["--stderr", str(stderr)]
     t0 = time.monotonic()
     subprocess.run(["open", *flags, *env, "-a", str(app), "--args", *args], check=True, capture_output=True)
     pid = None
@@ -323,11 +328,15 @@ def _spawn_macos(app: Path, args: list[str], envs: dict[str, str], data: Path, v
     return pid
 
 
-def _spawn_direct(binary: Path, args: list[str], envs: dict[str, str], visible: bool) -> int:
+def _spawn_direct(binary: Path, args: list[str], envs: dict[str, str], visible: bool,
+                  stderr: Path | None = None) -> subprocess.Popen:
     """Start the executable directly (Linux, Windows, or a bare macOS binary).
+    Returns the Popen object: its exit status is the emulator's.
     UNVERIFIED on Linux and Windows."""
     env = dict(os.environ, **envs)
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if stderr is not None:
+        kw["stderr"] = open(stderr, "ab")       # noqa: SIM115  (the child's; closed here right after the spawn)
     if IS_WIN:
         if not visible:
             si = subprocess.STARTUPINFO()
@@ -346,7 +355,24 @@ def _spawn_direct(binary: Path, args: list[str], envs: dict[str, str], visible: 
             env["DISPLAY"] = disp
             env["QT_QPA_PLATFORM"] = "xcb"
             env.pop("WAYLAND_DISPLAY", None)
-    return subprocess.Popen([str(binary), *args], env=env, **kw).pid
+    try:
+        return subprocess.Popen([str(binary), *args], env=env, **kw)
+    finally:
+        if stderr is not None:
+            kw["stderr"].close()
+
+
+def _tail(path: Path, lines: int, width: int = 240) -> list[str]:
+    """The last `lines` lines of a text file (at most its last 64 KiB), each cut to `width`."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    return [ln[:width] for ln in text.splitlines() if ln.strip()][-lines:]
 
 
 class Instance:
@@ -360,12 +386,82 @@ class Instance:
         self.root = Path(root) if root else scratch / "root"
         self.data = scratch / "data"
         self.log = Path(log) if log else scratch / "emulator.log"
+        self.stderr_log = self.log.with_name(self.log.stem + ".stderr.log")
+        self.proc: subprocess.Popen | None = None      # set when the launcher started the executable itself
+        self.launched = time.time()
         self._client: Client | None = None
 
     def client(self) -> Client:
         if self._client is None:
-            self._client = Client(self.port)
+            self._client = Client(self.port, process_report=self.process_report)
         return self._client
+
+    def process_report(self, tail: int = 12) -> dict:
+        """What became of the emulator process: {pid, alive, log, log_tail} and,
+        once it is gone, {exit, cause, crash_reports}.
+
+        exit: {code} or {signal} when the launcher started the executable itself
+        (Linux, Windows); on macOS the app is started through LaunchServices,
+        which gives no exit status, so {unknown: why}.  cause: read from the
+        emulator's own last words (the lease ran out; a shutdown command) or
+        from a crash report written since the launch."""
+        alive = self.is_ours()
+        rep: dict = {"pid": self.pid, "alive": alive, "log": str(self.log)}
+        own = _tail(self.stderr_log, tail)
+        if own:
+            rep["stderr_log"] = str(self.stderr_log)
+        if not alive:
+            if self.proc is not None:
+                rc = self.proc.poll()
+                if rc is None:
+                    rep["exit"] = {"unknown": "the process is gone but its status is not collected yet"}
+                elif rc < 0:
+                    import signal as _signal
+                    try:
+                        name = _signal.Signals(-rc).name
+                    except ValueError:
+                        name = str(-rc)
+                    rep["exit"] = {"signal": name}
+                else:
+                    rep["exit"] = {"code": rc}
+            else:
+                rep["exit"] = {"unknown": "started through LaunchServices (macOS `open`), which reports no exit "
+                                          "status"}
+            crashes = self._crash_reports()
+            if crashes:
+                rep["crash_reports"] = crashes
+            text = "\n".join(_tail(self.stderr_log, 60))
+            if "lease expired" in text:
+                rep["cause"] = (f"its lease ran out (no request for {self.cfg.lease_s} s), so it shut itself "
+                                "down; nothing crashed")
+            elif "[AgentDebug] shutdown" in text:
+                rep["cause"] = "a shutdown command ended it"
+            elif crashes:
+                rep["cause"] = "it crashed (crash_reports names the report)"
+            elif "signal" in rep["exit"]:
+                rep["cause"] = f"it was ended by signal {rep['exit']['signal']}"
+            elif rep["exit"].get("code") not in (None, 0):
+                rep["cause"] = f"it exited with status {rep['exit']['code']}"
+            else:
+                rep["cause"] = "it exited without saying why (killed from outside, or it crashed without a report)"
+        rep["log_tail"] = (own[-6:] + _tail(self.log, tail - min(6, len(own)))) if own else _tail(self.log, tail)
+        return rep
+
+    def _crash_reports(self) -> list[str]:
+        """macOS: crash reports of the emulator written since this instance was
+        launched (those that name our PID first)."""
+        d = Path.home() / "Library/Logs/DiagnosticReports"
+        out: list[tuple[int, str]] = []
+        try:
+            for p in d.glob("PCSX2-*.ips"):
+                if p.stat().st_mtime < self.launched - 5:
+                    continue
+                head = p.read_text(errors="replace")[:8192]
+                ours = bool(re.search(rf'"pid"\s*:\s*{self.pid}\b', head))
+                out.append((0 if ours else 1, str(p) + ("" if ours else " (PID not confirmed)")))
+        except OSError:
+            pass
+        return [name for _, name in sorted(out)]
 
     @property
     def pine_socket(self) -> Path | None:
@@ -398,7 +494,16 @@ class Instance:
         PID (a dead instance's port may already serve another session's
         emulator); signals go only to our PID while its start time matches."""
         res = {"name": self.name, "pid": self.pid}
-        if self.is_ours():
+        ours = self.is_ours()
+        if not ours:
+            # Already gone (a crash, the lease, a kill): nothing to stop, and a
+            # PID that some other process has since been given is not waited for.
+            if self._client is not None:
+                self._client.close()
+            self._client = None
+            res.update(clean_exit=True, exit_s=0.0, alive_after=False, already_gone=True)   # no signal was needed
+            return res
+        if ours:
             c = self._client or Client(self.port, timeout=10, connect_timeout=2)
             try:
                 served = c.call("hello", timeout=10).get("instance", {}).get("pid")
@@ -419,7 +524,7 @@ class Instance:
         res["exit_s"] = round(time.monotonic() - t0, 2)
         if self.alive():
             res["signal"] = terminate_pid(self.pid, self.start)
-        res["alive_after"] = self.alive()
+        res["alive_after"] = self.is_ours()     # our process (PID and start time), not a reused PID
         return res
 
 
@@ -759,13 +864,18 @@ class Session:
                 iso = clone
             args.append(str(iso))
         t0 = time.monotonic()
+        launched = time.time()
+        stderr_log = log.with_name(name + ".stderr.log")
+        proc = None
         if IS_MAC and app.suffix == ".app":
-            pid = _spawn_macos(app, args, envs, data, cfg.visible)
+            pid = _spawn_macos(app, args, envs, data, cfg.visible, stderr_log)
         else:
-            pid = _spawn_direct(binary, args, envs, cfg.visible)
+            proc = _spawn_direct(binary, args, envs, cfg.visible, stderr_log)
+            pid = proc.pid
         if not cfg.visible:
             _hide(pid)
         inst = Instance(name, port, pid, scratch, cfg, pine_slot, root=write_root, log=log)
+        inst.proc, inst.launched = proc, launched
         self.instances[name] = inst
         if self.record is not None:     # recorded before anything can fail: the owner is always known
             self.record.add_emulator(name, pid, inst.start, port, pine_slot, scratch, cfg.lease_s)
@@ -782,7 +892,8 @@ class Session:
                                "label": self.label}, indent=1)
             (scratch / "instance.json").write_text(info)
             write_root.with_name(name + ".json").write_text(info)
-        except Exception:
+        except Exception as e:
+            why = None if isinstance(e, LaunchError) else inst.process_report(8)
             res = inst.shutdown(5)
             del self.instances[name]
             if self.record is not None:
@@ -795,6 +906,13 @@ class Session:
                                            only_bios=self.retain_scratch)
                 except Exception:  # noqa: BLE001
                     pass
+            if why is not None:
+                # Say what the emulator itself said: a launch that fails is mostly
+                # a start-up problem that its log explains.
+                tail = "\n    ".join(why.get("log_tail") or ["(the log is empty)"])
+                raise LaunchError(f"instance {name} did not come up: {e}\n  process: pid {why.get('pid')}, "
+                                  + ("alive at the time" if why.get("alive") else why.get("cause", "gone"))
+                                  + f"\n  log: {why.get('log')}\n  last lines:\n    {tail}") from e
             raise
         return inst
 

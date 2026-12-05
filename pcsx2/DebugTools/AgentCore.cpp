@@ -1121,6 +1121,14 @@ namespace AgentDebug
 		w.kv("vsync", static_cast<unsigned long long>(g_vsync.load()));
 		w.kv("tick", static_cast<unsigned long long>(g_tick.load()));
 		w.kvh32("tick_pc", g_tickPC.load());
+		{
+			// 0.7.0: lets a client that lost a run's reply (its own timeout) wait for
+			// that run: run_wait {run_seq} while run_seq > last_stop_seq.
+			u64 started = 0, stopped = 0;
+			Run_Sequence(&started, &stopped);
+			w.kv("run_seq", static_cast<unsigned long long>(started));
+			w.kv("last_stop_seq", static_cast<unsigned long long>(stopped));
+		}
 		w.kv("capture_active", Store_Active());
 		w.kv("capture_frame", static_cast<unsigned long long>(Store_CurrentFrame()));
 		w.kv("external_mutations", static_cast<unsigned long long>(s_mutationCount.load()));

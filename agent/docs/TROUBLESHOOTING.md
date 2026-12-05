@@ -11,9 +11,11 @@ python3 -m pcsx2dbg.sessions list     # who runs what; the run lock's holder (ne
 python3 agent/tests/test_offline.py   # the Python side works (needs no emulator, BIOS or game)
 ```
 
-and the instance's own log: `<instance>.log` in the session's keep folder,
-next to the instance root (the `log` path in the launch reply; `emulator.log`
-in the tables below means this file).
+and the instance's own logs in the session's keep folder, next to the
+instance root: `<instance>.log` (the emulator's log; the `log` path in the
+launch reply; `emulator.log` in the tables below means this file) and
+`<instance>.stderr.log` (the DebugServer's own lines: listening, bind
+failures, why the emulator exited).
 
 ## Launching
 
@@ -35,7 +37,7 @@ in the tables below means this file).
 | `emulator exited before the DebugServer listened` | the emulator crashed or refused its arguments at start | read `emulator.log`; check that the build runs at all ([BUILD.md](BUILD.md)) |
 | `emulator process not found after launch` (macOS) | LaunchServices did not start the app (damaged or unsigned bundle, Rosetta missing for an x86_64 build) | start the app once by hand to see the system's message; see [BUILD.md](BUILD.md) |
 | `port N is served by pid X, not by our emulator ...` | another emulator already listens on that TCP port (an explicit `port`, or one started by hand) | omit `port` (the launcher takes the first free one from 21512), or stop the other emulator if it is yours |
-| `[DebugServer] Failed to bind on port N` in `emulator.log` | the port is in use | as above |
+| `[DebugServer] Failed to bind on port N` in `<instance>.stderr.log` | the port is in use | as above |
 | `a hidden launch on Linux needs a virtual display ...` | no `PCSX2_AGENT_DISPLAY` | start a virtual X server (for example `Xvfb :99`) and set `PCSX2_AGENT_DISPLAY=:99`; the Linux path is unverified |
 | `process checks on Windows need the psutil package` | Windows has no `ps` | `pip install psutil`; the Windows path is unverified |
 | A dialog "Unknown parameter" | an emulator binary was given an `-agentdbg-*` flag it does not know | pass instance options as environment variables (the launcher does), or rebuild |
@@ -98,6 +100,9 @@ in the tables below means this file).
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| A tool or `Client.call` fails with `error: "busy"` (`EmulatorBusy`) | no reply within the timeout, but the emulator is alive: a long run, a big save, a loaded host | read `next` in the error: for a run, `pcsx2_run_wait {run_seq}` waits for it and `pcsx2_halt` interrupts it; for other commands check the effect before repeating. Give long runs a larger `timeout_s`, or `async: true` plus `pcsx2_run_wait`. The late reply is discarded: later requests are not affected |
+| `error: "busy"` with `responding: false` | the process is alive but its DebugServer does not answer either: the host is overloaded, or the emulator is stuck | wait and ask again (`pcsx2_state_info`); if it stays silent, `pcsx2_shutdown` (signals only the recorded PID) and launch again; keep the log (`<instance>.log`, `<instance>.stderr.log` in the keep folder) |
+| `error: "gone"` (`EmulatorGone`) | nothing answers on the port: the emulator exited, crashed or was killed. `process.cause` says which when the launcher started it: the lease ran out, a shutdown command, a crash report, a signal | read `process.log_tail`; launch again. The bridge has already dropped the instance and released the run lock (`bridge` in the error); what the instance wrote is still in its root |
 | The emulator exited by itself | its lease ran out (no request for `lease_s` seconds) | send requests (`heartbeat`), or raise `lease_s` |
 | `session X: owned by pid N ...` / `refused: ...` from `sessions stop` | the session is somebody else's | ask its owner, or wait for the lease; with the owner's consent use its `--token` |
 | `refused: 'shutdown' through pcsx2_raw ...` | the instance was attached, not launched by this bridge | whoever started it stops it |

@@ -35,7 +35,7 @@ sys.path.insert(0, str(HERE.parent / "python"))
 
 from pcsx2dbg import __version__, inputs as input_logs, pxfs, symbols  # noqa: E402
 from pcsx2dbg.audio import AudioTap  # noqa: E402
-from pcsx2dbg.client import AgentDebugError, Client, compatibility  # noqa: E402
+from pcsx2dbg.client import AgentDebugError, Client, EmulatorBusy, EmulatorGone, compatibility  # noqa: E402
 from pcsx2dbg.launcher import DEFAULT_LOCK, DEFAULT_SCRATCH, LaunchConfig, LaunchError, Session  # noqa: E402
 from pcsx2dbg.profile import ENV as PROFILE_ENV, Profile, ProfileError, ProfileMismatch  # noqa: E402
 from pcsx2dbg.tables import Table  # noqa: E402
@@ -45,6 +45,9 @@ from pcsx2dbg import cleanup as session_cleanup  # noqa: E402
 DOCS = HERE.parent / "docs"
 PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 INLINE_LIMIT = 8192  # characters of inline payload per tool result
+# A tool that runs the emulator for up to timeout_s waits this much longer for
+# the reply before it reports the emulator as busy (raise it on a loaded host).
+REPLY_SLACK_S = float(os.environ.get("PCSX2_AGENT_REPLY_SLACK_S") or 30)
 
 INSTRUCTIONS = """\
 PCSX2 agent debugger: a PCSX2 fork with an in-emulator DebugServer + AgentDebug engine, for driving any PS2
@@ -196,6 +199,36 @@ class Bridge:
             self.current = None
         return out
 
+    def forget_dead(self) -> dict:
+        """After an EmulatorGone: drop the launched instances whose process is
+        gone (their disposable scratch is removed, what they wrote stays), and
+        close the session, which releases the run lock, when none is left."""
+        out: dict = {"removed_instances": [], "run_lock_released": False}
+        if self.session:
+            for n, inst in list(self.session.instances.items()):
+                if inst.is_ours():
+                    continue
+                try:
+                    res = self.session.shutdown(n)
+                    out["removed_instances"].append({"name": n, "kept_in": res.get("cleanup", {}).get("kept_in")})
+                except Exception as e:  # noqa: BLE001
+                    out["removed_instances"].append({"name": n, "error": f"{type(e).__name__}: {e}"})
+            if not self.session.instances:
+                try:
+                    self.session.close()
+                    out["run_lock_released"] = True
+                except Exception as e:  # noqa: BLE001
+                    out["close_error"] = f"{type(e).__name__}: {e}"
+                self.session = None
+        for n in [n for n in self.attached if n == self.current]:
+            # An attached emulator that went away is not ours to clean up: only forget it.
+            self.attached.pop(n).close()
+            self.attached_roots.pop(n, None)
+            out["removed_instances"].append({"name": n, "attached": True})
+        if self.current not in (self.session.instances if self.session else {}) and self.current not in self.attached:
+            self.current = None
+        return out
+
     def close_all(self):
         try:
             self.shutdown(None, True)
@@ -274,7 +307,7 @@ def t_run(a):
         raise ValueError("until: {vsyncs:N} | {ticks:N} | {pc:X|name, hits:N}")
     t = float(a.get("timeout_s", 300))
     return _call(a, "run", until=until, timeout_s=t, halt_on_timeout=a.get("halt_on_timeout"),
-                 **({"async": True} if a.get("async") else {}), _timeout=t + 30)
+                 **({"async": True} if a.get("async") else {}), _timeout=t + REPLY_SLACK_S)
 
 
 def _profile() -> Profile:
@@ -291,7 +324,7 @@ def t_step_ticks(a):
     if kw.get("reads") == "profile":
         names = _profile().read_names()
         kw["reads"] = _profile().reads()
-    r = _call(a, "step_ticks", **kw, timeout_s=t, _timeout=t + 30)
+    r = _call(a, "step_ticks", **kw, timeout_s=t, _timeout=t + REPLY_SLACK_S)
     if names is not None and isinstance(r, dict):
         r["read_names"] = names
     return r
@@ -349,7 +382,7 @@ def t_profile(a):
 
 def t_run_wait(a):
     t = float(a.get("timeout_s", 60))
-    return _call(a, "run_wait", run_seq=a.get("run_seq", 0), timeout_s=t, _timeout=t + 30)
+    return _call(a, "run_wait", run_seq=a.get("run_seq", 0), timeout_s=t, _timeout=t + REPLY_SLACK_S)
 
 
 def t_halt(a):
@@ -453,7 +486,7 @@ def t_capture(a):
 
 def t_restore_frame(a):
     t = float(a.get("timeout_s", 600))
-    return _call(a, "restore_frame", **_pick(a, "dir", "frame", "verify"), timeout_s=t, _timeout=t + 30)
+    return _call(a, "restore_frame", **_pick(a, "dir", "frame", "verify"), timeout_s=t, _timeout=t + REPLY_SLACK_S)
 
 
 def t_store(a):
@@ -1099,6 +1132,18 @@ def handle(msg: dict):
             return reply(id_, {"content": [{"type": "text", "text": text}], "isError": False})
         except AgentDebugError as e:
             return reply(id_, {"content": [{"type": "text", "text": json.dumps(e.reply)}], "isError": True})
+        except (EmulatorBusy, EmulatorGone) as e:
+            # Busy or gone, never a bare "timed out": what the emulator is doing
+            # or what became of it, and the calls that come next.
+            info = dict(e.info)
+            if isinstance(e, EmulatorGone):
+                with BRIDGE.lock:
+                    info["bridge"] = BRIDGE.forget_dead()
+            text = json.dumps(info, indent=1, default=str)
+            if len(text) > INLINE_LIMIT:
+                info.get("process", {}).pop("log_tail", None)
+                text = json.dumps(info, indent=1, default=str)
+            return reply(id_, {"content": [{"type": "text", "text": text}], "isError": True})
         except Exception as e:  # noqa: BLE001
             return reply(id_, {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True})
     if method == "resources/list":

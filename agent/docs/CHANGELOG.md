@@ -61,6 +61,37 @@ Tests: `test_cleanup.py` (new; synthetic trees for every refuse and allow
 case, and with `--emulator` a BIOS capture that survives `stop`, a crashed
 owner, `reap` and `clean`).
 
+**Busy or gone (new).** A request that gets no reply no longer raises a bare
+timeout or a connection error. The Python client raises `EmulatorBusy` (a
+`TimeoutError`: the emulator is alive; with the command, the time waited, the
+VM's state, whether it advances, and for a run its `run_seq` plus how to wait
+or interrupt) or `EmulatorGone` (a `ConnectionError`: with the exit status
+where the system gives one, the cause, crash reports and the last log lines).
+The MCP bridge returns the same as a JSON error (`error: "busy"` / `"gone"`,
+`next`), drops an instance that is gone and releases the run lock
+([API.md](API.md#no-reply-busy-or-gone)). A failed launch now quotes the
+emulator's last log lines.
+
+- **Fixed: a late reply could be read as the answer to the next request.**
+  After a client timeout the connection stayed open, so the reply that
+  arrived later was returned for whatever was asked next. The client now
+  closes the connection after a timeout, a failed read or any interruption.
+- **Fixed in the engine: a client that gave up could end the emulator.** A
+  reply sent in several pieces (a blob) to a connection the client had closed
+  raised `SIGPIPE`. The DebugServer's sockets no longer raise it.
+- `state` adds `run_seq` and `last_stop_seq`, so that a client that lost a
+  run's reply can `run_wait` for that run.
+- The emulator's standard error (the DebugServer's and the agent exit's own
+  lines, such as the lease running out) is kept as `<instance>.stderr.log`
+  next to `<instance>.log`; the launcher reads the exit cause from it.
+- `Instance.process_report()`; `Instance.shutdown()` returns at once for a
+  process that is already gone (`already_gone`), and `alive_after` now means
+  the recorded process, not a PID that was reused.
+- The bridge's wait beyond a tool's `timeout_s` is `PCSX2_AGENT_REPLY_SLACK_S`
+  (30 s as before).
+
+Tests: `test_client.py` (new; a fake DebugServer for every case).
+
 ## 0.6.0 (2026-12-05): what runs is reported and checked; input files for every pad; one version number
 
 The first version on the PCSX2 v2.9.217 base (next entry). The game tests were

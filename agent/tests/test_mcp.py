@@ -142,6 +142,23 @@ def main():
         T.ok("pcsx2_sessions clean (dry run) lists the kept capture as a keeper and would free nothing of it",
              not err and cl["dry_run"] and cl["freed_bytes"] == 0
              and any(k["kind"] == "frame store" for row in cl["keep"] for k in row.get("keepers", [])), cl)
+        # 0.7.0: an emulator that ended by itself (its lease) is reported as gone,
+        # with the cause, and the bridge lets go of it and of the run lock.
+        err, r = m.tool("pcsx2_launch", name="g", bios_only=True, lease_s=4)
+        T.ok("second launch (lease 4 s)", not err, r)
+        gone_pid = r["instance"]["pid"] if not err else 0
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 40 and subprocess.run(["ps", "-p", str(gone_pid)], capture_output=True).returncode == 0:
+            time.sleep(0.5)
+        err, r = m.tool("pcsx2_state_info")
+        T.ok("a tool call after the lease ended the emulator: a structured 'gone' with the cause and the next step",
+             err and isinstance(r, dict) and r.get("error") == "gone" and "lease ran out" in r["process"]["cause"]
+             and r["process"]["alive"] is False and any("pcsx2_launch" in n for n in r["next"]), r)
+        T.ok("the bridge forgot the dead instance and released the run lock",
+             err and isinstance(r, dict) and r.get("bridge", {}).get("run_lock_released") is True
+             and [x["name"] for x in r["bridge"]["removed_instances"]] == ["g"], r.get("bridge") if isinstance(r, dict) else r)
+        err, r = m.tool("pcsx2_instances")
+        T.ok("no instance is left in the bridge", not err and r["instances"] == [] and r["current"] is None, r)
         T.ok("no inline payload over ~32 KiB", m.max_text < 4 * 8192 + 200, m.max_text)
     finally:
         m.close()

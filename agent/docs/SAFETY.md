@@ -198,6 +198,7 @@ may delete is in one and everything worth keeping is in the other.
   session.json                             who made this folder, when, with which instances
   <instance>/                              the write root: every file the emulator writes
   <instance>.log                           the emulator's log
+  <instance>.stderr.log                    its standard error: the DebugServer's and the agent exit's own lines
   <instance>.json                          a copy of instance.json
 ```
 

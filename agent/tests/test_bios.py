@@ -40,7 +40,7 @@ import pcsx2dbg  # noqa: E402
 from pcsx2dbg import inputs as input_logs  # noqa: E402
 from pcsx2dbg import pxfs  # noqa: E402
 from pcsx2dbg._version import UPSTREAM_BASE_COMMIT, UPSTREAM_BASE_TAG  # noqa: E402
-from pcsx2dbg.client import AgentDebugError  # noqa: E402
+from pcsx2dbg.client import AgentDebugError, EmulatorBusy  # noqa: E402
 from pcsx2dbg.profile import Profile  # noqa: E402
 from pcsx2dbg.launcher import DEFAULT_LOCK, LaunchConfig, Session, sources_fingerprint  # noqa: E402
 from pcsx2dbg.tables import Table  # noqa: E402
@@ -703,6 +703,46 @@ def input_ports_checks(c, inst, T: Checks):
     c.call("checkpoint_drop", name="in0")
 
 
+def busy_checks(c, inst, T: Checks):
+    """0.7.0: a request that outlives the client's timeout says busy, with the
+    run to wait for; the late reply is never read; a client that gives up while
+    the server still sends (a big blob) does not end the emulator."""
+    st = c.call("state")
+    T.ok("state names the last run started and the last stop recorded (run_seq, last_stop_seq)",
+         isinstance(st.get("run_seq"), int) and st["run_seq"] >= 1 and st.get("last_stop_seq") == st["run_seq"]
+         and st["paused"], st)
+    try:
+        c.call("run", until={"vsyncs": 10_000_000}, timeout_s=600, timeout=1.5)
+        info = {}
+    except EmulatorBusy as e:
+        info = e.info
+    T.ok("a run that outlives the client's timeout: busy, alive, advancing, with the run's sequence number",
+         info.get("error") == "busy" and info.get("responding") and info.get("advancing") is True
+         and info.get("run_in_progress") is True and info.get("run_seq") == st["run_seq"] + 1
+         and info.get("process", {}).get("alive") is True, info)
+    halted = c.call("halt")
+    waited = c.call("run_wait", run_seq=info.get("run_seq", 0), timeout_s=10)
+    now = c.call("state")
+    T.ok("halt interrupts that run; run_wait {run_seq} returns its stop; state is answered as state",
+         halted["stop"]["reason"] in ("halt", "pause") and waited.get("stopped") is True
+         and waited["stop"]["run_seq"] == info.get("run_seq") and now["paused"] and "stop" not in now
+         and now["last_stop_seq"] == info.get("run_seq"), {"halt": halted, "wait": waited, "state": now})
+    # The client gives up in the middle of a 32 MiB blob: the server's remaining
+    # sends hit a closed socket.  That must fail the send, not raise SIGPIPE.
+    try:
+        c.call_blob("mem_read", addr=0, len=32 << 20, timeout=0.002, **{"as": "blob"})
+        gave_up = False
+    except EmulatorBusy:
+        gave_up = True
+    time.sleep(1.0)
+    alive = inst.is_ours()
+    after = c.call("state") if alive else {}
+    T.ok("a client that gives up while a 32 MiB reply is being sent does not end the emulator",
+         alive and after.get("vm") and after.get("paused"), {"gave_up": gave_up, "alive": alive, "state": after})
+    data = c.read(0, 4096) if alive else b""
+    T.ok("the next blob read returns its own bytes (4096), not the abandoned reply's", len(data) == 4096, len(data))
+
+
 def fast_instance_checks(c, inst, T: Checks):
     """On an instance without the frame limiter (a closed loop's pace)."""
     # Presentation off: the host GPU device (Metal) submitted a frame's work only
@@ -774,6 +814,7 @@ def main() -> int:
         fast.client().wait_vm(60)
         fast.client().call("run", until={"vsyncs": 600}, timeout_s=120)   # the BIOS menu: it reads the pad
         input_ports_checks(fast.client(), fast, T)
+        busy_checks(fast.client(), fast, T)
         fast_instance_checks(fast.client(), fast, T)
         report["shutdown_after_stops"] = sd = sess.shutdown("fast")
         T.ok("shutdown command ends the emulator within 5 s after 1,500 stops",

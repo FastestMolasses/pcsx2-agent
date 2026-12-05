@@ -1665,12 +1665,20 @@ namespace DebugServer
 	static std::thread s_serverThread;
 	static socket_t s_listenSocket = SOCKET_INVALID;
 
-	// send() may write less than asked (large replies, blobs).
+	// send() may write less than asked (large replies, blobs).  A client that
+	// gave up (its timeout ran out and it closed the connection) must cost
+	// nothing but a failed send: without MSG_NOSIGNAL / SO_NOSIGPIPE the second
+	// send to its closed socket raises SIGPIPE, which ends the emulator.
 	static bool sendAll(socket_t sock, const char* data, size_t len)
 	{
+#ifdef MSG_NOSIGNAL
+		const int flags = MSG_NOSIGNAL;
+#else
+		const int flags = 0;
+#endif
 		while (len > 0)
 		{
-			const int n = send(sock, data, static_cast<int>(std::min<size_t>(len, 1u << 20)), 0);
+			const int n = send(sock, data, static_cast<int>(std::min<size_t>(len, 1u << 20)), flags);
 			if (n <= 0)
 				return false;
 			data += n;
@@ -1681,6 +1689,12 @@ namespace DebugServer
 
 	static void clientHandler(socket_t clientSock)
 	{
+#ifdef SO_NOSIGPIPE
+		{
+			const int one = 1;
+			setsockopt(clientSock, SOL_SOCKET, SO_NOSIGPIPE, (const char*)&one, sizeof(one));
+		}
+#endif
 		std::string buffer;
 		char recvBuf[4096];
 

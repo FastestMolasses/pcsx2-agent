@@ -37,6 +37,34 @@ game; a project keeps its own addresses in a profile ([PROFILES.md](PROFILES.md)
   the next *Execute boundary* (the end of the vsync's event processing). Arm
   many probes or breakpoints while paused.
 - Quick test: `printf '{"cmd":"hello"}\n' | nc 127.0.0.1 21512`.
+- **A client that stops waiting** closes its connection; the command it sent
+  still runs to its end, and its reply is dropped with the connection (since
+  0.7.0 without `SIGPIPE`: before, a reply sent in several pieces to a closed
+  connection, such as a large blob, could end the emulator). Never reuse a
+  connection on which a reply is outstanding: replies carry no request id,
+  so the late one would be read as the answer to the next request. The
+  Python client does this for you (below).
+
+### No reply: busy or gone
+
+The Python client raises one of two errors when a request gets no reply, and
+the MCP bridge returns the same information as the tool's error text (a JSON
+object). Both carry `error`, `message`, `cmd` (the request in one line,
+without payloads) and `next` (what to do).
+
+| Error | Raised when | Extra keys |
+|---|---|---|
+| `EmulatorBusy` (a `TimeoutError`), `error: "busy"` | no reply within the client's timeout, and the process is alive or its DebugServer answers on a second connection | `waited_s`, `responding` (the server answered `heartbeat`), `advancing` (the vsync counter moved in 0.25 s), `state` (a subset of the `state` reply), for run commands `run_in_progress` and `run_seq`, `process` {pid, alive} |
+| `EmulatorGone` (a `ConnectionError`), `error: "gone"` | nothing listens on the port and the process is not known to be alive | `process` {`pid`, `alive`, `exit` ({code} or {signal} where the launcher started the executable itself; on macOS {unknown}, because LaunchServices reports no status), `cause` (the lease ran out; a shutdown command; a crash report; a signal), `crash_reports`, `log`, `log_tail`} when a launcher instance is behind the client; through the bridge also `bridge` {removed_instances, run_lock_released} |
+
+After a busy error from `run`, `step_ticks` or `restore_frame` the run goes on
+inside the emulator: `run_wait {run_seq, timeout_s}` returns its stop and
+`halt` ends it at the next vsync boundary. After a busy error from any other
+command, check its effect before repeating it. The client's default timeout
+is 600 s per request (`Client(timeout=...)`, or `timeout=` per call); the
+bridge waits `timeout_s` plus 30 s (`PCSX2_AGENT_REPLY_SLACK_S`) for tools
+that run the emulator. A request interrupted in any other way (a signal, a
+reply that is not JSON) also closes the connection.
 
 ### Instance options
 
@@ -70,7 +98,7 @@ the ini. On macOS the socket is `$TMPDIR/pcsx2.sock` for slot 28011, else
 | `capabilities` (fork addition to v1) | | the v1 fields + `fork_commands` (all v2 names) + `features` {ee_breakpoints, probes, frame_store, audio_tap, ...}; see [PROTOCOL_V1.md](PROTOCOL_V1.md) |
 | `heartbeat` | | `lease_s`, `vsync` (refreshes the lease; every request does) |
 | `shutdown` | | `note`: "exit requested" (or "exit already requested"). About 0.1 s later the VM shuts down (memory cards, captures and open files are closed), then the emulator exits; about 0.5 s in all, also after thousands of stops. Never asks a question, never shows a window. Last resort: the emulator ends itself 10 s after the VM has shut down |
-| `state` | | `vm`, `paused`, `pc`, `iop_pc`, `ee_cycle`, `iop_cycle` (64-bit), `vsync` (agent counter: +1 at every vsync start), `tick`, `tick_pc`, `capture_active`, `capture_frame`, `external_mutations`, `writer_pending_bytes`, `writer_blocked_us` |
+| `state` | | `vm`, `paused`, `pc`, `iop_pc`, `ee_cycle`, `iop_cycle` (64-bit), `vsync` (agent counter: +1 at every vsync start), `tick`, `tick_pc`, `run_seq` and `last_stop_seq` (0.7.0: the last run started and the last stop recorded; a run is in progress while the VM is not paused and `run_seq` is the larger, and `run_wait {run_seq}` waits for it), `capture_active`, `capture_frame`, `external_mutations`, `writer_pending_bytes`, `writer_blocked_us` |
 | `regions` | | named address ranges per space: [{name, space ee\|iop\|spu2\|gs, base, size, note}] (see "Memory") |
 | `display` | `present` bool | `present`: copy frames to the hidden window or not (no effect on emulation) |
 | `help_v2` | | command list |

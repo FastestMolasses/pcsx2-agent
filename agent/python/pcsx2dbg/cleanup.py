@@ -261,6 +261,15 @@ def read_marker(keep_dir: Path) -> dict | None:
     return d
 
 
+def _bookkeeping_owner(filename: str, instances: set[str]) -> str | None:
+    """The instance that <instance>.log, <instance>.stderr.log or
+    <instance>.json belongs to (None: not such a file)."""
+    for suffix in (".stderr.log", ".log", ".json"):
+        if filename.endswith(suffix) and filename[:-len(suffix)] in instances:
+            return filename[:-len(suffix)]
+    return None
+
+
 def inspect_keep(keep_dir: Path) -> dict:
     """A <keep root>/<session id>/ folder: {marker, instances: {name: {keepers,
     bookkeeping}}, keepers (other files), bookkeeping (session.json)}."""
@@ -277,8 +286,9 @@ def inspect_keep(keep_dir: Path) -> dict:
             out["bookkeeping"].append(_item(p, "session marker"))
         elif _is_real_dir(p):
             _keepers_in(p, out["instances"][e.name]["keepers"])
-        elif _is_real_file(p) and ext in (".log", ".json") and stem in known:
-            out["instances"][stem]["bookkeeping"].append(_item(p, "log" if ext == ".log" else "instance record"))
+        elif _is_real_file(p) and _bookkeeping_owner(e.name, known):
+            out["instances"][_bookkeeping_owner(e.name, known)]["bookkeeping"].append(
+                _item(p, "log" if ext == ".log" else "instance record"))
         else:
             out["keepers"].append(_item(p, keeper_kind(p)))
     return out

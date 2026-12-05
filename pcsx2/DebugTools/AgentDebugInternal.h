@@ -60,6 +60,10 @@ namespace AgentDebug
 	std::string ResolveReadPath(const std::string& path);
 	bool EnsureDirectory(const std::string& dir, std::string* err);
 	inline constexpr u64 FREE_DISK_UNKNOWN = ~0ull;
+	// The free-disk floor of a capture that names none (min_free_gb): low enough
+	// that a short capture works on a nearly full disk; the estimate check in
+	// capture_start is what keeps a long one from filling it.
+	inline constexpr u64 DEFAULT_MIN_FREE = 2ull << 30;
 	u64 FreeDiskBytes(const std::string& dir);
 
 	// ---------------------------------------------------------------- CPU thread (AgentCore.cpp)
@@ -287,6 +291,9 @@ namespace AgentDebug
 	// AgentRun.cpp
 	std::string Cmd_Run(const JV& req, std::string* blob);
 	std::string Cmd_RunWait(const JV& req, std::string* blob);
+	// The sequence number of the last run that was started, and of the last
+	// stop that was recorded: a run is in progress while the first is larger.
+	void Run_Sequence(u64* lastStarted, u64* lastStopped);
 	std::string Cmd_Halt(const JV& req, std::string* blob);
 	std::string Cmd_SetTickPC(const JV& req, std::string* blob);
 	std::string Cmd_ProbeAdd(const JV& req, std::string* blob);

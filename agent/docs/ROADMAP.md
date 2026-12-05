@@ -81,7 +81,7 @@ meaning outside the emulator version that wrote it.
 | IOP memwatch | memwatches are EE-only |
 | Memwatch at scale (thousands of ranges without splitting blocks) | at most 16, and every memory instruction becomes its own block while one is armed |
 | Block coverage in the recompilers (which branch targets ran) | count probes on chosen PCs |
-| Transport extras: request ids, batches, pushed stop events | one reply per request, in order; `run {async}` + `run_wait` for long runs |
+| Transport extras: request ids, batches, pushed stop events | one reply per request, in order; `run {async}` + `run_wait` for long runs; a client that gives up on a reply must close its connection (the Python client does) |
 | MMIO reads through the hardware handlers; PINE MMIO | `mem_read` reads the register arrays without running handlers; PINE refuses MMIO addresses |
 | Shared-memory view of guest RAM | bulk reads over TCP (32 MiB in about 50 ms) |
 | A field tap for a chosen frame buffer at a chosen PC | `gs_field` reads the displayed circuit; `gs_vram` or `mem_read {space:"gs"}` gives raw GS memory |
@@ -96,7 +96,6 @@ meaning outside the emulator version that wrote it.
 
 | Item | Today |
 |---|---|
-| Client timeouts that tell "emulator busy" from "emulator gone" | a request that outlives its socket timeout raises a plain timeout; the caller has to check `pcsx2_sessions` (or the PID) to learn whether the emulator still runs, and a connection refused after an exit reads like a network error |
 | A free-disk floor default inside the engine | `PCSX2_AGENT_MIN_FREE_GB` is applied by the Python client and the MCP bridge; a caller of the raw socket passes `min_free_gb` itself |
 | `test_bios.py`'s memory-footprint check outside macOS | it uses the macOS `footprint` tool; elsewhere the numbers are recorded without a check |
 | A small open-source homebrew test program built from this repository's own code | the three "game" tests need a commercial disc, so nobody else can run them and they were not re-run for the release |

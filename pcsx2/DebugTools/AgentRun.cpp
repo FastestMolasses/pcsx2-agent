@@ -823,6 +823,13 @@ namespace AgentDebug
 		return w.take();
 	}
 
+	void Run_Sequence(u64* lastStarted, u64* lastStopped)
+	{
+		*lastStarted = s_runSeq.load();
+		std::lock_guard<std::mutex> lock(s_stopMutex);
+		*lastStopped = s_lastStop.seq;
+	}
+
 	std::string Cmd_RunWait(const JV& req, std::string*)
 	{
 		u64 seq = 0;
