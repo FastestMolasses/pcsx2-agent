@@ -1,0 +1,127 @@
+# Troubleshooting
+
+Symptom, cause, fix. Error texts are quoted as the tools print them. Set-up
+questions are answered in [SETUP.md](SETUP.md), build problems in
+[BUILD.md](BUILD.md).
+
+First checks for any problem:
+
+```sh
+python3 -m pcsx2dbg.sessions list     # who runs what; the run lock's holder (needs: pip install -e agent/python)
+python3 agent/tests/test_offline.py   # the Python side works (needs no emulator, BIOS or game)
+```
+
+and the instance's own log: `emulator.log` in the instance's scratch folder
+(the `log` path in the launch reply).
+
+## Launching
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `no BIOS folder: set PCSX2_AGENT_BIOS_DIR (or pass bios_dir) ...` | no BIOS folder was given; none is included | set `PCSX2_AGENT_BIOS_DIR` to a folder holding the BIOS dumped from your own console, or pass `bios_dir` ([SETUP.md](SETUP.md)) |
+| `the BIOS folder ... does not exist or is empty` | the path is wrong or holds no files | fix the path; the folder is only read (the launcher copies it) |
+| `no emulator: build it ... and set PCSX2_AGENT_APP ...` | no build output was found in this checkout and `PCSX2_AGENT_APP` is unset | build the emulator ([BUILD.md](BUILD.md)), or set `PCSX2_AGENT_APP` to the `.app` bundle or the executable |
+| `no emulator binary at ...` | `PCSX2_AGENT_APP` / `app` points at something that is not the emulator | point it at the `.app` bundle (macOS) or the executable |
+| `nothing to boot: give iso (a disc image) or bios_only=True` (MCP: `give iso (a disc image) or bios_only:true`) | neither a disc image nor BIOS-only was requested | pass `iso` (your own dump) or `bios_only` |
+| `no disc image at ...` | the `iso` path does not exist | fix the path |
+| `run lock held: <path> (another emulator run is active; holder: pid N 'label' (alive))` | another session is running emulators | wait, or ask the holder (`python3 -m pcsx2dbg.sessions lock`); never remove a live holder's lock |
+| `run lock held: ... (DEAD)` | a crashed session left its lock | `python3 -m pcsx2dbg.sessions reap --locks` removes it when no recorded emulator is alive |
+| `run lock held: ... holder: unknown (an old-style lock without owner.json)` | a lock directory made by something else | find out who made it; remove the empty directory yourself only when you are sure nothing runs |
+| `scratch must be outside ~/Documents (macOS privacy prompt): ...` | macOS asks before an app may open files under `~/Documents`, and a hidden app blocks on that prompt | use a scratch base elsewhere (the default `<temp dir>/pcsx2-agent` is fine) |
+| `scratch inside protected user data: ...` | the scratch base lies in a PCSX2 data folder or in `PCSX2_AGENT_PROTECTED` | choose another scratch base |
+| `the ISO is under ~/Documents; pass clone_iso=True (clone into scratch)` | `clone_iso` was turned off for a disc image under `~/Documents` (macOS) | leave `clone_iso` on, or keep the image elsewhere |
+| The DebugServer never listens (`DebugServer did not listen on N within 60 s`) and the emulator process sits idle, on macOS | the hidden app waits for the macOS permission prompt for a file under `~/Documents` (an input the launcher did not copy, for example an ini or BIOS folder there, or a path you loaded later) | keep every input outside `~/Documents`; a build signed with a stable identity keeps a grant the human gave once across rebuilds ([BUILD.md](BUILD.md)) |
+| `emulator exited before the DebugServer listened` | the emulator crashed or refused its arguments at start | read `emulator.log`; check that the build runs at all ([BUILD.md](BUILD.md)) |
+| `emulator process not found after launch` (macOS) | LaunchServices did not start the app (damaged or unsigned bundle, Rosetta missing for an x86_64 build) | start the app once by hand to see the system's message; see [BUILD.md](BUILD.md) |
+| `port N is served by pid X, not by our emulator ...` | another emulator already listens on that TCP port (an explicit `port`, or one started by hand) | omit `port` (the launcher takes the first free one from 21512), or stop the other emulator if it is yours |
+| `[DebugServer] Failed to bind on port N` in `emulator.log` | the port is in use | as above |
+| `a hidden launch on Linux needs a virtual display ...` | no `PCSX2_AGENT_DISPLAY` | start a virtual X server (for example `Xvfb :99`) and set `PCSX2_AGENT_DISPLAY=:99`; the Linux path is unverified |
+| `process checks on Windows need the psutil package` | Windows has no `ps` | `pip install psutil`; the Windows path is unverified |
+| A dialog "Unknown parameter" | an emulator binary was given an `-agentdbg-*` flag it does not know | pass instance options as environment variables (the launcher does), or rebuild |
+| `instance names: letters, digits, _ . - (max 40)` / `instance X exists` | a bad or repeated instance name | choose another `name` |
+
+## Profiles and ticks
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `no profile: give a path or set PCSX2_AGENT_PROFILE ...` | a profile was asked for but none was named | pass `profile` / `--profile`, or set `PCSX2_AGENT_PROFILE` ([PROFILES.md](PROFILES.md)) |
+| `no profile loaded: pcsx2_profile {action:'load', path} ...` | `reads: "profile"`, `spans: "profile"` or `pcsx2_profile {action: "read"}` without a loaded profile | `pcsx2_profile {action: "load", path}` or `pcsx2_launch {profile}` |
+| `schema must be "pcsx2-agent-profile/1"`, `tick.pc is required ...`, `memory.X: needs addr (and len)` | the profile file does not follow the schema | fix the file; `agent/profiles/example.json` is a template |
+| `symbols` in the apply reply has `error: "no file ..."` | a symbol path in the profile does not exist (relative paths resolve against the profile's folder) | fix the path |
+| `step_ticks` or a tick-indexed timeline refuses: no tick PC | the tick PC was never set | load a profile, or `pcsx2_tick {pc}` |
+| `the VM is running: step_ticks needs a paused VM (halt first)` | `step_ticks` was called on a running VM | `pcsx2_halt`, or stop with a `pcsx2_run` first |
+| Ticks stop advancing; `run {until:{ticks}}` ends with `reason: "timeout"` | the game is not in its main loop (still booting), runs a movie or a loader inside one main-loop pass, or the tick PC is wrong | `pcsx2_state_info` (is `tick` moving?); run by vsyncs through that stretch; check `tick.pc` with the procedure in [PROFILES.md](PROFILES.md) |
+| The game's own pad word changes later than the pad you set | input applies at a vsync start and the game reads it later | expected; record the delay as `pad.latency_ticks` in the profile |
+| A profile for another game was applied | nothing checks the profile against the running disc yet ([ROADMAP.md](ROADMAP.md)) | check the profile's `serial` yourself against the disc you launched |
+
+## Files and states
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `file writes are disabled: the emulator was started without a write root` | the emulator was started by hand without `PCSX2_AGENTDBG_ROOT` | launch through the bridge or the launcher, or set the variable |
+| `path is outside the write root (...)`, `path escapes the write root through a link`, `path is an existing symbolic link` | an absolute path elsewhere, `..`, or a link | use paths relative to the instance root |
+| `dir exists and is not empty` on `capture_start` | a capture never writes into an existing recording | choose a new `dir` |
+| `slot-based saves are refused ...` | `pcsx2_state` was called with `slot` | save by `path` |
+| `save state version 0x... is not loadable by this build (0x...)` | the state was saved by another PCSX2 version | regenerate the state with this build; a state loads only in the version family that saved it |
+| `state_load` reply has `warning` | the VM never booted the game (halted in the BIOS) | launch with `statefile`, or let the game start before loading |
+| A state load hangs on macOS | the state file is under `~/Documents` (only the launch-time `statefile` is copied into scratch) | copy the file outside `~/Documents` first |
+| `restore_frame` replies `verified: false` | the store was captured with an external write that the replay cannot repeat, by a different build or different launch options, or the instance loaded the keyframe without having booted the game | check `first_mismatch_frame` and `mismatch_regions`; capture and restore in instances launched the same way |
+| `stop the active capture before restoring a frame` | a capture is running | `pcsx2_capture {action: "stop"}` first |
+| `reads over 4096 bytes need path` | an inline memory read is capped | pass `path`; the data is written under the root |
+| A `RuntimeError` from the offline store reader (`pxfs`, `pcsx2_store`) that no zstd backend is available | the Python in use has no zstd | `pip install -e agent/python` (pulls `zstandard` on older Pythons), or use Python 3.14+ |
+| `pcsx2_table {action: "read"}` or `pcsx2_audio {action: "analyze"}` fails with a `TypeError` | a relative path on an attached instance (the bridge knows no root for it) | give an absolute path |
+
+## Runs and exactness
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `run` returns `reason: "timeout"` | the condition was never met (wrong PC, ticks not advancing, VM blocked) | `pcsx2_state_info`; use `until: {vsyncs}`; raise `timeout_s` |
+| Two runs that should be equal differ | different stop probes, `until.pc` targets or memwatches armed, or armed at different points; a stop in the middle of a block; different launch options (renderer, MTVU, `upstream_blocks`); a cold boot without a fixed RTC | arm the same ones from the same checkpoint; pick block-start PCs; see [DETERMINISM.md](DETERMINISM.md) and [RECIPES.md](RECIPES.md), section 7 |
+| A replay differs from frame 0 after a load | new input was set after resuming, or the pad left from before the load | set input before you resume; `pcsx2_input {action: "status"}` shows the pad the game reads |
+| A count or log probe never fires | its PC is a branch delay slot (`delay_slot_pcs` in the `add` reply), or the code at that address was replaced (`code_changed`) | probe the branch or its target; arm probes on run-time-loaded code while the right module is in memory |
+| `memwatch` log is empty although the memory changed | the change came from DMA, not a CPU store (or from the IOP: memwatches are EE-only) | compare frames in a frame store: changes without a memwatch record are DMA |
+| `pad_set` / `pad_press` has no effect | an input timeline or a frame-store replay owns the pad | `pcsx2_input {action: "clear"}` |
+| `gs` field is black or stale | a hardware renderer: GS local memory has no rendered pixels | launch with `renderer: 13` (the default) |
+| The audio WAV is silent | usually the game is silent there | `pcsx2_audio {action: "analyze"}` over a longer window |
+| v1 `status.cycles` jumps backwards | it is the low 32 bits of the EE cycle counter | use `pcsx2_state_info` (`ee_cycle`, 64 bits) |
+| The emulator is slow | presentation is on (capped at the display's refresh rate), the frame limiter is on (`unlimited: false`), memwatches are armed, or state keyframes are frequent | `pcsx2_display {present: false}`; `unlimited: true`; remove memwatches; raise `state_every` or set it to 0 ([PERFORMANCE.md](PERFORMANCE.md)) |
+
+## Processes
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The emulator exited by itself | its lease ran out (no request for `lease_s` seconds) | send requests (`heartbeat`), or raise `lease_s` |
+| `session X: owned by pid N ...` / `refused: ...` from `sessions stop` | the session is somebody else's | ask its owner, or wait for the lease; with the owner's consent use its `--token` |
+| `refused: 'shutdown' through pcsx2_raw ...` | the instance was attached, not launched by this bridge | whoever started it stops it |
+| `no instance: call pcsx2_launch (or pcsx2_attach) first` | no instance is current | launch one, or `pcsx2_use {instance}` |
+| An emulator is still alive after its owner died | an orphan | its lease ends it; `python3 -m pcsx2dbg.sessions list` shows it; do not kill it by PID |
+| `sessions list` shows "unowned folder" | a scratch folder without an owner record (a cleanly closed session, or one made by other means) | nothing removes it automatically; delete it yourself when you no longer need its contents |
+| Exit report has `clean_exit: false` | the emulator did not exit within 20 s of the `shutdown` command and was signalled | read `emulator.log`; if it repeats, report it with the log |
+
+## Build
+
+Compile and link errors, precompiled-header (PCH) errors after a compiler
+update, dependency builds and signing are covered in [BUILD.md](BUILD.md).
+
+## Debugging the launcher by hand (macOS)
+
+When the launcher itself is in doubt, start one instance by hand. You then
+own every rule in [SAFETY.md](SAFETY.md): check that the run lock is free,
+use only a scratch instance folder, and stop the emulator yourself. The
+simplest scratch folder is one that the launcher made in an earlier session
+(`<scratch base>/<session id>/<instance>`; it stays after the session
+closes): its generated ini already points into that folder and its `bios/`
+holds the copies.
+
+```sh
+S=/path/to/scratch-base/SESSION_ID/INSTANCE      # has data/PCSX2/{inis,bios,...} and root/
+open -g -j -n --env PCSX2_MCP_PORT=21512 --env PCSX2_AGENTDBG_ROOT="$S/root" \
+     --env PCSX2_AGENTDBG_LEASE=600 --env PCSX2_AGENTDBG_NOPRESENT=1 \
+     -a "$PCSX2_AGENT_APP" --args -datapath "$S/data" -nogui -logfile "$S/emulator.log" -fastboot -bios
+printf '{"cmd":"hello"}\n' | nc 127.0.0.1 21512        # server: "pcsx2-agentdebug"
+printf '{"cmd":"shutdown"}\n' | nc 127.0.0.1 21512
+```
+
+`PCSX2_AGENT_APP` must name the built `.app` bundle here. The `hello` reply
+shows the server version, the instance (pid, port, root, lease) and the
+command list.

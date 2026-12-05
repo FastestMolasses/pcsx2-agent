@@ -1,0 +1,281 @@
+# Implementation notes
+
+This page names emulator files and functions. It is for people who change the
+engine or merge a new upstream PCSX2 into the fork
+([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)). To use the tool you do not need it:
+read [API.md](API.md), [PROTOCOL_V1.md](PROTOCOL_V1.md), [FORMATS.md](FORMATS.md)
+and [DETERMINISM.md](DETERMINISM.md).
+
+Base: upstream PCSX2 commit `aa7ab4306e269075784c7ac3eb4b45e6e6c53445`
+(v2.9.114), branch `agent-debug`. Platform: built and run only on macOS on
+Apple Silicon, as an x86_64 build under Rosetta 2. Linux, Windows and native
+arm64 builds are unverified (see "Breakpoint effectiveness by backend" for why
+arm64 loses most features).
+
+## Files this fork adds or changes
+
+New files (the engine; GPL-3.0+ like PCSX2):
+
+| File | Contents |
+|---|---|
+| `pcsx2/DebugTools/DebugServer.{h,cpp}` | The TCP server and the v1 protocol (ported from PCSX2-MCP commit `fe9056c`, written against PCSX2 v2.6.3; kept byte-compatible) + `version`/`capabilities`. Dispatches every AgentDebug command name to `AgentDebug::HandleCommand`; sends blobs after the reply line; `OnVSync()` calls the engine before and after the v1 pad injection. |
+| `pcsx2/DebugTools/AgentDebug.h` | The whole surface upstream code sees: flags + hook functions. |
+| `pcsx2/DebugTools/AgentDebugInternal.h`, `AgentJson.h` | Engine internals; a JSON DOM parser (bare hex accepted) and writer. |
+| `pcsx2/DebugTools/AgentCore.cpp` | Config (port/root/lease/no-present), the agent exit (`shutdown` and the lease: below), write-root guard, async file writer, side-effect-free guest memory access, register blocks, hook orchestration, command table, `hello`/`state`/`regions`/`display`/`mem_*`. |
+| `pcsx2/DebugTools/AgentRun.cpp` | Probes (inline and block), tick, run/halt/run_wait, `step_ticks`, state save/load, checkpoints, `jit_reset`, code-cache canonicalisation. |
+| `pcsx2/DebugTools/AgentInput.cpp` | Input timeline, applied-input log, replay application, memory-card re-seat and seat snapshot. |
+| `pcsx2/DebugTools/AgentStore.cpp` | Frame store (hash pool, compressor thread, keyframes, state keyframes, fields), `restore_frame`, `hash_regions`. |
+| `pcsx2/DebugTools/AgentWatch.cpp` | Watch tables, logging memwatches. |
+| `pcsx2/DebugTools/AgentTaps.cpp` | Audio tap, GS field/VRAM reads, GS dumps. |
+| `pcsx2/DebugTools/AgentSymbols.cpp` | Symbol sets, resolve/symbolize, import into the symbol database. |
+
+Upstream files the fork changes (15; the list is what
+`git diff --name-status aa7ab4306e269075784c7ac3eb4b45e6e6c53445 -- pcsx2 pcsx2-qt`
+prints). Every edit carries the comment `agent-debug fork` (two one-line edits
+in the recompilers say `Fork:`):
+
+| File | Change |
+|---|---|
+| `pcsx2/VMManager.cpp` | Hooks: CPU-thread initialize/shutdown, VM shutdown, the Execute boundary, the vsync (below). |
+| `pcsx2/R5900.cpp`, `pcsx2/R3000A.cpp` | `isBreakpointNeeded` / `psxIsBreakpointNeeded` also return block-probe PCs. |
+| `pcsx2/x86/ix86-32/iR5900.cpp` | `dynarecCheckBreakpoint` (block probes), `dynarecMemcheck` (memwatch), `recompileNextInstruction` (inline probe call), `recRecompile` (canonical block shapes). |
+| `pcsx2/x86/iR3000A.cpp` | `psxDynarecCheckBreakpoint` (block probes), `psxRecompileNextInstruction` (inline probe call), `iopRecRecompile` (canonical block shapes). |
+| `pcsx2/SPU2/spu2.cpp` | `spu2Output`: audio tap. |
+| `pcsx2/GS/Renderers/Common/GSRenderer.cpp` | `VSync`: skip presentation when `g_skipPresent`, with the present path's housekeeping (`AgePool`, `AgentSubmitWithoutPresent`: below). |
+| `pcsx2/SaveState.{h,cpp}` | `AgentDebugExact.bin` entry (`SavestateEntry_AgentExact`, listed after the SPU2 entry); `g_AgentDebugExactLoad`; `PreLoadPrep` / `PostLoadPrep`; `SaveState_AddToZip` takes an explicit compression; new `SaveState_ZipToDiskEx`, `SaveState_ZipToMemory`, `SaveState_UnzipFromMemory` (`SaveState_UnzipFromDisk` split into `SaveState_UnzipFromZip`). |
+| `pcsx2/Counters.cpp`, `pcsx2/IopCounters.cpp` | `rcntFreeze` / `psxRcntFreeze`: keep the saved scheduling on exact loads. |
+| `pcsx2-qt/QtHost.cpp` | `-agentdbg-port/-root/-lease/-nopresent` flags in `ParseCommandLineOptions`. |
+| `pcsx2-qt/MainWindow.cpp` | `onVMPaused` / `onVMResumed`: with `-nogui`, skip an update a later VM transition has superseded (below). |
+| `pcsx2/CMakeLists.txt` | The new sources and headers; option `PCSX2_AGENT_SKIP_METAL_SHADERS` (defines `PCSX2_AGENT_NO_METAL_SHADERS`); option `PCSX2_AGENT_SIGN_APP` (runs `agent/scripts/sign_app.sh` after macdeployqt: ad-hoc signing unless `PCSX2_AGENT_SIGN_IDENTITY` names an identity). |
+| `pcsx2/GS/GSUtil.cpp` | `GetPreferredRenderer`: Vulkan as the preferred renderer on macOS when the Metal shaders are skipped. |
+
+Outside the emulator tree:
+
+| Path | Contents |
+|---|---|
+| `agent/python/pcsx2dbg/` | Python package (`pip install -e agent/python`): `client` (DebugServer client), `launcher` (hidden instances on scratch data), `sessions` (ownership, run lock, registry), `profile` (per-game profiles), `symbols` (symbol list converter), `pxfs` / `tables` / `audio` (offline readers). |
+| `agent/mcp-server/pcsx2_agent_mcp.py` | The MCP bridge (stdio; 59 tools; the docs as resources). |
+| `agent/tests/` | The tests ([TESTS.md](TESTS.md)). |
+| `agent/scripts/` | `build_deps_macos_x64.sh`, `sign_app.sh` ([BUILD.md](BUILD.md)). |
+| `agent/profiles/example.json` | An example profile with made-up values ([PROFILES.md](PROFILES.md)). |
+| `agent/docs/`, `agent/README.md` | Documentation ([../README.md](../README.md) is the entry point). |
+| `AGENTS.md` (upstream's file) | A short note at the top that points agents at `agent/README.md`. |
+
+Licences are stated per file (SPDX headers) and in [LEGAL.md](LEGAL.md).
+
+Keep these lists complete: [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md) uses them to
+check a merge.
+
+## Hook points
+
+| Hook | Where | Thread |
+|---|---|---|
+| `AgentDebug::OnCPUThreadInitialize()` then `DebugServer::StartFromEnvironment()` | `VMManager::Internal::CPUThreadInitialize`, after `ReloadPINE()` | CPU, before any VM |
+| `DebugServer::Stop()`, `AgentDebug::OnCPUThreadShutdown()` | `VMManager::Internal::CPUThreadShutdown` | CPU |
+| `AgentDebug::OnVMShutdown()` | start of `VMManager::Shutdown` | CPU |
+| `DebugServer::OnVSync()` → `AgentDebug::OnVSyncStart()`, the v1 pad, `AgentDebug::OnVSyncAfterPad()` | `VMManager::Internal::VSyncOnCPUThread`, after `Pad::UpdateMacroButtons()` and before `Patch::ApplyVsyncPatches()` | CPU, every vsync |
+| `AgentDebug::OnExecuteBoundary()` / `OnExecuteReturned()` | `VMManager::Execute`, around `Cpu->Execute()` | CPU |
+| `IsEEProbePC` / `IsIOPProbePC` | `isBreakpointNeeded` / `psxIsBreakpointNeeded` (compile time) | CPU |
+| `OnEEBreakpointCheck` / `OnIOPBreakpointCheck` | `dynarecCheckBreakpoint` / `psxDynarecCheckBreakpoint`, after skip-first | CPU (compiled code) |
+| `IsEEInlineProbePC` + emitted call to `OnEEInlineProbe` (IOP likewise) | `recompileNextInstruction` / `psxRecompileNextInstruction`, non-delay-slot instructions | compile / CPU |
+| `OnEEMemcheck` | `dynarecMemcheck`, after skip-first | CPU (compiled code) |
+| `g_canonicalBlocks` | the block scans in `recRecompile` / `iopRecRecompile` (the "next PC is already compiled: end the block here" test) | CPU (compile time) |
+| `OnSPU2Output` | `spu2Output`, behind `g_audioTapActive` | CPU |
+| `g_skipPresent` | `GSRenderer::VSync` (its own branch, before upstream's skip path) | GS |
+| `g_AgentDebugExactLoad`, `SnapshotPadInputs` / `RestorePadInputs`, `SnapshotCardSeats` / `RestoreCardSeats` | `SaveState.cpp` (the exact entry, `PostLoadPrep`), `rcntFreeze`, `psxRcntFreeze` | CPU |
+| `SetCommandLinePort` / `Root` / `Lease` / `NoPresent` | `QtHost::ParseCommandLineOptions` | UI, at start-up |
+| stale pause/resume updates skipped (`Host::InNoGUIMode()` and `VMManager::GetState()`) | `MainWindow::onVMPaused` / `onVMResumed` | UI |
+
+## Threads and clean points
+
+- Client threads parse requests and wait; every state change runs on the CPU
+  thread through `Host::RunOnCPUThread(fn, true)` (at once while paused, at the
+  next vsync pump while running).
+- **Execute boundary.** `VMManager::Execute` returns to the Qt loop whenever the
+  CPU provider exits; `OnExecuteBoundary` runs queued safe-point work (state
+  save/load, checkpoints, frame-store state keyframes), then pauses there if a
+  vsync stop is pending. Work requested while running calls
+  `Cpu->ExitExecution()` (safe exit at the end of the event test).
+  `OnExecuteReturned` also runs pending safe-point work when the VM stopped
+  (pause, breakpoint), so nothing a client does while it is parked can leak into
+  a state that belongs to the frame just captured.
+  Save states taken in the middle of `VSyncStart` (for example upstream's
+  pump-time saves) leave `vsyncCounter.Mode` un-updated and replay the vsync start
+  after a load; the boundary avoids that.
+- Vsync stops record the stop at `OnVSyncStart`, set `s_pauseAtBoundary`, and
+  publish after `VMManager::SetPaused(true)` at the boundary. Probe stops halt
+  from compiled code (`SetPaused` + `recExitExecution`) and publish in
+  `OnExecuteReturned`.
+- `OnVSyncStart` order: the vsync counter, the frame store, tables, the audio
+  marks, input before the pad (memory-card re-seats, then the timeline), the
+  run engine. The v1 pad hold is applied next, then `OnVSyncAfterPad` (the
+  applied-input log).
+- Frame store: the CPU thread hashes pages on a 4-thread pool and stages dirty
+  pages; one compressor thread (XOR with private shadow copies + zstd); one
+  state-zip thread; one async writer thread for every file the engine writes.
+  GS-thread field reads are queued with `MTGS::RunOnGSThread` (in order with GIF
+  data) and hand images to the compressor; stopping a capture waits for the GS
+  queue first.
+- Captures, tables and memwatch read the backing arrays directly; `mem_write`
+  uses `memWrite8`/`iopMemWrite8` for RAM on the CPU thread (pages holding
+  compiled code are write-protected).
+
+## Probes
+
+- Slots per (cpu, pc) in hash maps; registrations (ids) reference slots.
+- **Inline** slot (count/log/table refs only): `recompileNextInstruction` emits
+  `iFlushCall(FLUSH_EVERYTHING | FLUSH_PC)` + a call; the block is not split, so
+  event tests are unchanged (measured: no observer effect with 1,200 probes).
+- **Block** slot (stop refs, tick, run-until): returned by `isBreakpointNeeded`,
+  so the recompiler compiles the PC as its own block and calls
+  `dynarecCheckBreakpoint`; halts there are exact.
+- A change of a slot's kind drops the compiled code around the PC
+  (`Cpu->Clear` on the physical address: the clear functions ignore addresses
+  above the highest compiled physical address, so kseg0/kseg1 PCs are folded;
+  ROM code resets the recompiler). Batches over 64 PCs reset the recompiler once.
+- Skip-first: resuming from a probe halt sets skip-first at that PC so the hit
+  is not counted twice; resuming from a vsync stop does not (a hit at the next
+  PC must count).
+
+## Exact save states
+
+Measured in the BIOS and in one game; details in
+[DETERMINISM.md](DETERMINISM.md).
+
+1. `SavestateEntry_AgentExact` (`AgentDebugExact.bin`, optional, after the SPU2
+   entry; u32 magic `AGSV`, u32 version; then per SPU2 core (2) and voice (24):
+   u8 whether `SBuffer` was set, 3 pad bytes, and its 28 decoded s16 samples).
+   Upstream's `ThawIt` wipes the decode cache and points every voice at a
+   zeroed line.
+2. Its presence sets `g_AgentDebugExactLoad` during the load:
+   `rcntFreeze` skips `cpuRcntSet()`, `psxRcntFreeze` skips `psxRcntUpdate()`,
+   `PostLoadPrep` calls `UpdateVSyncRate(false)`.
+3. Version 2 of the entry appends 256 bytes of pad input
+   (`AgentDebug::SnapshotPadInputs`: per unified slot 0..7, 32 bytes: u8 1 =
+   DualShock 2 present, u8 18 = inputs stored, u16 0, u32 `GetButtons()` word,
+   u8[18] `GetRawInput(0..17)` pressures, u8 lx, ly, rx, ry, u8[2] 0). `FreezeIn`
+   stashes it and `PostLoadPrep` applies it after every entry has loaded (the PAD
+   entry may recreate a pad) through `SetRawPressureButton` / `SetRawAnalogs`.
+   Version-1 entries still load (no pad block). `restore_frame` additionally
+   applies the keyframe frame's `inputs.bin` record after the load.
+   Version 3 (0.5.0) appends 32 bytes of memory-card seat
+   (`AgentDebug::SnapshotCardSeats`: per port 0..1 x slot 0..3, 4 bytes: u8
+   `_mcd::term`, u8 1 = valid, u16 `autoEjectTicks`). `PostLoadPrep` applies it
+   after `Sio2::DoState`'s checksum test: a card that test ejected keeps its
+   eject (the longer countdown), any other card gets the saved terminator and
+   countdown back. Version-1 and -2 entries still load. `FreezeIn` accepts an
+   entry only when its size matches its version; anything else loads as an
+   upstream state.
+4. `State_Canonicalize()` after every fork save (`exact`, default true; always
+   for frame-store keyframes): `vu1Thread.WaitVU()`, `mmap_ResetBlockTracking()`,
+   `VMManager::Internal::ClearCPUExecutionCaches()`, the same as a load. Since
+   0.4.0 (canonical block shapes, below) the cache clear no longer changes
+   timing; it is kept for the page-protection reset.
+
+## Canonical block shapes (0.4.0)
+
+`AgentDebug::g_canonicalBlocks` (AgentCore.cpp; false only when
+`PCSX2_AGENTDBG_UPSTREAM_BLOCKS` is set to a non-zero value at start-up). The
+block scans in `recRecompile` (`iR5900.cpp`, the "already compiled, end here"
+test with `willbranch3`) and `iopRecRecompile` (`iR3000A.cpp`, the
+`link_next_block` test) skip their early stop while it is set, so a block ends
+only at a branch/jump/syscall/eret (and its delay slot), a 4 KiB page boundary
+(EE), a backward branch target inside the block, or a breakpoint/probe/
+memcheck PC. A block that starts inside another one therefore ends where the
+outer one ends; `recClear`'s backwards walk (it stops at the first block ending
+at or before the cleared address) and its "impossible block clearing" check
+stay valid under that nesting. Reported as `hello.emulator.canonical_blocks`.
+Measurements: [DETERMINISM.md](DETERMINISM.md).
+
+## `step_ticks` (0.3.0)
+
+`Cmd_StepTicks` (AgentRun.cpp) parses everything first (`parseUntil`, shared
+with `Cmd_Run`), then does one `RunOnCPU` transaction: refuse unless
+`VMPaused() && !InExecute()` and `!s_run.active` (and, with a pad,
+`!Input_BlocksV1Pad()`); `DebugServer::SetPadHold()` (the same
+`setPadHoldLocked` the v1 `pad_set` branch uses, so the hold reaches the pad
+in `applyV1Pad` at the next `OnVSync`, exactly like `pad_set`);
+`startRunOnCPU()` (shared with `Cmd_Run`: installs `s_run`, arms a temporary
+`until.pc` probe, `resumeFromPause()`). It waits on `waitStop` like `run`
+(timeout: `haltNow`), then a second `RunOnCPU` reads `ReadGuest` spans,
+`Store_HashNow` (AgentStore.cpp, factored out of `Cmd_HashRegions`) and
+`Input_ReadPad` (AgentInput.cpp) while parked. The pad is deliberately not
+written into the controller at request time: that would let the game see it
+before the next vsync, unlike `pad_set` + `run` and unlike a real controller.
+
+## Memory-card re-seat (0.5.0)
+
+`Cmd_CardReseat` (AgentInput.cpp) queues an event for an absolute agent vsync.
+`Card_OnVSync` runs first in `Input_OnVSyncBeforePad` (the vsync start, before
+upstream's AutoEject countdown for that vsync): for a due event it sets
+`mcds[port][slot].autoEjectTicks = frames + 1` and `term =
+Terminator::NOT_READY`, which is what upstream's force eject does. An event
+whose vsync has already passed is recorded as missed and not applied.
+`Card_FillRecord` marks the applied-input record of that vsync (bytes 16..21,
+[FORMATS.md](FORMATS.md)); `Input_ApplyCardRecord` re-queues a marked record
+during a frame-store replay. The card file is never reopened.
+
+## Other behaviour worth knowing
+
+- v1 `set_memcheck action:"log"` = BREAK + instrumentation + continue-on-hit;
+  `list_memchecks.hits` = `totalHits`.
+- `capabilities.fork_commands` lists every v2 command; `features` gained
+  `protocol_v2`, `probes`, `frame_store`, `audio_tap`.
+- Presentation can be skipped (`display {present:false}`, `-agentdbg-nopresent`):
+  `GSRenderer::VSync` then takes its own branch instead of presenting; the
+  hidden window otherwise blocks presents at the display refresh rate (120 Hz
+  on the test machine). That branch must do what the present path does besides
+  the copy to the window, because upstream's skip path is only ever taken a
+  few frames in a row:
+  - **GPU submission.** `GSDeviceMTL` (and `GSDeviceVK`) submit the frame's
+    command buffer in `EndPresent`. Never presenting, every merged frame piled
+    up in one unsubmitted command buffer: about 1 MB per vsync with the software
+    renderer (footprint 3.6 GB after 3,000 vsyncs, 26 GB after 27,000), until
+    the Metal driver asserted in `IOGPUMetalDeviceShmem` under
+    `GSDeviceMTL::BeginRenderPass` and aborted the GS thread (seen in a long
+    free run and during a long in-game movie). Closed loops hid it: every
+    pause presents through `PresentCurrentFrame`.
+    `AgentSubmitWithoutPresent()` (in `GSRenderer.cpp`) submits through the one
+    device-generic call that does it, a readback: every 4 vsyncs it copies one
+    pixel of the merged frame (or of a pooled 1x1 target on blank frames) into
+    a download texture and flushes it (submit and wait). No backend file is
+    changed. Footprint after the fix: flat (765 MB over 36,000 BIOS vsyncs,
+    measured on one machine).
+  - **`AgePool()`** each non-idle frame, so the texture pool ages as it does
+    when presenting.
+- **Agent exit** (`shutdown`, the lease): `AgentCore.cpp` `RequestAgentExit` →
+  `agentExitThread`. It stops the VM on the CPU thread (`SetPaused(false)` to
+  leave the paused event loop, then `SetState(Stopping)`, which is what
+  `EmuThread::shutdownVM` does) and lets the batch-mode host (`-nogui`) quit
+  from `MainWindow::onVMStopped`; without batch mode it then calls
+  `Host::RequestExitApplication`. It does not use `MainWindow::requestExit`,
+  which runs behind the UI queue, shows the hidden main window
+  (`pauseAndLockVM`) and opens a modal "memory card busy" question for 300
+  vsyncs after any memory-card read or write. Last resort: 10 s after the VM
+  has shut down, `fflush` and `_Exit(0)` (`_Exit(3)` if the VM did not stop
+  within 120 s).
+- **UI backlog.** Each run-engine stop calls `VMManager::SetPaused`, and each
+  transition queues `onVMPaused` / `onVMResumed` to the UI thread, which cost
+  milliseconds each under Rosetta (status-bar relayout). A closed loop made
+  them faster than the UI thread could drain them, so after 3,000 ticks the UI
+  thread was minutes behind and every exit through it (the old `shutdown`)
+  outlived the launcher's 20 s wait, which then killed the emulator (and a
+  kill during VM shutdown aborted in `Log::ExecuteCallbacks`). With `-nogui`,
+  the handlers return at once when the VM state has already moved on; the last
+  queued one always matches the state.
+- The Qt host turns an unknown `-` flag into a modal error box; the launcher
+  therefore passes instance options as environment variables.
+- The write-root guard (`ResolveWritePath`, AgentCore.cpp) confines every file
+  the engine writes to the configured root and refuses a path whose final
+  component is an existing symbolic link. Without a root, every write is
+  refused.
+
+## Breakpoint effectiveness by backend
+
+- x86 EE/IOP recompilers: checks compiled in (breakpoints, block probes,
+  memchecks, inline probes).
+- Interpreters: breakpoint/memcheck checks only in Debug/Devel builds
+  (`execI` under `PCSX2_DEVBUILD`); probes are not implemented for the
+  interpreters. Upstream arm64 has only the interpreters, so a Release arm64
+  build cannot use breakpoints, probes or memwatches.
+  `capabilities.features.ee_breakpoints` / `probes` report this at run time.

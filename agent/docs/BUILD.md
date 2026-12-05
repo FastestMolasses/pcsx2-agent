@@ -1,0 +1,185 @@
+# Building
+
+The fork builds like upstream PCSX2; the agent layer adds no dependency. This
+page gives the steps for a fresh machine and says, per platform, what was
+actually built and run.
+
+## Platform status
+
+| Platform | Build | Run with the agent layer | Notes |
+|---|---|---|---|
+| macOS on Apple Silicon, x86_64 build under Rosetta 2 | **built** (this page's commands) | **run** (all test suites, during development) | the only verified platform |
+| macOS on Intel, x86_64 | expected to work, unverified | unverified | same commands |
+| Linux x86_64 | expected to work (upstream supports it), unverified | unverified: the launcher starts the executable directly and needs a virtual X display for hidden runs | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
+| Windows x86_64 | expected to work (upstream supports it), unverified | unverified: needs `psutil`; hidden start-up window | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
+| Native arm64 (any OS) | not attempted | not available | the probes, ticks and memory watches live in the x86-64 recompilers |
+
+"Run during development" means: the test suites in [TESTS.md](TESTS.md) passed
+on that platform before the fork was generalized for release. For the release
+itself the tree was rebuilt from scratch with the commands below, and the
+emulator-free tests were run; the emulator tests were not re-run on the release
+machine (no BIOS was configured there). If you verify another platform, add a
+row and say what you ran ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
+All build products go into git-ignored folders (`/build*` is in the root
+`.gitignore`): `build-deps-x64/`, `build-depswork/`, `build-x64/`. Nothing is
+installed system-wide.
+
+## macOS (x86_64, also on Apple Silicon)
+
+On Apple Silicon everything runs natively on the arm64 host; the compiler
+cross-builds x86_64 objects and the resulting app runs under Rosetta 2.
+
+### 1. Prerequisites
+
+- Xcode with the command-line tools.
+- CMake, Ninja, pkg-config, and `nasm` (FFmpeg's x86 assembly), for example
+  with Homebrew: `brew install cmake ninja pkg-config nasm` (not run for this
+  release: the tools were already present; CMake 4.4.0 and Ninja 1.11.1 were used).
+- Apple Silicon: Rosetta 2 (`softwareupdate --install-rosetta`; already
+  installed on the release machine, so not run here).
+- The **Metal Toolchain**: Xcode 26 and later ship the Metal shader compiler as
+  a separate download.
+
+  ```sh
+  xcodebuild -showComponent MetalToolchain      # Status: installed?
+  xcodebuild -downloadComponent MetalToolchain  # about 840 MB (run during development)
+  ```
+
+  After an Xcode update the component may need downloading again. Without it
+  the build stops at the `.metal` files; see "Without the Metal Toolchain".
+- Python 3.10 or newer for the client ([SETUP.md](SETUP.md)).
+
+### 2. Clone
+
+```sh
+git clone <this repository's URL> pcsx2-agent
+cd pcsx2-agent
+```
+
+### 3. Dependencies (about 20 minutes, once)
+
+```sh
+mkdir -p build-depswork
+agent/scripts/build_deps_macos_x64.sh "$PWD/build-deps-x64" > build-depswork/deps.log 2>&1
+```
+
+The wrapper runs upstream's own
+`.github/workflows/scripts/macos/build-dependencies.sh` (the script upstream's
+CI uses for the x86_64 release) with two workarounds, and prints the exact diff
+against upstream's script:
+
+1. A clean `PATH` (Homebrew and the system only), because a broken `xcpretty`
+   elsewhere on the path makes MoltenVK's dependency fetch fail.
+2. MoltenVK's `xcodebuild` calls get `MACOSX_DEPLOYMENT_TARGET=12.0`, because
+   Xcode 27 rejects the project's 11.0. Every other library keeps upstream's
+   setting.
+
+It downloads about 166 MiB of source archives from the projects' official
+hosts (checked against upstream's SHA-256 list) plus about 326 MB of MoltenVK
+git dependencies, and installs about 140 MB of x86_64 libraries (SDL3, FFmpeg,
+Qt 6, MoltenVK, shaderc and the rest of upstream's list) into
+`build-deps-x64/`. Measured during development on an Apple M1 Pro: about 21
+minutes. **Not re-run for this release**: the release build reused a prefix
+this script had produced earlier.
+
+### 4. Configure and build (a few minutes)
+
+These are the commands the release tree was built with (CMake 4.4.0, Ninja,
+Xcode 27.2 on macOS 27.3; 1053 build steps, about 3.5 minutes with 4 jobs on an
+Apple M1 Pro):
+
+```sh
+cmake -G Ninja -B build-x64 \
+  -DCMAKE_PREFIX_PATH="$PWD/build-deps-x64" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+  -DDISABLE_ADVANCE_SIMD=ON \
+  -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+  -DUSE_LINKED_FFMPEG=ON .
+ninja -C build-x64            # add -j4 to leave cores free
+```
+
+- Output: `build-x64/pcsx2-qt/PCSX2.app` (a `Mach-O 64-bit executable x86_64`
+  inside). The Python launcher finds it there by itself; anywhere else, set
+  `PCSX2_AGENT_APP`.
+- The flags follow upstream's macOS x86-64 CI job, except Ninja instead of
+  Make, precompiled headers on, and link-time optimization off (it makes every
+  relink slow; turn it on with `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON` for a
+  measured build).
+- `DISABLE_ADVANCE_SIMD=ON` builds the multi-ISA variant (SSE4 baseline, AVX
+  and AVX2 GS paths chosen at run time), like the official release.
+- The last step runs `macdeployqt`, which prints `Codesign signing error ...`;
+  that is expected (next section) and the build still exits 0.
+- Upstream's game patches archive (`patches.zip`, downloaded by upstream's CI)
+  is not fetched; the emulator logs that it is missing and runs without
+  built-in patches. The launcher turns patches off anyway.
+
+### 5. Signing
+
+The build signs the bundle right after `macdeployqt` with
+`agent/scripts/sign_app.sh` (CMake option `PCSX2_AGENT_SIGN_APP`, ON by
+default): **ad-hoc** unless you set `PCSX2_AGENT_SIGN_IDENTITY`. Seen in the
+release build: `sign_app: signed ad-hoc (attempt 1)`, and `codesign -dv` shows
+`Signature=adhoc`. The script never fails the build.
+
+Every ad-hoc signature is a new code identity, so macOS asks again for folder
+permissions (for example `~/Documents`) after each rebuild; hidden, that
+question blocks the emulator. Either keep scratch data and disc images outside
+such folders (the launcher enforces this for scratch and copies a disc image
+into scratch), or sign every build with one identity of your own:
+
+```sh
+export PCSX2_AGENT_SIGN_IDENTITY="<name of a code-signing certificate in your keychain>"
+ninja -C build-x64            # or by hand: sh agent/scripts/sign_app.sh build-x64/pcsx2-qt/PCSX2.app
+```
+
+(The identity path was used during development; it was not re-run for this
+release. A self-signed code-signing certificate created in Keychain Access is
+enough; signing does not need it to be trusted.)
+
+Do not re-sign while an emulator from this bundle runs: macOS may kill a
+process whose signature changed. Take the run lock for rebuilds
+([SAFETY.md](SAFETY.md)).
+
+### Without the Metal Toolchain
+
+Configure with `-DPCSX2_AGENT_SKIP_METAL_SHADERS=ON` (a fork option, OFF by
+default). It skips the `.metallib` files and makes Automatic, Software and Null
+present through Vulkan (MoltenVK); the Metal renderer cannot start. The
+software renderer's output (the pixels in GS memory, which the agent tools
+read) does not depend on the presentation device. Used during development
+before the toolchain was installed; not re-run for this release.
+
+### Rebuilding
+
+- After an Xcode update every precompiled-header user can fail with
+  `PCH file ... built from a different branch`. Delete the `cmake_pch.hxx.pch`
+  files under `build-x64` (`find build-x64 -name '*.pch'`) and build again.
+- While another agent's emulator runs from the bundle, do not relink: the last
+  steps (link, `macdeployqt`, signing) write into `PCSX2.app`.
+
+## Linux and Windows (unverified)
+
+Nobody has built or run this fork on Linux or Windows yet. The agent layer
+changes a handful of upstream files and adds portable C++ (BSD sockets /
+Winsock, standard library), so upstream's instructions are the starting point:
+
+- Linux: <https://github.com/PCSX2/pcsx2/wiki/10-Building-on-Linux>
+- Windows: <https://github.com/PCSX2/pcsx2/wiki/12-Building-on-Windows>
+
+Then point `PCSX2_AGENT_APP` at the built `pcsx2-qt` executable and read
+[SETUP.md](SETUP.md#linux-and-windows-unverified). Known gaps from reading the
+code, not from running it, are listed in [ROADMAP.md](ROADMAP.md). If the build
+fails in `pcsx2/DebugTools/Agent*.cpp` or `DebugServer.cpp`, that is a bug in
+this fork; please report it with the compiler output.
+
+## Check the build
+
+```sh
+file build-x64/pcsx2-qt/PCSX2.app/Contents/MacOS/PCSX2     # Mach-O 64-bit executable x86_64
+codesign -dv build-x64/pcsx2-qt/PCSX2.app 2>&1 | grep Signature
+python3 agent/tests/test_offline.py                        # no emulator needed
+```
+
+Then supply your BIOS and run the BIOS tests: [SETUP.md](SETUP.md), [TESTS.md](TESTS.md).

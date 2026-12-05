@@ -1,5 +1,11 @@
 # PCSX2
 
+> **This is a fork: PCSX2 with an agent-debugging layer.** It adds an in-emulator debug server, a Python client and an
+> MCP server so AI agents and scripts can drive and observe PS2 games deterministically. Start at
+> [AGENTS.md](AGENTS.md) (agents) or [agent/README.md](agent/README.md) (humans). It is an independent GPL-3 fork, not
+> affiliated with or endorsed by the PCSX2 team; no BIOS or game is included ([agent/docs/LEGAL.md](agent/docs/LEGAL.md)).
+> Everything below is upstream PCSX2's README, unchanged.
+
 ![Windows Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/windows_build_matrix.yml?label=%F0%9F%96%A5%EF%B8%8F%20Windows%20Builds)
 ![Linux Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/linux_build_matrix.yml?label=%F0%9F%90%A7%20Linux%20Builds)
 ![MacOS Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/macos_build_matrix.yml?label=%F0%9F%8D%8E%20MacOS%20Builds)
