@@ -141,5 +141,10 @@ pad-across-loads checks fail.
 
 These results predate the generalization for public release
 ([CHANGELOG.md](CHANGELOG.md), "Unreleased"): the game tests now take their
-game knowledge from a profile, and `test_offline.py` is new. Rerun them on
-your own setup rather than relying on this table.
+game knowledge from a profile, and `test_offline.py` is new. Re-run on the
+release tree (macOS on Apple Silicon, x86_64 build under Rosetta 2, no
+`PCSX2_AGENT_INI`, so the generated minimal ini): `test_bios.py` 97/97,
+`test_mcp.py` 22/22, `test_offline.py` 28/28, `test_sessions.py` 35/35. The game
+tests (`test_game.py`, `test_step.py`, `test_restore.py`) and `v1_smoke.py`
+were not re-run after the generalization. Rerun everything on your own setup
+rather than relying on this table.

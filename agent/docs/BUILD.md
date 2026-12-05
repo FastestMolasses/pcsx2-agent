@@ -17,8 +17,9 @@ actually built and run.
 "Run during development" means: the test suites in [TESTS.md](TESTS.md) passed
 on that platform before the fork was generalized for release. For the release
 itself the tree was rebuilt from scratch with the commands below, and the
-emulator-free tests were run; the emulator tests were not re-run on the release
-machine (no BIOS was configured there). If you verify another platform, add a
+emulator-free tests, the BIOS-only suite and the MCP suite were run on that
+build ([TESTS.md](TESTS.md) has the counts); the tests that need a game were
+not re-run. If you verify another platform, add a
 row and say what you ran ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 All build products go into git-ignored folders (`/build*` is in the root
