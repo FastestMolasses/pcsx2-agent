@@ -350,6 +350,25 @@ pcsx2_halt  {}
 pcsx2_state {action: "load", path: "/path/to/take_start.p2s"}   # the reply has paused: true
 ```
 
+**Which instant a record belongs to.** Record k (counting from 0) is the pad
+the controller held from the (k+1)-th vsync start after `log_on`: the vsync
+at which that input was applied, whatever set it. It is not the tick at which
+the game reads it (that is later, by the game's own latency). A `pad_set` or
+`step_ticks {pad}` sent while the VM is paused reaches the controller at the
+first vsync start of the run that follows, so with `log_on` given at the same
+paused point, an input set before the n-th one-vsync step is record n-1.
+`replay` installs record k at the (k+1)-th vsync start after the install, so
+from the same paused start state there is nothing to add or subtract. Checked
+on a BIOS boot (0.9.0): a 48-vsync take with five presses and releases set
+through `step_ticks {pad}`, replayed from its start state, gave the same
+EE cycle, pad state and region hashes at every one of the 48 vsync stops and
+the same end hash, while the same stretch without the presses differed from
+the step after the first press. Not covered by that check: input from a real
+host controller or keyboard (a visible window), which the log records the same
+way, at the vsync it was applied; if a recorder of your own keeps another
+time base (the tick it sent the input on, or the tick the game saw it), convert
+with this rule rather than with an offset found by trial.
+
 Then install the log and run as many vsyncs as it has records. Over MCP:
 
 ```text

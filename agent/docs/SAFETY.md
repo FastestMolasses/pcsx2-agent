@@ -139,7 +139,10 @@ label says who) or the human, or wait for its lease.
 ## 4. The human's own emulator data, save slots and memory cards
 
 **Rule.** The human's PCSX2 data folders, save-state slots, memory cards and
-BIOS files are never written. Everything an instance writes is scratch.
+BIOS files are never written. Everything an instance writes goes to one of
+two trees of its own session: scratch (disposable: BIOS copies, the emulator's
+data folder) or keep (the instance root: states, captures and other results,
+which no tool deletes).
 
 **Enforcement.**
 

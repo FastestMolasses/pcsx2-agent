@@ -1,15 +1,22 @@
 # Determinism and observer effects (measured)
 
 What you can rely on when you compare runs, rewind, or observe. Every statement
-here comes from a test in `agent/tests/` ([TESTS.md](TESTS.md)). The numbers
-were measured on one machine (Apple M1 Pro, macOS, the x86_64 build with its
-recompilers under Rosetta 2, base PCSX2 v2.9.114), with the software renderer
-unless noted, on the PS2 BIOS and on one commercial game. The fork has since
-moved to PCSX2 v2.9.217; the BIOS and game tests were re-run there
-([TESTS.md](TESTS.md)); the 0.8.0 statements were measured there, on the
-fork's test program and on one commercial game. They are evidence,
-not a guarantee for every game: rerun the game tests with your own game and
-profile before you rely on a property.
+here comes from a test in `agent/tests/` ([TESTS.md](TESTS.md)). Everything
+was measured on one machine (Apple M1 Pro, macOS, the x86_64 build with its
+recompilers under Rosetta 2), with the software renderer unless noted, on the
+PS2 BIOS and on one commercial game (0.8.0 also on the fork's test program).
+The fork has had two upstream bases, so each section says where its numbers
+come from:
+
+| Section | Numbers measured on | Re-run since |
+|---|---|---|
+| Canonical block shapes | engine 0.4.0, base PCSX2 v2.9.114 | the tests behind it (`test_restore.py`, `test_game.py`) pass on v2.9.217 at every version since 0.6.0; the cycle figures were not re-measured |
+| Whole probe blocks | engine 0.8.0, base PCSX2 v2.9.217 | `test_observer.py` at each later version |
+| Exact / Perturbing tables | base PCSX2 v2.9.114 (engine 0.5.0 or earlier); a row that names a later version was measured with that version on v2.9.217 | the game and BIOS tests on v2.9.217 ([TESTS.md](TESTS.md#reference-results)); pass or fail, figures not re-measured |
+| Fork fixes that make save states exact | base PCSX2 v2.9.114 (engine 0.5.0 or earlier) | `test_game.py`, `test_restore.py`, `test_bios.py` on v2.9.217 |
+
+They are evidence, not a guarantee for every game: rerun the game tests with
+your own game and profile before you rely on a property.
 
 ## The model in one paragraph
 

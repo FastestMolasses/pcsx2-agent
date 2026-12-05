@@ -37,7 +37,7 @@ upstream PCSX2.
 
    Every command shown in a doc is one you ran, or is marked unverified.
 7. **Test before you send** ([TESTS.md](TESTS.md)). Always, on any system
-   (these four need no emulator and are what CI runs on Linux, macOS and
+   (these six need no emulator and are what CI runs on Linux, macOS and
    Windows for every push and pull request to `agent-debug`):
 
    ```sh
@@ -50,7 +50,7 @@ upstream PCSX2.
    ```
 
    With an emulator build and your own BIOS also `test_bios.py`, `test_mcp.py`
-   and the three game tests on the fork's test program (no game needed); for
+   and the five game tests on the fork's test program (no game needed); for
    engine changes also the game tests with your own game, when you have one.
    Say in the change description which you ran and on which platform; the
    platform table in [BUILD.md](BUILD.md) only lists what somebody (or CI)

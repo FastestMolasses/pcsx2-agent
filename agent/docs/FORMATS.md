@@ -167,7 +167,12 @@ enabled circuit.
 
 ### Input records: `inputs.bin` and `inputs_ports.bin` (also the `input_log` files)
 
-The pad state actually applied at each vsync, whatever set it. Two formats:
+The pad state actually applied at each vsync, whatever set it: record k
+(from 0) is what the controller held from the (k+1)-th vsync start after the
+log or the capture began, so it is stamped with the instant the input was
+applied, not with the tick on which a client sent it or the tick at which the
+game read it. A replay puts record k back at the (k+1)-th vsync start after
+it is installed ([RECIPES.md](RECIPES.md#6-exact-replay)). Two formats:
 
 | Format | Files | Written by |
 |---|---|---|

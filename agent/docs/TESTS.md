@@ -8,14 +8,15 @@ was skipped, 1 = a check failed).
 Nothing game-specific ships with the fork (`fixtures/input_log_v1.inputs` is a
 pad-only input log recorded on a BIOS boot by engine 0.5.0: 200 records of
 buttons and counters, nothing from a BIOS or a game). Six checks need nothing
-at all (four of them also run in CI on Linux, macOS and Windows, see
+at all (all six run in CI on Linux, macOS and Windows, see
 [Continuous integration](#continuous-integration)), three need an emulator
-build and your own BIOS dump, and three more need a game on top of that. By
-default that game is **the fork's own test program**
+build and your own BIOS dump, and five more (`test_game.py`, `test_step.py`,
+`test_restore.py`, `test_observer.py`, `test_discover.py`) need a game on top
+of that. By default that game is **the fork's own test program**
 ([below](#the-test-program)): a tiny PS2 program this repository generates,
-so those three run for anyone who has a build and a BIOS. They also accept
+so those five run for anyone who has a build and a BIOS. They also accept
 your own game: a disc image, a profile for it ([PROFILES.md](PROFILES.md))
-and, for two of them, a save state of that game made by this fork. A test
+and, for three of them, a save state of that game made by this fork. A test
 whose inputs are missing prints `SKIPPED: <what is missing>` and exits 0.
 
 ## What every emulator test does
@@ -52,7 +53,7 @@ the keep folder holds data read from your BIOS or game. Delete the test's
 | `--profile` or `PCSX2_AGENT_PROFILE` | game tests | the game's profile JSON. It must name `tick.pc` and `memory.loop_counter` (a u32 the game adds 1 to once per main-loop pass) |
 | `--state` | `test_step.py`, `test_restore.py`, `test_observer.py` | a save state of that game, saved by this fork (`state_save`), at a point where the pad controls something. With the test program the test makes the state itself (tick 200) |
 | `--elf` | `test_step.py`, `test_restore.py`, `test_observer.py` | optional `-elf` override for the state load (the disc's boot ELF) |
-| `--min-free-gb` | `test_game.py` | free disk space its captures insist on. The engine's default is 20 GiB and a capture is refused below it; the test program's captures total about 60 MB, so a small value is safe there |
+| `--min-free-gb` | `test_game.py` | free disk space its captures insist on. The engine's default is 2 GiB and a capture is refused below it; the test program's captures total about 60 MB, so a small value is safe there |
 
 ## The tests
 
@@ -129,7 +130,7 @@ What it cannot do, so what the test program does **not** prove:
   that need thousands of functions do not occur (the inline-probe check arms 3
   probes here, 1,200 on a game).
 
-So the three game tests on the test program prove the toolkit's determinism
+So the game tests on the test program prove the toolkit's determinism
 machinery end to end on any machine with a BIOS, and a run on your own game
 remains the stronger test.
 
@@ -141,7 +142,7 @@ environment (`agent/.venv/bin/python`, [SETUP.md](SETUP.md)) is the safe
 choice.
 
 ```sh
-# no emulator needed (the four checks CI runs)
+# no emulator needed (the six checks CI runs)
 python3 agent/tests/test_offline.py
 python3 agent/tests/test_sessions.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-sessions-test"   # must not exist yet
 python3 agent/tests/test_cleanup.py
@@ -162,13 +163,17 @@ python3 agent/tests/test_cleanup.py --emulator --scratch "$SCR-cleanup"
 python3 agent/tests/test_game.py    --scratch "$SCR-game"
 python3 agent/tests/test_step.py    --scratch "$SCR-step"
 python3 agent/tests/test_restore.py --scratch "$SCR-restore"
+python3 agent/tests/test_observer.py --scratch "$SCR-observer"
+python3 agent/tests/test_discover.py --scratch "$SCR-discover"
 
-# the same three on your own game
+# the same five on your own game
 export PCSX2_AGENT_ISO=/path/to/your/game.iso
 export PCSX2_AGENT_PROFILE=/path/to/your/profile.json
 python3 agent/tests/test_game.py --scratch "$SCR-mygame" --probes 1200
 python3 agent/tests/test_step.py    --scratch "$SCR-mystep"    --state /path/to/state.p2s
 python3 agent/tests/test_restore.py --scratch "$SCR-myrestore" --state /path/to/state.p2s
+python3 agent/tests/test_observer.py --scratch "$SCR-myobserver" --state /path/to/state.p2s --vsyncs 120
+python3 agent/tests/test_discover.py --scratch "$SCR-mydiscover" --state /path/to/state.p2s   # prints ranks, no addresses
 ```
 
 With `PCSX2_AGENT_ISO` or `PCSX2_AGENT_PROFILE` set, the game tests use your
@@ -239,7 +244,39 @@ gh run view <run id> --log-failed
 
 ## Reference results
 
-Measured on one machine (Apple M1 Pro, macOS, x86_64 build under Rosetta 2),
+### Current: version 0.9.0 on PCSX2 v2.9.217 (2026-12-05)
+
+One machine (Apple M1 Pro, macOS, x86_64 build under Rosetta 2); every check
+passed.
+
+| Test | Result |
+|---|---|
+| `test_offline.py` | 91/91 |
+| `test_sessions.py`, `test_client.py` | 35/35, 40/40 |
+| `test_cleanup.py --emulator` (without `--emulator`: 66/66) | 82/82 |
+| `check_docs.py`, `check_mcp_stdio.py` | pass |
+| `v1_smoke.py --full`, `test_bios.py`, `test_mcp.py` (BIOS boot) | 70/70, 144/144, 32/32 |
+| write-root guard unit tests (`core_test --gtest_filter='AgentPathGuard.*'`) | 6/6 |
+| `test_game.py`, `test_step.py`, `test_restore.py`, `test_observer.py`, `test_discover.py` on the test program | 43/43, 8/8, 11/11, 27/27, 20/20 |
+| the first four on one commercial game (`--probes 1200`; a gameplay state; `test_observer.py --vsyncs 120`) | 41/41, 8/8, 11/11, 25/25 |
+| `profile discover` on that game | one run by hand, results in [PROFILES.md](PROFILES.md#the-automated-way-profile-discover); `test_discover.py` was not run on it |
+
+CI (GitHub Actions, no emulator): Agent CI green on six jobs; Agent engine
+build green on Linux (clang) and, since 2026-12-05, **on Windows**: runner
+image windows-2025-vs2026, MSVC 19.52.37029.0 through CMake, 946 build steps,
+upstream's unit tests "100% tests passed out of 2". Two runs: 47560576376 on
+the commit with the `DebugServer.cpp` fix (before 0.8.0) and 47568282859 on
+the 0.8.0 engine (whole probe blocks, the recompiler hooks); no further MSVC
+change was needed, and the dependency cache made by the first run was reused
+by the second (24 s). 0.9.0 changes no C++ beyond the version string. The
+emulator was still never started on Windows or Linux.
+
+### History
+
+The sections below are earlier measurements, oldest base first; they stay for
+the record and are not re-stated for the current version.
+
+**Version 0.4.0 on PCSX2 v2.9.114.** Measured on one machine (Apple M1 Pro, macOS, x86_64 build under Rosetta 2),
 DebugServer 0.4.0, one commercial game for the game tests. Check counts change
 as tests gain checks; the point is that every check passed.
 
@@ -265,7 +302,7 @@ These results predate the generalization for public release
 previous base (PCSX2 v2.9.114): the game tests now take their game knowledge
 from a profile, and `test_offline.py` is new.
 
-**Version 0.7.0 on the same base** (the same machine and build type, the
+**Version 0.7.0 on PCSX2 v2.9.217** (the same machine and build type, the
 generated minimal ini, Python 3.13; run after safe cleanup, busy-or-gone, the
 capture disk budget and the merge of the CI and test-program work):
 
@@ -402,8 +439,8 @@ the first run (47553947833) failed in one file, `DebugServer.cpp`
 (`winsock2.h` included without `NOMINMAX`, which broke `common/SmallString.h`,
 and a second `WIN32_LEAN_AND_MEAN`); that is fixed, and a new run
 (47560576376, on the commit with the fix, before 0.8.0) was still building
-the Windows dependencies when this was written: **no green Windows build
-yet**, and the 0.8.0 engine has not been through MSVC.
+the Windows dependencies when this was written; it and a run on the 0.8.0
+engine have since finished green (see "Current" above).
 
 **CI, as of 2026-12-05, before 0.8.0** (branch `ci-and-testprog`, before the merge into
 `agent-debug`):

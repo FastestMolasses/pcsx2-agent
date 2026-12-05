@@ -34,6 +34,19 @@ one commercial game: [PROFILES.md](PROFILES.md#the-automated-way-profile-discove
   load (`allow_other_game: true` overrides); `info` adds `same_game`.
 - `Profile.summary()` and `pcsx2_profile {action:"load"}` show `draft: true`
   for a profile with `extra.draft`.
+- Fixed: a profile with `timing` of the wrong type (`[]`, a string) was
+  accepted as if absent; it is refused, naming the key. The example profile
+  shows `crc` and `timing`.
+- **Windows build.** The whole emulator with the engine compiles and links
+  with MSVC 19.52 through CMake in CI (two runs, before 0.8.0 and on the
+  0.8.0 engine; upstream's unit tests pass). The emulator was never started
+  there.
+- Docs: which instant an input-log record belongs to (the vsync at which the
+  input was applied; a replay needs no offset), measured on a BIOS boot
+  ([RECIPES.md](RECIPES.md#6-exact-replay), [FORMATS.md](FORMATS.md));
+  TESTS.md leads with the current results and keeps history below;
+  DETERMINISM.md says per section which base and version its numbers come
+  from; ROADMAP.md lists only what is open, with what each item would take.
 - New test `agent/tests/test_discover.py`; `test_offline.py` checks the pure
   parts (code scan, groups, ranking, generator fit, pad roles, the draft).
 - Fixed: reading a watch table that is still armed said "not a watch table";

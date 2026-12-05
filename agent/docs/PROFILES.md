@@ -159,7 +159,10 @@ What to check before you trust a draft:
 
 Measured: on the fork's test program the proposals equal the program's own
 profile (tick PC, both counters, the generator with its constants; "no pad
-block found", because the program has no pad code); about 15 s. On one
+block found", because the program has no pad code); about 15 s. That program
+cannot show a pad block being found, so the pad experiment's positive result
+has only ever been checked on a real game (the one run below), not by a test
+in this repository. On one
 commercial game (one run, from a gameplay state plus a state 30 s after a cold
 boot; 99 s): 3,655 PCs were probed (1,382 loop heads and 2,322 function
 entries in 313 code pages), 187 of them ran once per frame, and of 18 loop
