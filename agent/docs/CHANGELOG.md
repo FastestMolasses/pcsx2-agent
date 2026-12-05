@@ -5,6 +5,51 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## 0.8.0 (2026-12-05): arming the tick PC no longer changes timing
+
+**Timing (changed).** Until 0.7.x an armed stop probe (the tick PC, a `stop`
+probe, a `run {until:{pc}}` target) was compiled like an upstream breakpoint,
+as a block of one instruction, so the block starting there was split and its
+cycle rounding moved: a run with the tick armed was not cycle-identical to
+the same run without it, even at a pure branch target (the fork's test
+program: 4 EE cycles at the first vsync). Now the EE block at an agent stop
+probe keeps its extent ("whole probe blocks"), and an agent stop probe on the
+IOP starts a block, so a halt there no longer drops the cycles of the block's
+earlier instructions. The contract
+([DETERMINISM.md](DETERMINISM.md#whole-probe-blocks-080-arming-the-tick-pc-changes-no-timing)):
+at a PC every path reaches by a branch or jump, armed equals not armed and
+halting equals not halting, cycle for cycle; at a PC a path runs through, that
+path's block ends there, the same in every armed run, halting or not. Inline
+probes were re-measured with cycle counts: no effect.
+
+**Recordings made before 0.8.0 with a stop probe armed** (every tick-stepped
+recording) were timed with split probe blocks and replay exactly only with
+them. Nothing is lost: the engine keeps that shape. Select it with
+`pcsx2_launch {split_probe_blocks:true}` / `LaunchConfig.split_probe_blocks` /
+`PCSX2_AGENTDBG_SPLIT_PROBE_BLOCKS=1`, at run time with `jit_reset
+{probe_blocks:"split"}`, or once per game with the profile's
+`timing.probe_blocks: "split"`. `restore_frame` reads the store's timing model
+and switches by itself; `pcsx2dbg.inputs.replay()` and `pcsx2_input
+{action:"replay"}` do the same from the log's header (a recording that does
+not say was made before 0.8.0 and gets split blocks). Verified: 300-tick hash
+logs recorded with 0.7.0 replay identically on 0.8.0 with split blocks (test
+program and one commercial game).
+
+- `hello.emulator.probe_blocks` (`whole` | `split`) and `timing_model` (1
+  upstream blocks, 2 canonical + split probe blocks, 3 canonical + whole).
+- `jit_reset {probe_blocks}`; reply `probe_blocks`, `timing_model`, `changed`.
+- Frame stores: `run.json` gains `emulator.canonical_blocks`, `probe_blocks`,
+  `timing_model` and `stop_probes`; the input log's every-slot header carries
+  the timing model, the engine version, the tick PC and the armed stop-probe
+  set in bytes that were zero before (format version unchanged).
+- `restore_frame` reply: `store_timing_model`, `probe_blocks`,
+  `probe_blocks_changed`, `timing_warning`?, `store_stop_probes`? /
+  `armed_stop_probes`? when they differ.
+- New test `agent/tests/test_observer.py` (27 checks on the test program).
+
+**Build.** `DebugServer.cpp` compiles under MSVC (`NOMINMAX`, no second
+`WIN32_LEAN_AND_MEAN`).
+
 ## 0.7.0 (2026-12-05): recordings outlive every cleaning command; scratch is removed at shutdown
 
 **Where files go (changed).** A session now writes two trees

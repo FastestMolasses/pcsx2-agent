@@ -3,13 +3,13 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 31542 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 32220 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
 Start a hidden emulator on fresh scratch data and make it the current instance. Boots iso (the human's own disc image) or the BIOS (bios_only). profile: its tick PC and symbols are applied once the VM runs; a profile for another game fails the launch. statefile: start from a .p2s made by this build. Takes the run lock (the error 'run lock held' means another agent runs emulators: wait, never remove it); the emulator exits by itself after lease_s without a request. Returns instance {port, pid, root, log}, emulator {pcsx2_version, save_version}, game {serial, crc, title} and versions. root is the only folder the emulator writes to: give file paths relative to it; no tool deletes it. Next: pcsx2_run.
 
-Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `allow_incompatible_engine`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
+Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `allow_incompatible_engine`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `split_probe_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
 
 ## `pcsx2_attach`
 
@@ -89,9 +89,9 @@ Parameters: `action`, `pc`, `pcs`, `names`, `kind`, `cpu`, `path`, `label`, `id`
 
 ## `pcsx2_jit_reset`
 
-Drop compiled code (cpu ee|iop|all), as a state load does; it does not change timing. Needs an instance.
+Drop compiled code (cpu ee|iop|all), as a state load does; it does not change timing. probe_blocks split|whole also selects how a block at an armed stop probe (the tick PC) is compiled: whole (default since 0.8.0) = arming changes no timing at a branch target; split = the 0.4.0-0.7.x timing that recordings made then with the tick armed need. Returns probe_blocks, timing_model, changed. Needs an instance.
 
-Parameters: `cpu`
+Parameters: `cpu`, `probe_blocks`
 
 ## `pcsx2_state`
 
@@ -101,9 +101,9 @@ Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`
 
 ## `pcsx2_input`
 
-Controller input scheduled inside the emulator. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (a step function; offset 0 = the next vsync), port (0), index vsync|tick, hold_last, end}, or for two controllers ports: {"0": [entries], "1": [entries]} (launch with pads:2); clear; log_on {path} / log_off record the pad applied at each vsync into a file under the root; log_info {path}; replay {path} installs a recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names); status. Buttons, a libpad mask: SELECT 1, L3 2, R3 4, START 8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000; sticks 0..255, 0x7f neutral. Needs an instance. Next: pcsx2_run.
+Controller input scheduled inside the emulator. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (a step function; offset 0 = the next vsync), port (0), index vsync|tick, hold_last, end}, or for two controllers ports: {"0": [entries], "1": [entries]} (launch with pads:2); clear; log_on {path} / log_off record the pad applied at each vsync into a file under the root; log_info {path}; replay {path} installs a recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names) and selects the recording's probe block shape (timing: recording (default) | keep; result timing); status. Buttons, a libpad mask: SELECT 1, L3 2, R3 4, START 8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000; sticks 0..255, 0x7f neutral. Needs an instance. Next: pcsx2_run.
 
-Parameters: `action`, `entries`, `ports`, `index`, `mode`, `port`, `hold_last`, `end`, `path`, `reseats`
+Parameters: `action`, `entries`, `ports`, `index`, `mode`, `port`, `hold_last`, `end`, `path`, `reseats`, `timing`
 
 ## `pcsx2_card`
 

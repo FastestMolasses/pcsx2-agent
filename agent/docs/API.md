@@ -79,6 +79,7 @@ it does not know, and ignores an unknown variable.
 | `PCSX2_AGENTDBG_LEASE=S` | `-agentdbg-lease S` | exit after S seconds without a request |
 | `PCSX2_AGENTDBG_NOPRESENT=1` | `-agentdbg-nopresent` | skip copying frames to the window. The GPU work of each frame is still submitted, every 4 vsyncs, so memory stays flat over any run length. No effect on emulation |
 | `PCSX2_AGENTDBG_UPSTREAM_BLOCKS=1` | | A/B only: upstream block shapes instead of canonical ones ([DETERMINISM.md](DETERMINISM.md)) |
+| `PCSX2_AGENTDBG_SPLIT_PROBE_BLOCKS=1` | | the 0.4.0 to 0.7.x timing: an armed stop probe (the tick PC) splits the block at its PC. For replaying recordings made by those versions; `jit_reset {probe_blocks}` switches at run time |
 | `PCSX2_NO_MCP=1` | | no DebugServer at all |
 
 Paths given to commands that write a file are relative to the write root (or
@@ -94,7 +95,7 @@ the ini. On macOS the socket is `$TMPDIR/pcsx2.sock` for slot 28011, else
 
 | Command | Params | Reply |
 |---|---|---|
-| `hello` | | `server` (`"pcsx2-agentdebug"`), `server_version` (see "Versions"), `protocol` (2), `emulator` {tag, rev, hash, arch, ee, iop (recompiler/interpreter), mtvu, canonical_blocks, renderer, `save_version` (the build's save-state version as a hex string, `"0x9a5d0000"`: a state loads only where it is equal; before 0.6.0 this was the number 0), `pcsx2_version` (`"2.9.217"`), `base` {tag, commit}: the upstream release the build derives from}, `game` (below), `instance` {pid, port, root, lease_s, present, pine_enabled, pine_slot, datapath}, `vm`, `commands` [...], `limits` {mem_read_max 64 MiB, hex_reply_max 1 MiB, probes_max 65536, memwatch_max 16, tables_max 32} |
+| `hello` | | `server` (`"pcsx2-agentdebug"`), `server_version` (see "Versions"), `protocol` (2), `emulator` {tag, rev, hash, arch, ee, iop (recompiler/interpreter), mtvu, canonical_blocks, `probe_blocks` (`whole` \| `split`) and `timing_model` (1, 2 or 3; 0.8.0, [DETERMINISM.md](DETERMINISM.md)), renderer, `save_version` (the build's save-state version as a hex string, `"0x9a5d0000"`: a state loads only where it is equal; before 0.6.0 this was the number 0), `pcsx2_version` (`"2.9.217"`), `base` {tag, commit}: the upstream release the build derives from}, `game` (below), `instance` {pid, port, root, lease_s, present, pine_enabled, pine_slot, datapath}, `vm`, `commands` [...], `limits` {mem_read_max 64 MiB, hex_reply_max 1 MiB, probes_max 65536, memwatch_max 16, tables_max 32} |
 | `capabilities` (fork addition to v1) | | the v1 fields + `fork_commands` (all v2 names) + `features` {ee_breakpoints, probes, frame_store, audio_tap, ...}; see [PROTOCOL_V1.md](PROTOCOL_V1.md) |
 | `heartbeat` | | `lease_s`, `vsync` (refreshes the lease; every request does) |
 | `shutdown` | | `note`: "exit requested" (or "exit already requested"). About 0.1 s later the VM shuts down (memory cards, captures and open files are closed), then the emulator exits; about 0.5 s in all, also after thousands of stops. Never asks a question, never shows a window. Last resort: the emulator ends itself 10 s after the VM has shut down |
@@ -163,7 +164,7 @@ save state and is not rewound by a load.
 | `probe_remove` | `id` \| `ids` \| `all` | `removed` |
 | `probe_list` | `hit_only`, `symbols` (true), `path` (write the list there instead) | `count`, `tick_pc`, `tick`, `probes` [{id, cpu, pc, symbol?, action, kind inline\|block, label?, hits, first_vsync, first_tick, last_vsync, code_changed}] |
 | `probe_reset` | | zeroes hit counts |
-| `jit_reset` | `cpu` ee\|iop\|all (default all) | drops compiled code (as a state load does); timing-neutral with canonical blocks |
+| `jit_reset` | `cpu` ee\|iop\|all (default all); `probe_blocks` whole\|split (0.8.0) | drops compiled code (as a state load does); timing-neutral with canonical blocks. With `probe_blocks` it also selects how stop probes are compiled from here on (both caches are dropped). Reply (0.8.0): `probe_blocks`, `timing_model`, `changed`. An engine before 0.8.0 ignores the parameter and replies without those keys |
 
 **The tick.** A tick is one pass of the tick PC, an address the caller picks
 with `set_tick_pc`, normally the top of the game's main loop (one tick per game
@@ -172,8 +173,11 @@ tick-triggered tables all count it. It is a block probe, so stops there are
 exact.
 
 Probe kinds: **inline** (count, log, table triggers) = a call in place, no block
-split, no observer effect; **block** (stop, tick, run-until) = the PC starts its
-own block, so a halt there is exact. `code_changed` reports whether the 64 bytes
+split, no observer effect; **block** (stop, tick, run-until) = the PC starts a
+block, so a halt there is exact. Since 0.8.0 that block keeps its extent
+(whole probe blocks): at a PC every path reaches by a branch, arming a block
+probe changes no timing either; at a PC a path runs through, that path's block
+ends there ([DETERMINISM.md](DETERMINISM.md)). `code_changed` reports whether the 64 bytes
 at the PC changed since arming (code loaded at run time over the same
 addresses).
 
@@ -544,7 +548,7 @@ next vsync and flags the frame.
   Debug/Devel builds and have no probes, so a build without the x86
   recompilers (any arm64 build of upstream PCSX2) cannot use them. Read
   `capabilities.features.ee_breakpoints` / `probes` before relying on them.
-- **Halts are exact only at block starts.** A stop probe makes its PC one; pick
+- **Halts are exact only at block starts.** A stop probe makes its PC one (and since 0.8.0 changes nothing else); pick
   loop tops and function entries for `until.pc`, stop probes and the tick PC,
   and arm the same ones in runs you compare.
 - **Count/log probes never fire on a branch delay slot** (see "Run control").

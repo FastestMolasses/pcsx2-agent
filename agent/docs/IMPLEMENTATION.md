@@ -85,6 +85,7 @@ check a merge.
 | `IsEEInlineProbePC` + emitted call to `OnEEInlineProbe` (IOP likewise) | `recompileNextInstruction` / `psxRecompileNextInstruction`, non-delay-slot instructions | compile / CPU |
 | `OnEEMemcheck` | `dynarecMemcheck`, after skip-first | CPU (compiled code) |
 | `g_canonicalBlocks` | the block scans in `recRecompile` / `iopRecRecompile` (the "next PC is already compiled: end the block here" test) | CPU (compile time) |
+| `KeepEEProbeBlockWhole`, `IOPProbeStartsBlock` (`g_wholeProbeBlocks`, 0.8.0) | `recRecompile` (start-PC breakpoint test, the scan's "stop before breakpoints", the check emitted before the skip paths; `recompileNextInstruction` skips the second emission), `iopRecRecompile` (the scan) | CPU (compile time) |
 | `OnSPU2Output` | `spu2Output`, behind `g_audioTapActive` | CPU |
 | `g_skipPresent` | `GSRenderer::VSync` (its own branch, before upstream's skip path) | GS |
 | `g_AgentDebugExactLoad`, `SnapshotPadInputs` / `RestorePadInputs`, `SnapshotCardSeats` / `RestoreCardSeats` | `SaveState.cpp` (the exact entry, `PostLoadPrep`), `rcntFreeze`, `psxRcntFreeze` | CPU |
@@ -132,8 +133,24 @@ check a merge.
   `iFlushCall(FLUSH_EVERYTHING | FLUSH_PC)` + a call; the block is not split, so
   event tests are unchanged (measured: no observer effect with 1,200 probes).
 - **Block** slot (stop refs, tick, run-until): returned by `isBreakpointNeeded`,
-  so the recompiler compiles the PC as its own block and calls
-  `dynarecCheckBreakpoint`; halts there are exact.
+  so the recompiler makes the PC a block start and calls
+  `dynarecCheckBreakpoint`; halts there are exact. Upstream compiles a
+  breakpoint PC as a block of one instruction (`s_nEndBlock = i + n * 4`); with
+  `g_wholeProbeBlocks` (0.8.0, default; needs canonical blocks) an agent probe
+  with no upstream breakpoint or memcheck at that PC keeps the scan going, so
+  the block has the extent, the cycle rounding, the idle-loop and timeout-loop
+  treatment it has without the probe, and the check is emitted once in front
+  (before `skipMPEG_By_Pattern` / `recSkipTimeoutLoop`, which replace the
+  block's code). A block that runs into a probe PC still ends there (the
+  scan's "stop before breakpoints"). On the IOP upstream emits the check in
+  place and does not end blocks for breakpoints; with the flag the scan ends a
+  block before an agent stop probe (the `link_next_block` exit), because a halt
+  from the middle of a block skips that block's cycle accounting. Probes in a
+  delay slot keep upstream's shape (the branch starts a block). The flag is
+  switched at run time by `jit_reset {probe_blocks}` on the CPU thread, with
+  both recompilers reset; `TimingModel()` (1, 2, 3) goes into `hello`,
+  `run.json` and the input-log header, and `restore_frame` sets the flag from
+  the store's manifest before it loads the keyframe.
 - A change of a slot's kind drops the compiled code around the PC
   (`Cpu->Clear` on the physical address: the clear functions ignore addresses
   above the highest compiled physical address, so kseg0/kseg1 PCs are folded;

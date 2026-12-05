@@ -35,7 +35,12 @@ truncated tail; readers count only frames whose records all exist.
 The manifest. Written at `capture_start` with `"final": false` and rewritten by
 `capture_stop` with `"final": true`. Keys: `format` (`"pxfs/1"`), `page_size`
 (4096), `emulator` {tag, hash, renderer, mtvu, save_version, server_version
-(0.6.0+)}, `inputs` {format, file, record_bytes, ports_file,
+(0.6.0+), canonical_blocks, probe_blocks (`whole` | `split`), timing_model (1
+upstream blocks, 2 canonical blocks with split probe blocks, 3 canonical
+blocks with whole probe blocks; 0.8.0+: a manifest without it was written
+before 0.8.0, which means model 2 unless the instance ran upstream blocks)},
+`stop_probes` [{cpu, pc}] (0.8.0+: the stop probes armed when the capture
+started, the tick PC among them; a replay arms the same ones), `inputs` {format, file, record_bytes, ports_file,
 ports_record_bytes} (0.6.0+; a manifest without it means input format 1),
 `trigger`
 (`"vsync"`), `keyframe_every`, `state_every`, `contents`, `codec`
@@ -183,7 +188,14 @@ format 2); `pcsx2dbg.inputs.replay()` and `restore_frame` replay both. The
 record of the first file names one port: the timeline's first slot, else 0.
 
 **The every-slot file** (format 2). Header, 64 bytes: `PXPADS01`, u32 version
-(1), u32 header size (64), u32 record size (80), u32 slots (8), zeros. A
+(1), u32 header size (64), u32 record size (80), u32 slots (8); then, written
+by 0.8.0+ and zero in older files (the version stays 1: older readers ignore
+these bytes): at 24 u32 timing model (as in `run.json`; 0 = not recorded), at
+28 u32 engine version (major << 16 | minor << 8 | patch), at 32 u32 tick PC (0
+= none), at 36 u32 flags (bit 0: the tick is on the IOP), at 40 u32 number of
+armed stop probes (the tick included), at 44 u32 0, at 48 u64 XXH3 of the
+sorted list of (cpu << 32 | pc) as u64 (0 for none); zeros to 64.
+`pcsx2dbg.inputs.read_log(path).timing` returns them (None for an older file). A
 reader uses the header's sizes, refuses a version it does not know, and ignores
 record bytes beyond those it knows. Record, 80 bytes, one per vsync, in step
 with the first file:

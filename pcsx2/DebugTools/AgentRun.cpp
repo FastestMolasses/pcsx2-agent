@@ -127,6 +127,52 @@ namespace AgentDebug
 	bool IsEEProbePC(u32 pc) { return kindAt(0, pc) == KIND_BLOCK; }
 	bool IsIOPProbePC(u32 pc) { return kindAt(1, pc) == KIND_BLOCK; }
 	bool IsEEInlineProbePC(u32 pc) { return kindAt(0, pc) == KIND_INLINE; }
+
+	bool KeepEEProbeBlockWhole(u32 pc)
+	{
+		return g_canonicalBlocks && g_wholeProbeBlocks && g_eeProbesArmed && kindAt(0, pc) == KIND_BLOCK &&
+			   !CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, pc);
+	}
+
+	bool IOPProbeStartsBlock(u32 pc, int bpFlags)
+	{
+		if (bpFlags == 0 || !g_canonicalBlocks || !g_wholeProbeBlocks)
+			return false;
+		return ((bpFlags & 1) && kindAt(1, pc) == KIND_BLOCK) || ((bpFlags & 2) && kindAt(1, pc + 4) == KIND_BLOCK);
+	}
+
+	static std::vector<u64> stopProbeKeys()
+	{
+		std::vector<u64> keys;
+		for (int cpu = 0; cpu < 2; cpu++)
+			for (const auto& [pc, slot] : slots(cpu))
+				if (kindOf(slot) == KIND_BLOCK && !slot.runStop)
+					keys.push_back((static_cast<u64>(cpu) << 32) | pc);
+		std::sort(keys.begin(), keys.end());
+		return keys;
+	}
+
+	// The temporary stop probe of a `run {until:{pc}}` is left out: it belongs to
+	// one request, not to the recording.
+	void Run_StopProbeSet(u32* count, u64* hash)
+	{
+		const std::vector<u64> keys = stopProbeKeys();
+		*count = static_cast<u32>(keys.size());
+		*hash = keys.empty() ? 0 : Hash64(keys.data(), keys.size() * sizeof(u64));
+	}
+
+	void Run_WriteStopProbes(JW& w)
+	{
+		w.beginArray();
+		for (const u64 k : stopProbeKeys())
+		{
+			w.beginObject();
+			w.kv("cpu", (k >> 32) ? "iop" : "ee");
+			w.kvh32("pc", static_cast<u32>(k));
+			w.endObject();
+		}
+		w.endArray();
+	}
 	bool IsIOPInlineProbePC(u32 pc) { return kindAt(1, pc) == KIND_INLINE; }
 
 	bool Run_ProbeArmedAt(int cpu, u32 pc)
@@ -1533,13 +1579,46 @@ namespace AgentDebug
 		if (!VMValid())
 			return ReplyError("no VM");
 		const std::string which = req.get("cpu") && req.get("cpu")->isString() ? req.get("cpu")->s : "all";
+		// 0.8.0: `probe_blocks` "whole" | "split" also selects how the EE block at
+		// an agent stop probe is compiled from here on (AgentDebug.h,
+		// g_wholeProbeBlocks). Both caches are dropped with it, whatever `cpu` says.
+		int want = -1;
+		if (const JV* pb = req.get("probe_blocks"))
+		{
+			if (pb->isString() && pb->s == "whole")
+				want = 1;
+			else if (pb->isString() && pb->s == "split")
+				want = 0;
+			else
+				return ReplyError("probe_blocks: \"whole\" or \"split\"");
+			if (want == 1 && !g_canonicalBlocks)
+				return ReplyError("probe_blocks \"whole\" needs canonical blocks (this instance runs upstream blocks)");
+		}
+		std::string err;
+		bool changed = false;
 		RunOnCPU([&]() {
+			if (want >= 0 && (want == 1) != g_wholeProbeBlocks)
+			{
+				g_wholeProbeBlocks = (want == 1);
+				changed = true;
+				invalidateAll(0);
+				invalidateAll(1);
+			}
 			if (which == "ee" || which == "all")
 				invalidateAll(0);
 			if (which == "iop" || which == "all")
 				invalidateAll(1);
 		});
-		return ReplyOk();
+		if (!err.empty())
+			return ReplyError(err);
+		JW w;
+		w.beginObject();
+		w.kv("ok", true);
+		w.kv("probe_blocks", ProbeBlocksName());
+		w.kv("timing_model", TimingModel());
+		w.kv("changed", changed);
+		w.endObject();
+		return w.take();
 	}
 
 	// ============================================================ states

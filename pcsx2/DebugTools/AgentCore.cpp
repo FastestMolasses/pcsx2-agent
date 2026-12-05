@@ -69,6 +69,26 @@ namespace AgentDebug
 		return !(v && v[0] && v[0] != '0');
 	}();
 
+	bool g_wholeProbeBlocks = []() {
+		const char* v = std::getenv("PCSX2_AGENTDBG_SPLIT_PROBE_BLOCKS");
+		return !(v && v[0] && v[0] != '0');
+	}();
+
+	// The timing model a recording was made under (FORMATS.md): 1 = upstream
+	// blocks, 2 = canonical blocks with split probe blocks (0.4.0-0.7.x), 3 =
+	// canonical blocks with whole probe blocks (0.8.0).
+	int TimingModel()
+	{
+		if (!g_canonicalBlocks)
+			return 1;
+		return g_wholeProbeBlocks ? 3 : 2;
+	}
+
+	const char* ProbeBlocksName()
+	{
+		return (g_canonicalBlocks && g_wholeProbeBlocks) ? "whole" : "split";
+	}
+
 	std::atomic<u64> g_vsync{0};
 	std::atomic<u64> g_tick{0};
 	std::atomic<u32> g_tickPC{0};
@@ -989,6 +1009,8 @@ namespace AgentDebug
 #endif
 		w.kv("mtvu", static_cast<bool>(THREAD_VU1));
 		w.kv("canonical_blocks", g_canonicalBlocks);
+		w.kv("probe_blocks", ProbeBlocksName()); // 0.8.0
+		w.kv("timing_model", TimingModel());
 		w.kv("renderer", static_cast<int>(EmuConfig.GS.Renderer));
 		// 0.6.0: the build's real save-state version (the format state_save and
 		// state_load report), the PCSX2 release this build derives from, and the

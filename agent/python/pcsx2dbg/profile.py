@@ -22,6 +22,7 @@ environment variable PCSX2_AGENT_PROFILE.
       "pad": {"port": 0, "latency_ticks": 2, "memory": "pad"},   optional
       "symbols": [{"path": "main.sym", "tag": "main"},           optional
                   {"path": "ovl.sym", "tag": "ovl", "when": {"addr": "0x00200020", "value": 3, "size": 4}}],
+      "timing": {"probe_blocks": "split"},       optional: the probe block shape this game's recordings need
       "extra": {}                                optional: the project's own keys
     }
 
@@ -137,6 +138,13 @@ class Profile:
                                "value": _num(w["value"], f"symbols[{i}].when.value"),
                                "size": _num(w.get("size", 4), f"symbols[{i}].when.size")}
             self.symbols.append(ent)
+        # 0.8.0: recordings made by 0.4.0-0.7.x with the tick armed replay exactly
+        # only with split probe blocks (DETERMINISM.md); a project that keeps such
+        # recordings pins the shape here and apply() selects it.
+        timing = data.get("timing") or {}
+        if not isinstance(timing, dict) or timing.get("probe_blocks") not in (None, "split", "whole"):
+            raise ProfileError('timing: an object; timing.probe_blocks: "split" | "whole"')
+        self.probe_blocks: str | None = timing.get("probe_blocks")
         extra = data.get("extra") or {}
         if not isinstance(extra, dict):
             raise ProfileError("extra: an object")
@@ -184,6 +192,7 @@ class Profile:
                 "memory": {n: {"addr": f"0x{m['addr']:08x}", "len": m["len"], "space": m["space"]}
                            for n, m in self.memory.items()},
                 "pad": self.pad, "symbols": [{**e, "path": str(e["path"])} for e in self.symbols],
+                "timing": {"probe_blocks": self.probe_blocks} if self.probe_blocks else None,
                 "extra_keys": sorted(self.extra)}
 
     # ---------------------------------------------------------------- the running game
@@ -242,9 +251,21 @@ class Profile:
         for another game raises ProfileMismatch and nothing is applied, unless
         allow_mismatch."""
         from . import symbols as _symbols
-        check = self.require_game(client.call("hello"), allow_mismatch)
-        out: dict = {"game": check,
-                     "tick": client.call("set_tick_pc", pc=self.tick_pc, cpu=self.tick_cpu, reset=reset)}
+        hello = client.call("hello")
+        check = self.require_game(hello, allow_mismatch)
+        out: dict = {"game": check}
+        if self.probe_blocks:
+            emu = hello.get("emulator") or {}
+            if "probe_blocks" not in emu:        # an engine before 0.8.0 has split probe blocks only
+                out["timing"] = {"probe_blocks": "split", "changed": False}
+                if self.probe_blocks != "split":
+                    out["timing"]["warning"] = "this engine (before 0.8.0) cannot compile whole probe blocks"
+            elif emu["probe_blocks"] != self.probe_blocks:
+                r = client.call("jit_reset", cpu="ee", probe_blocks=self.probe_blocks)
+                out["timing"] = {"probe_blocks": r.get("probe_blocks"), "changed": bool(r.get("changed"))}
+            else:
+                out["timing"] = {"probe_blocks": emu["probe_blocks"], "changed": False}
+        out["tick"] = client.call("set_tick_pc", pc=self.tick_pc, cpu=self.tick_cpu, reset=reset)
         loaded = []
         for e in self.symbols if symbols else []:
             src = Path(e["path"])

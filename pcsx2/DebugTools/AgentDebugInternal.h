@@ -161,7 +161,7 @@ namespace AgentDebug
 	inline constexpr u32 PAD_SLOTS = 8;
 	inline constexpr u32 PORTS_HEADER_BYTES = 64;
 	inline constexpr u32 PORTS_RECORD_BYTES = 80;
-	void Input_PortsFileHeader(u8* out64);
+	void Input_PortsFileHeader(u8* out64, u32 stopProbes, u64 stopProbesHash);
 	void Input_ApplyPortsRecord(const u8* rec80);
 	void Input_Shutdown();
 	// A frame-store replay record that marks a memory-card re-seat (CPU thread, vsync start).
@@ -300,6 +300,14 @@ namespace AgentDebug
 	std::string Cmd_ProbeRemove(const JV& req, std::string* blob);
 	std::string Cmd_ProbeList(const JV& req, std::string* blob);
 	std::string Cmd_ProbeReset(const JV& req, std::string* blob);
+	// The timing model of this instance (1 upstream blocks, 2 canonical + split
+	// probe blocks, 3 canonical + whole probe blocks) and "whole" / "split".
+	int TimingModel();
+	const char* ProbeBlocksName();
+	// The armed stop probes (block probes: stop, tick, run-until), for recording
+	// metadata: their number and an XXH3 of the sorted (cpu, pc) list. CPU thread.
+	void Run_StopProbeSet(u32* count, u64* hash);
+	void Run_WriteStopProbes(JW& w);
 	std::string Cmd_JitReset(const JV& req, std::string* blob);
 	std::string Cmd_StepTicks(const JV& req, std::string* blob);
 	std::string Cmd_StateSave(const JV& req, std::string* blob);

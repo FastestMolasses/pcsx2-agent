@@ -31,12 +31,12 @@ image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md
 Base: PCSX2 v2.9.217 ([docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md); states
 made on an earlier base load only with a build of that base). Built and run on
 **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**; on this base
-(version 0.7.0) `test_offline.py` 66/66, `test_sessions.py` 35/35,
+(version 0.8.0) `test_offline.py` 74/74, `test_sessions.py` 35/35,
 `test_cleanup.py` 82/82, `test_client.py` 40/40, `v1_smoke.py --full` 70/70,
 `test_bios.py` 144/144 and `test_mcp.py` 31/31
-pass, and with one commercial game `test_game.py` 39/39, `test_step.py` 8/8
-and `test_restore.py` 11/11 ([docs/TESTS.md](docs/TESTS.md)). The three game tests
-also run on the fork's own test program, with no game (41/41, 8/8, 11/11). CI
+pass, and with one commercial game `test_game.py` 41/41, `test_step.py` 8/8,
+`test_restore.py` 11/11 and `test_observer.py` 25/25 ([docs/TESTS.md](docs/TESTS.md)). The four game tests
+also run on the fork's own test program, with no game (43/43, 8/8, 11/11, 27/27). CI
 runs the emulator-free tests on Linux, macOS and Windows and builds the
 emulator on Linux (the Windows build job has not completed a run yet); it
 starts no emulator, so the launcher's Linux and Windows paths remain

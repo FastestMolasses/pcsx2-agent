@@ -77,6 +77,8 @@ meaning outside the emulator version that wrote it.
 
 | Item | Today |
 |---|---|
+| No observer effect for a stop probe at a PC a path runs through (the check emitted inside the block, with a halt that resumes the rest of that block) | since 0.8.0 a stop probe is free at a branch target; at a run-through PC that path's block still ends there ([DETERMINISM.md](DETERMINISM.md)) |
+| The same for v1 breakpoints | compiled as upstream compiles them: a one-instruction block while the breakpoint exists |
 | Memory writes at a PC inside the one-request tick (`step_ticks` with pokes) | `step_ticks` does pad + run + reads + hashes; a write at a PC needs `run {until:{pc}}` + `mem_write` + `run` (three requests, [RECIPES.md](RECIPES.md) section 1) |
 | Event logs: CDVD commands, SIF DMA and RPC, EE/IOP DMA, syscalls, interrupts, IOP module loads | not recorded; frame stores show their effects on memory |
 | IOP memwatch | memwatches are EE-only |

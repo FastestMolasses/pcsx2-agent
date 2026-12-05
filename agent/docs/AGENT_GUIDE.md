@@ -44,9 +44,10 @@ The full model and the evidence are in [DETERMINISM.md](DETERMINISM.md). The
 rules to work by:
 
 1. **Stops at a vsync boundary are exact** (`run {until:{vsyncs}}`, `halt`).
-2. **Stops at a PC are exact when the PC starts a block**: a branch target such
-   as a loop top or a function entry. Choose such PCs for the tick PC, for
-   `until.pc` and for stop probes.
+2. **Stops at a PC are exact**, and at a branch target (a loop top, a function
+   entry) arming the stop changes no timing at all (0.8.0). Choose such PCs
+   for the tick PC, for `until.pc` and for stop probes; at a PC that a path
+   runs through, that path's block ends there while the probe is armed.
 3. **Count and log probes are inline**: no observer effect, no speed loss.
    They never fire on a branch delay slot.
 4. **Stop probes, `until.pc` targets, the tick PC and memwatches change block
@@ -245,8 +246,10 @@ unverified, and so is a native arm64 build ([BUILD.md](BUILD.md),
   a state whose save version differs and leaves the VM untouched. Regenerate
   states with this build.
 - **Halts are exact only at block starts.** Pick tick PCs, `until.pc` targets
-  and stop probes that are branch targets (loop tops, function entries), and
-  arm the same ones in runs you compare.
+  and stop probes that are branch targets (loop tops, function entries): there
+  an armed probe costs nothing (0.8.0). Elsewhere arm the same ones in runs
+  you compare. Recordings made before 0.8.0 with the tick armed need
+  `split_probe_blocks` ([DETERMINISM.md](DETERMINISM.md)).
 - **Count and log probes never fire on a branch delay slot.** `pcsx2_probe`
   returns `delay_slot_pcs` and a `warning`; probe the branch or its target.
 - **Ticks stop advancing during nested loops** (a movie or a loader that runs

@@ -5,8 +5,9 @@ here comes from a test in `agent/tests/` ([TESTS.md](TESTS.md)). The numbers
 were measured on one machine (Apple M1 Pro, macOS, the x86_64 build with its
 recompilers under Rosetta 2, base PCSX2 v2.9.114), with the software renderer
 unless noted, on the PS2 BIOS and on one commercial game. The fork has since
-moved to PCSX2 v2.9.217; the BIOS tests were re-run there, the game tests were
-not ([TESTS.md](TESTS.md)). They are evidence,
+moved to PCSX2 v2.9.217; the BIOS and game tests were re-run there
+([TESTS.md](TESTS.md)); the 0.8.0 statements were measured there, on the
+fork's test program and on one commercial game. They are evidence,
 not a guarantee for every game: rerun the game tests with your own game and
 profile before you rely on a property.
 
@@ -26,10 +27,12 @@ PC, the code and the armed stop probes (breakpoints, stop probes, the tick PC,
 memwatches), never on what was compiled before. Dropping compiled code is then
 timing-neutral, and a run that restores a checkpoint, loads a state or resets
 the JIT continues exactly like the same inputs run straight (next section).
-What still changes block shapes is arming or disarming a stop probe or a
-memwatch, at the PCs concerned. Halting the VM is exact only at a block start
-(a stop probe makes its PC one). Everything else in this page follows from
-that.
+Halting the VM is exact only at a block start, so a stop probe makes its PC
+one. **Since 0.8.0 that is all a stop probe does** ("whole probe blocks", the
+section after next): at a PC that every path reaches by a branch or jump it
+changes nothing, armed or not, halting or not. What still changes block shapes
+is a stop probe at a PC that some path runs through, a v1 breakpoint, and a
+memwatch. Everything else in this page follows from that.
 
 ## Canonical block shapes (0.4.0): restore-then-run equals the straight run
 
@@ -89,13 +92,79 @@ What this means for you:
   state file carries the controller's pad, not a session's hold). Input
   timelines are not rewound by any restore.
 
+## Whole probe blocks (0.8.0): arming the tick PC changes no timing
+
+Until 0.7.x a stop probe (the tick PC, a `stop` probe, a `run {until:{pc}}`
+target) was compiled the way upstream compiles a breakpoint: the PC became a
+block of **one instruction** (two for a branch). The block that starts there
+was split in two, so its cycle rounding moved, and with more than 6
+instructions before the split an event test was added. Measured on the fork's
+test program (`agent/tests/testprog`), whose tick PC is reached only by jumps:
+the run with the tick armed was 4 EE cycles ahead of the same run without it
+at the first vsync, and the hashes differed from there on. "Prefer branch
+targets" did not avoid it. Armed runs agreed with each other; an armed run did
+not agree with an unarmed one.
+
+Since 0.8.0 the EE block that starts at an agent stop probe keeps its extent
+and its cycle accounting; only the probe's check is emitted in front of it. On
+the IOP, upstream emits a breakpoint's check in place and never ends a block
+for it, so a halt in the middle of a block dropped the cycles of the block's
+earlier instructions (measured on one game: after such halts the run left the
+path of the run that never halted); since 0.8.0 an agent stop probe on the IOP
+starts a block, as on the EE. The contract, the same on both CPUs:
+
+| The stop probe's PC | Armed against not armed | Halting against not halting |
+|---|---|---|
+| every path reaches it by a branch or jump (a loop top, a function entry, an exception vector) | **identical**: every vsync's ee_cycle, iop_cycle and hashes | **identical** |
+| some path runs through it (the instruction before it is not a branch's delay slot) | a block ends there on that path: the cycle rounding of that block and, on the EE with more than 6 instructions before it, an event test move. Bounded, and the same in every run with that probe armed | **identical** |
+
+Evidence (`agent/tests/test_observer.py`, one instance, every variant from one
+checkpoint, per-vsync ee_cycle, iop_cycle and root hash): on the test program
+over 60 vsyncs and on one commercial game over 120 vsyncs from a gameplay
+state, the unarmed run equals the run with the tick PC armed, the run that
+halts at every tick, the run that halts at a `stop` probe there, the run with
+inline `count` probes, and the runs with an IOP stop probe at the IOP's
+exception vector (halting and not). At a PC a path runs through (the test
+program's `mix_tail`; the IOP vector + 0x10) armed runs agree with each other,
+halting or not; against the unarmed run the test program's EE case differs by
+1 cycle at the second vsync, the IOP cases did not differ in these windows.
+
+**Recordings made before 0.8.0.** A recording made with a stop probe armed
+(every `step_ticks` / `run {ticks}` recording has the tick PC armed) was timed
+with split probe blocks, and replays exactly only with them. The engine keeps
+that shape, and the tools select it from the recording:
+
+| | |
+|---|---|
+| Select at launch | `LaunchConfig.split_probe_blocks` / `pcsx2_launch {split_probe_blocks:true}` / `PCSX2_AGENTDBG_SPLIT_PROBE_BLOCKS=1` |
+| Select at run time | `jit_reset {probe_blocks:"split"\|"whole"}` (drops the compiled code; timing-neutral by itself) |
+| Per game | the profile's `timing.probe_blocks` ([PROFILES.md](PROFILES.md)): applying the profile selects it, so a project that keeps older recordings pins `"split"` in one place |
+| What an instance runs | `hello.emulator.probe_blocks` (`whole` \| `split`) and `timing_model`: 1 upstream blocks, 2 canonical blocks with split probe blocks (0.4.0 to 0.7.x), 3 canonical blocks with whole probe blocks (0.8.0) |
+| What a recording was made under | a frame store's `run.json` (`emulator.timing_model`, `probe_blocks`, `stop_probes`); an input log's every-slot header ([FORMATS.md](FORMATS.md)). A recording that does not say was made before 0.8.0: model 2 |
+| `restore_frame` | reads the store's model and switches the instance to it before the replay (`probe_blocks_changed`); warns (`timing_warning`) when the armed stop probes differ from the store's or the block model cannot be matched |
+| `pcsx2dbg.inputs.replay()`, `pcsx2_input {action:"replay"}` | select the log's model first (`timing` in the result); `timing:"keep"` leaves the instance alone |
+| A script of your own (pads sent by `step_ticks`) recorded before 0.8.0 | nothing in the script says how it was recorded: launch with `split_probe_blocks`, or pin it in the profile |
+
+Verified: a `step_ticks` hash log of 300 ticks recorded with 0.7.0 (tick armed,
+a pad script) from one state replays to identical ee_cycle, iop_cycle and
+hashes on 0.8.0 with split probe blocks, selected at launch and at run time,
+on the test program and on one commercial game. With whole blocks the test
+program differs from tick 1 (1 cycle); the commercial game happened to be
+identical over those 300 ticks (its tick block rounds the same either way),
+which is luck, not a guarantee. A state file carries no block shapes and runs
+under whichever model the instance has.
+
+v1 breakpoints (`set_breakpoint`, the Qt debugger) and memwatches are compiled
+as upstream compiles them and still split blocks while armed.
+
 ## Exact (no observer effect)
 
 | What | Evidence |
 |---|---|
 | Stopping at a vsync boundary (`run {vsyncs}`, `halt`) | free run = run with captures and stops at vsyncs; hash logs identical over 600 frames (game) |
-| Stopping at a PC that is already a block start (a loop top such as the tick PC) | 240 single-tick halts, hash log identical to the free run; 200 consecutive `run {ticks:1}` each advanced the game's loop counter by exactly 1 |
-| Inline probes (`count`, `log`, table triggers) | 1,200 armed on function entries: hash log identical to the free run over 600 frames, speed unchanged (237 vs 238 vsyncs/s) |
+| Arming a stop probe (the tick PC) at a PC every path reaches by a branch, and halting there (0.8.0) | cycle counts and hashes at every vsync equal the unarmed run, halting at every tick or never: test program 60 vsyncs, one game 120 vsyncs (`test_observer.py`); before 0.8.0 only "armed in both runs" held |
+| Halting at any stop probe (EE or IOP) against not halting, same probes armed | identical at every vsync, also at a PC a path runs through (`test_observer.py`) |
+| Inline probes (`count`, `log`, table triggers) | 1,200 armed on function entries: hash log identical to the free run over 600 frames, speed unchanged (237 vs 238 vsyncs/s); 0.8.0: 6 on the test program (59 million hits in 60 vsyncs) and one on a game: every vsync's ee_cycle, iop_cycle and hash equal the unarmed run |
 | Captures without state keyframes (`state_every: 0`), with contents and fields | identical to the free run over 600 frames |
 | Watch tables, audio tap, GS reads, memory reads | read-only taps |
 | Replay from a state saved by this fork (including the pad it was saved with) | live run vs loaded state: byte-identical over 120 frames (BIOS, MTVU on and off) and 240 frames (game); 4 separate processes replaying one state file: identical; `restore_frame` verified at 8 random frames |
@@ -107,7 +176,9 @@ What this means for you:
 | What | Effect | What to do |
 |---|---|---|
 | State keyframes in a capture (`state_every > 0`), `state_save`/`checkpoint_save` with `exact:true` | **no longer perturbing since 0.4.0**: the cache clear is timing-neutral with canonical blocks (measured from one gameplay state: after 900 vsyncs a capture with state keyframes every 60 frames ends with the free run's ee_cycle, iop_cycle and region hashes; with upstream blocks it ends 1 EE cycle off with different hashes, as on 0.3.0, where the first difference was at frame 366: IOP timer samples, CP0 Count; `test_game.py` also reports no differing frame) | nothing; with `upstream_blocks` it still drifts |
-| Block probes (`kind: stop`, `run {until:{pc}}` targets, the tick) | the probe's PC becomes a block start on every path through it: a path that used to run through that PC inside a longer block now ends a block there (an extra event-test point, different cycle rounding). With canonical blocks this is the only way an armed tool changes block shapes, and it is the same in every run with the same probes | arm the same stop probes (the tick PC) in runs you compare; prefer branch targets (loop tops, function entries), which most paths reach by a branch anyway |
+| Stop probes (`kind: stop`, `run {until:{pc}}` targets, the tick) at a PC that some path **runs through** | that path ends a block there (different cycle rounding; on the EE an extra event test after more than 6 instructions). Nothing else: since 0.8.0 a stop probe at a PC reached only by branches has no effect (section above). The same in every run with the same probes, halting or not | pick branch targets (loop tops, function entries); otherwise arm the same stop probes in the runs you compare. Recordings say which were armed (`run.json` `stop_probes`) |
+| Split probe blocks (`probe_blocks: split`, every version before 0.8.0) | every armed EE stop probe splits the block at its PC, also at a branch target (test program: 4 cycles at the first vsync) | only to replay recordings made that way |
+| v1 breakpoints (`set_breakpoint`) | compiled as upstream does: the PC is a one-instruction block while the breakpoint exists | use probes; remove breakpoints before a run you compare |
 | Memwatches (and v1 memchecks) | while any is armed every memory instruction compiles as its own block, and every access is checked: slower, and event timing can change | arm for short windows; `stop:false` keeps it running |
 | Arming/disarming a stop probe or memwatch in the middle of a run | the block shapes around its PCs change from then on (the cache drop itself is timing-neutral since 0.4.0) | for exact A/B comparisons, arm the same probes at the same point in both runs, or start both from the same `checkpoint_restore`/`state_load` and arm right after it, as the tests do |
 | v1 `pause` from a client while running | lands at the next vsync boundary (exact) | fine |
@@ -179,8 +250,9 @@ without it load exactly as upstream; the entry's layout is in
   `pcsx2_launch` fixes it to 2026-01-01 00:00:00 by default; from Python set
   `LaunchConfig.rtc` yourself (it has no default).
 - **Different settings are different machines.** Compare runs only between
-  instances with the same renderer, MTVU setting, block shapes and armed stop
-  probes, started the same way.
+  instances with the same renderer, MTVU setting and timing model
+  (`hello.emulator.timing_model`), started the same way; stop probes at PCs a
+  path runs through must be the same too.
 - **MTVU** (VU1 on its own thread) did not cause divergence in these tests
   (single-instance repeats and four-process replays were identical with MTVU on
   and off), but it runs VU1 on host timing; prefer `mtvu: false` when you need

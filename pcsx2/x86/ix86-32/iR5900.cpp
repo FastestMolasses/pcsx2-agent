@@ -1525,6 +1525,10 @@ bool COP2IsQOP(u32 code)
 }
 
 
+// agent-debug fork: the start PC of the block being compiled when an agent stop
+// probe there keeps the block whole (its check is emitted by recRecompile), else 1.
+static u32 s_agentWholeProbePC = 1;
+
 void dynarecCheckBreakpoint()
 {
 	u32 pc = cpuRegs.pc;
@@ -1716,7 +1720,8 @@ void recompileNextInstruction(bool delayslot, bool swapped_delay_slot)
 	// add breakpoint
 	if (!delayslot)
 	{
-		if(encodeBreakpoint() || encodeMemcheck())
+		// agent-debug fork: recRecompile already emitted the check of a whole-block probe.
+		if (pc != s_agentWholeProbePC && (encodeBreakpoint() || encodeMemcheck()))
 			xFastCall((void*)CBreakPoints::CommitClearSkipFirst, BREAKPOINT_EE);
 
 		// agent-debug fork: inline agent probe (counter/call log). A call
@@ -2353,7 +2358,14 @@ static void recRecompile(const u32 startpc)
 	const int n1 = isBreakpointNeeded(i);
 	const int n2 = isMemcheckNeeded(i);
 	const int n = std::max<int>(n1, n2);
-	if (n != 0)
+	// agent-debug fork: an agent stop probe (the tick PC) at the block's start keeps
+	// the block whole. Its check is emitted in front of the block (below) and the
+	// scan runs on as it does without the probe, so arming the probe changes
+	// neither the block's extent nor its cycle accounting (AgentDebug.h,
+	// g_wholeProbeBlocks). Upstream breakpoints and memchecks keep their own blocks.
+	const bool agent_whole_probe = (n1 == 1 && n2 == 0 && AgentDebug::KeepEEProbeBlockWhole(i));
+	s_agentWholeProbePC = agent_whole_probe ? startpc : 1;
+	if (n != 0 && !agent_whole_probe)
 	{
 		s_nEndBlock = i + n * 4;
 		goto StartRecomp;
@@ -2364,7 +2376,7 @@ static void recRecompile(const u32 startpc)
 		BASEBLOCK* pblock = PC_GETBLOCK(i);
 
 		// stop before breakpoints
-		if (isBreakpointNeeded(i) != 0 || isMemcheckNeeded(i) != 0)
+		if ((isBreakpointNeeded(i) != 0 || isMemcheckNeeded(i) != 0) && !(agent_whole_probe && i == startpc)) // agent-debug fork: the last term
 		{
 			s_nEndBlock = i;
 			break;
@@ -2648,6 +2660,14 @@ StartRecomp:
 
 	// Detect and handle self-modified code
 	memory_protect_recompiled_code(startpc, (s_nEndBlock - startpc) >> 2);
+
+	// agent-debug fork: the check of a probe that keeps its block whole, in front
+	// of everything the block does (also of the two skip paths below).
+	if (agent_whole_probe)
+	{
+		encodeBreakpoint();
+		xFastCall((void*)CBreakPoints::CommitClearSkipFirst, BREAKPOINT_EE);
+	}
 
 	// Skip Recompilation if sceMpegIsEnd Pattern detected
 	const bool doRecompilation = !skipMPEG_By_Pattern(startpc) && !recSkipTimeoutLoop(timeout_reg, is_timeout_loop);

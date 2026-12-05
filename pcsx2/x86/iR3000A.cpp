@@ -1726,6 +1726,16 @@ static void iopRecRecompile(const u32 startpc)
 			break;
 		}
 
+		// agent-debug fork: an agent stop probe starts a block (as breakpoints do
+		// on the EE), so a halt there loses no cycles of earlier instructions
+		// (AgentDebug.h, g_wholeProbeBlocks). Upstream IOP breakpoints stay inline.
+		if (i != startpc && AgentDebug::g_iopProbesArmed && AgentDebug::IOPProbeStartsBlock(i, psxIsBreakpointNeeded(i)))
+		{
+			link_next_block = 1;
+			s_nEndBlock = i;
+			break;
+		}
+
 		psxRegs.code = iopMemRead32(i);
 
 		switch (psxRegs.code >> 26)

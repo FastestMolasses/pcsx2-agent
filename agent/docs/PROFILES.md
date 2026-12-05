@@ -49,7 +49,7 @@ strings.
 | Key | Required | Meaning |
 |---|---|---|
 | `schema` | yes | exactly `"pcsx2-agent-profile/1"` |
-| `tick.pc` | **yes** | PC of the game's **main-loop top**: executed once per pass of the main loop, and a branch target (so a stop there is exact). 4-byte aligned. This defines a "tick" for `run {until:{ticks}}`, `step_ticks`, tick tables and every record's tick stamp |
+| `tick.pc` | **yes** | PC of the game's **main-loop top**: executed once per pass of the main loop, and a branch target: every path reaches it by a branch or jump, so arming it changes no timing and a stop there is exact ([DETERMINISM.md](DETERMINISM.md)). 4-byte aligned. This defines a "tick" for `run {until:{ticks}}`, `step_ticks`, tick tables and every record's tick stamp |
 | `tick.cpu` | no | `ee` (default) or `iop` |
 | `name` | no | free text for humans |
 | `serial` | no, recommended | the disc's serial as `hello.game.serial` reports it (`pcsx2_launch` shows it). Compared with the running disc before the profile is applied; punctuation and case are ignored, so `SLUS-000.00` and `slus_00000` are the same serial |
@@ -59,6 +59,7 @@ strings.
 | `pad.latency_ticks` | no | how many ticks after a pad hold is set the game's own pad memory shows it. Informational: your scripts use it to line inputs up with what the game sees |
 | `pad.memory` | no | which `memory` entry holds the pad word (default `"pad"` when that entry exists) |
 | `symbols` | no | symbol sets to load: `path` (relative to the profile file; `.sym`, `.csv` or a `name = 0xADDR;` list, see [FORMATS.md](FORMATS.md)), `tag`, optional `base`, `cpu`, and `when {addr, value, size}` for code that is only loaded at times (the set is active while that memory holds that value) |
+| `timing.probe_blocks` | no | `"split"` or `"whole"` (0.8.0). Applying the profile selects this probe block shape (`jit_reset {probe_blocks}`). Leave it out for a new project (the engine's default, whole, has no observer effect at a branch target). Set `"split"` when the project keeps recordings made by 0.4.0 to 0.7.x with the tick armed: they replay exactly only with split probe blocks ([DETERMINISM.md](DETERMINISM.md)) |
 | `extra` | no | your project's own keys (state-file prefixes, route names, anything). The fork's tools ignore it |
 
 Well-known `memory` names:

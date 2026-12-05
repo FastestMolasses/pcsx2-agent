@@ -197,10 +197,13 @@ What to know:
 - **Count and log probes are inline**: a call in place, no block split. A run
   with them armed has the same per-frame hashes and the same speed as a run
   without (measured with 1,200 armed).
-- **A stop probe changes block shapes** at its PC (the PC becomes a block
-  start on every path). That is what makes the halt exact, and it is the same
-  in every run with the same stop probes: arm identical ones in runs you
-  compare, at the same point.
+- **A stop probe makes its PC a block start**, which is what makes the halt
+  exact. Since 0.8.0 that is all it does: at a PC every path reaches by a
+  branch (a loop top, a function entry) a run with the probe armed, halting or
+  not, is cycle-identical to a run without it. At a PC a path runs through,
+  that path's block ends there, the same in every run with the probe: arm
+  identical ones in the runs you compare
+  ([DETERMINISM.md](DETERMINISM.md#whole-probe-blocks-080-arming-the-tick-pc-changes-no-timing)).
 - **Delay slots.** A count or log probe on a branch delay slot never fires.
   `add` lists such PCs in `delay_slot_pcs` with a `warning`: probe the branch
   or its target.
@@ -373,7 +376,11 @@ state. `log.timeline()` gives the `input_timeline` parameters if you want to
 edit them first; `log.records[i]["pads"]` is the pad of every slot at vsync i.
 
 Conditions for an exact replay: the same start state, the same launch options
-(renderer, MTVU, block shapes), the same stop probes and tick PC armed, and
+(renderer, MTVU), the recording's timing model (0.8.0: the log's header and a
+store's `run.json` name it, and `replay` / `restore_frame` select its probe
+block shape: a log recorded before 0.8.0 replays with split probe blocks, as
+it was made; the reply's `timing` says what was selected), the same stop
+probes at PCs a path runs through, and
 the log turned on at the point where the replay installs the timeline (both
 paused at the start state). The record layout is in
 [FORMATS.md](FORMATS.md) ("Input records"). Frame-store replays

@@ -50,8 +50,8 @@ the keep folder holds data read from your BIOS or game. Delete the test's
 | `PCSX2_AGENT_MIN_FREE_GB` | all emulator tests | optional: the free-disk floor for captures on this machine, in GiB (default 2). The tests' captures need well under 1 GiB, so they run on a nearly full disk without it |
 | `--iso` or `PCSX2_AGENT_ISO` | game tests | your own disc image. Neither this nor a profile given: the test program, generated into `<scratch>/testprog/` |
 | `--profile` or `PCSX2_AGENT_PROFILE` | game tests | the game's profile JSON. It must name `tick.pc` and `memory.loop_counter` (a u32 the game adds 1 to once per main-loop pass) |
-| `--state` | `test_step.py`, `test_restore.py` | a save state of that game, saved by this fork (`state_save`), at a point where the pad controls something. With the test program the test makes the state itself (tick 200) |
-| `--elf` | `test_step.py`, `test_restore.py` | optional `-elf` override for the state load (the disc's boot ELF) |
+| `--state` | `test_step.py`, `test_restore.py`, `test_observer.py` | a save state of that game, saved by this fork (`state_save`), at a point where the pad controls something. With the test program the test makes the state itself (tick 200) |
+| `--elf` | `test_step.py`, `test_restore.py`, `test_observer.py` | optional `-elf` override for the state load (the disc's boot ELF) |
 | `--min-free-gb` | `test_game.py` | free disk space its captures insist on. The engine's default is 20 GiB and a capture is refused below it; the test program's captures total about 60 MB, so a small value is safe there |
 
 ## The tests
@@ -73,6 +73,7 @@ Rosetta 2); the game tests' times depend on the game.
 | `test_game.py` | build, BIOS; the test program, or your disc image and profile | On a cold boot of the game: `hello.game` names a disc with a serial and a CRC, the profile matches it, and a profile for another game is refused; the game reaches its tick PC; N single-tick runs each advance the game's own loop counter by exactly 1; determinism from one checkpoint (the same run twice, tick-stepped, with hundreds of inline probes armed, with an observing capture: all equal to the free run); capture throughput per mode; offline reconstruction; one field per frame; random `restore_frame` targets verified; a tick-triggered table; a memwatch on the loop counter; the audio tap; the displayed field; a second instance (own port, PINE slot and data folder, booted with the same state) replays identically in parallel; the divergence finder pinpoints a deliberately different input (on the test program, which ignores the pad: one flipped bit written to its `rng` word after 30 frames); the pad across loads (restores inside and after presses, `state_load` / `checkpoint_restore` restore the saved pad, the pad held before a load does not matter); every shutdown within 5 s | 1 min with the measured game and default options; longer with more probes, restores or vsyncs | `<keep>/<session id>/report-game.json` |
 | `test_step.py` | build, BIOS; the test program, or your disc image, profile and `--state` | `step_ticks` exactness and speed: a scripted pad sequence from one state, 3 `step_ticks` runs idle and 3 under artificial CPU load (`yes > /dev/null` processes, killed by their own PIDs), plus `pad_set` on a new connection while paused + `run` + `hash_regions`, idle and under load: every per-tick stop reason, tick, vsync, ee_cycle, iop_cycle, root hash and ee_ram hash identical; every tick executed; the pad script changes the game (the test program ignores the pad: its memory changes every tick by itself, and the check says so); ticks/s against the multi-request driver pattern and a bare `run`; the state file is unchanged | about 3.5 min | `<scratch>/report-step.json` (or `--report`) |
 | `test_restore.py` | build, BIOS; the test program, or your disc image, profile and `--state` | Restore-then-run equals the straight run (canonical block shapes): fresh instances from one state, one pad script with `step_ticks {hash:true}`; a straight run against detours at three ticks (`--positions`, default 97,150,333) by `checkpoint_save` + other input + `checkpoint_restore`, by `state_save` + detour + `state_load` (on the test program each detour also flips a bit in its `rng` word, so that the discarded detour really leaves the straight run's path), by `jit_reset {cpu:"all"}`, by a checkpoint detour whose client does not resend the pad (the restored `pad_hold` must equal the pad held at the save), and a mix under CPU load: every later stop reason, tick, ee_cycle, iop_cycle, root hash and ee_ram hash equal; `hello.emulator.canonical_blocks` is true. Control (a metric, not a check): an instance with upstream block shapes reports where it diverges | about 2.5 min | `<scratch>/report-restore.json` (or `--report`) |
+| `test_observer.py` | build, BIOS; the test program, or your disc image, profile and `--state` | Observer effects of probes, with cycle counts (0.8.0, whole probe blocks). One instance, every variant from one checkpoint, per-vsync ee_cycle, iop_cycle and root hash: nothing armed (twice) against the tick PC armed, halting at every tick, a `stop` probe halting at every hit, inline `count` probes, and an IOP stop probe at the IOP's exception vector (halting and not): all equal. An IOP stop probe at a PC the block runs through: halting or not, the armed runs agree. Split probe blocks (`jit_reset {probe_blocks:"split"}`): armed and halting equals armed and not halting, and on the test program the armed run must differ from the unarmed one (the 0.7.x effect, the control). On the test program a stop probe at a PC one path runs through: the remaining difference is a metric. A recording's timing metadata (`run.json`, the input log header). `restore_frame` on a store recorded with split blocks, and on the same store stripped of its timing keys (as made before 0.8.0), from an instance on whole blocks: switches and verifies | about 1 min | `<scratch>/report-observer.json` (or `--report`) |
 
 `test_step.py` and `test_restore.py` play a fixed pad script (directions and
 buttons). With your own game they pass only from a state in which that input
@@ -333,6 +334,30 @@ Limits of this evidence: one game, one machine, the software renderer, MTVU
 off, the tick probe as the only armed probe, and audio tapped at a silent
 point. Rerun everything on your own setup rather than relying on these
 tables.
+
+**Version 0.8.0** (same machine, build type and base; after whole probe
+blocks, the kernel-RAM memwatch fix and the MSVC fix):
+
+| Test | Result |
+|---|---|
+| `test_offline.py` | 74/74 |
+| `test_sessions.py` | 35/35 |
+| `test_cleanup.py --emulator` | 82/82 (66/66 without the emulator part) |
+| `test_client.py` | 40/40 |
+| `check_docs.py`, `check_mcp_stdio.py` | pass |
+| `v1_smoke.py --full` | 70/70 |
+| `test_bios.py` | 144/144 |
+| `test_mcp.py` | 31/31 |
+| `core_test --gtest_filter='AgentPathGuard.*'` | 6/6 |
+| `test_game.py`, `test_step.py`, `test_restore.py`, `test_observer.py` on the test program | 43/43, 8/8, 11/11, 27/27 |
+| the same four on one commercial game (`--probes 1200`; a gameplay state; `test_observer.py --vsyncs 120`) | 41/41, 8/8, 11/11, 25/25 |
+
+Also checked by hand for 0.8.0, not a repository test (it needs a recording
+made by the older build): 300-tick `step_ticks` hash logs recorded with 0.7.0
+from one state, the tick armed and a pad script playing, replay to identical
+ee_cycle, iop_cycle and hashes on 0.8.0 with split probe blocks, selected at
+launch and with `jit_reset` (test program; launch option on one commercial
+game).
 
 **The game tests on the test program** (no game; `agent/tests/testprog`), same
 machine. On the current base with the engine at 0.6.0 plus later development

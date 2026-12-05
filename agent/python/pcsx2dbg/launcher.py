@@ -171,6 +171,8 @@ class LaunchConfig:
     pads: int | None = None                  # 1 or 2: DualShock 2 controllers in ports 1..N, none in the others
                                              # (None: as the ini says; PCSX2's default is one, in port 1)
     upstream_blocks: bool = False            # A/B only: upstream block shapes (cache-history-dependent timing)
+    split_probe_blocks: bool = False         # the 0.4.0-0.7.x timing: an armed stop probe (the tick PC) splits its block;
+                                             # needed to replay recordings made by those versions with a stop probe armed
     allow_incompatible_engine: bool = False  # keep an emulator build this client cannot drive (compatibility())
     extra_args: list[str] = dataclasses.field(default_factory=list)
     ini_overrides: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
@@ -829,6 +831,8 @@ class Session:
                 "PCSX2_AGENTDBG_LEASE": str(cfg.lease_s), "PCSX2_AGENTDBG_NOPRESENT": "0" if cfg.present else "1"}
         if cfg.upstream_blocks:
             envs["PCSX2_AGENTDBG_UPSTREAM_BLOCKS"] = "1"
+        if cfg.split_probe_blocks:
+            envs["PCSX2_AGENTDBG_SPLIT_PROBE_BLOCKS"] = "1"
         if cfg.fastboot:
             args.append("-fastboot")
         if cfg.unlimited:

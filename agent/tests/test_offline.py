@@ -469,6 +469,68 @@ def attached_checks(T: Checks, tmp: Path):
     T.ok("the server exits cleanly after attached-instance calls", code == 0, code)
 
 
+def timing_checks(T: Checks, tmp: Path):
+    """0.8.0: what a recording says about its timing, and how a replay selects it
+    (no emulator: files written here, and a stand-in for the client)."""
+    import struct
+    from pcsx2dbg import inputs as input_logs
+    from pcsx2dbg.profile import Profile, ProfileError
+
+    def write_log(name: str, timing: bytes) -> Path:
+        path = tmp / name
+        rec = struct.pack("<IIHBBBBBB", 100, 7, 0x4000, 0x7f, 0x7f, 0x7f, 0x7f, 0, 1).ljust(28, b"\0") + struct.pack("<I", 0xFFFFFFFF)
+        path.write_bytes(rec)
+        head = (b"PXPADS01" + struct.pack("<IIII", 1, 64, 80, 8) + timing).ljust(64, b"\0")
+        ports = struct.pack("<IIIBB", 100, 7, 0xFFFFFFFF, 1, 0).ljust(16, b"\0") + struct.pack("<HBBBBBB", 0x4000, 0x7f, 0x7f, 0x7f, 0x7f, 1, 1)
+        Path(str(path) + ".ports").write_bytes(head + ports.ljust(80, b"\0"))
+        return path
+
+    new = input_logs.read_log(write_log("new.inputs", struct.pack("<IIIIIIQ", 3, (0 << 16) | (8 << 8) | 0, 0x00100000, 0, 1, 0, 0x1234)))
+    old = input_logs.read_log(write_log("old.inputs", b""))
+    T.ok("input log header: timing model, engine, tick PC and stop-probe set are read (0.8.0)",
+         new.timing == {"timing_model": 3, "engine": "0.8.0", "tick_pc": 0x00100000, "tick_cpu": "ee", "stop_probes": 1,
+                        "stop_probes_hash": "0x0000000000001234"} and new.timing_model == 3, new.timing)
+    T.ok("a log written before 0.8.0 has no timing and counts as model 2 (split probe blocks)",
+         old.timing is None and old.timing_model == 2 and old.records == new.records)
+
+    class Stand:
+        """Answers hello / jit_reset / state like an engine with the given emulator keys."""
+        def __init__(self, **emu):
+            self.emu, self.calls = emu, []
+
+        def call(self, cmd, **kw):
+            self.calls.append((cmd, kw))
+            if cmd == "hello":
+                return {"server_version": "0.8.0", "emulator": dict(self.emu)}
+            if cmd == "jit_reset":
+                self.emu["probe_blocks"] = kw["probe_blocks"]
+                return {"probe_blocks": kw["probe_blocks"], "changed": True}
+            raise AssertionError(cmd)
+
+    st = Stand(canonical_blocks=True, probe_blocks="whole", timing_model=3)
+    r = input_logs.select_timing(st, 2)
+    T.ok("select_timing: a model-2 recording switches a whole-blocks instance to split",
+         r == {"model": 2, "probe_blocks": "split", "changed": True} and ("jit_reset", {"cpu": "ee", "probe_blocks": "split"}) in st.calls, r)
+    r = input_logs.select_timing(st, 2)
+    T.ok("select_timing: nothing to do when the instance already has the recording's shape",
+         r["changed"] is False and "warning" not in r and sum(c[0] == "jit_reset" for c in st.calls) == 1, r)
+    r = input_logs.select_timing(Stand(canonical_blocks=True), 3)
+    T.ok("select_timing: an engine before 0.8.0 cannot make whole blocks: a warning, no call",
+         r["changed"] is False and "warning" in r, r)
+    r = input_logs.select_timing(Stand(canonical_blocks=True, probe_blocks="whole"), 1)
+    T.ok("select_timing: upstream blocks against canonical ones is a warning (a launch option)",
+         r["changed"] is False and "upstream" in r.get("warning", ""), r)
+
+    base = {"schema": "pcsx2-agent-profile/1", "tick": {"pc": "0x00100000"}}
+    T.ok("profile timing.probe_blocks is read; absent means the engine's default",
+         Profile({**base, "timing": {"probe_blocks": "split"}}).probe_blocks == "split" and Profile(base).probe_blocks is None)
+    try:
+        Profile({**base, "timing": {"probe_blocks": "half"}})
+        T.ok("profile timing.probe_blocks: another value is refused", False)
+    except ProfileError as e:
+        T.ok("profile timing.probe_blocks: another value is refused", "probe_blocks" in str(e), str(e))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scratch", type=Path, help="a new private folder (default: a temporary one)")
@@ -480,7 +542,8 @@ def main() -> int:
     tmp.mkdir(parents=True, exist_ok=True)
     T = Checks()
     try:
-        for fn in (profile_checks, symbol_checks, version_checks, launcher_checks, mcp_checks, attached_checks):
+        for fn in (profile_checks, symbol_checks, version_checks, launcher_checks, mcp_checks, attached_checks,
+                   timing_checks):
             try:
                 fn(T, tmp)
             except Exception as e:  # noqa: BLE001

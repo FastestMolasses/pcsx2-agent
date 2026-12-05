@@ -39,12 +39,42 @@ namespace AgentDebug
 	// code cache's history. PCSX2_AGENTDBG_UPSTREAM_BLOCKS=1 restores upstream (for
 	// A/B measurement only). Read at compile time on the CPU thread.
 	extern bool g_canonicalBlocks;
+	// Whole probe blocks (fork 0.8.0, default on; only with canonical blocks).
+	// Upstream compiles a breakpoint PC as a block of its own (one instruction, two
+	// for a branch), and until 0.7.x an agent stop probe (the tick PC, a `stop`
+	// probe, a run-until target) was compiled the same way: arming one split the
+	// block that starts there in two, which moved that block's cycle rounding and
+	// added an event-test point, so a run with the tick armed was not
+	// cycle-identical to the same run without it. With this on, the EE block that
+	// starts at an agent stop probe keeps its extent: only the check is emitted in
+	// front of it. A stop probe at a PC that every path reaches by a branch or
+	// jump (a loop top, a function entry) then has no observer effect at all. A
+	// block that would run through the probe's PC still ends there (a halt is
+	// exact only at a block start). PCSX2_AGENTDBG_SPLIT_PROBE_BLOCKS=1, or
+	// `jit_reset {probe_blocks:"split"}` at run time, selects the 0.4.0-0.7.x
+	// shape, which recordings made by those versions with a stop probe armed need
+	// in order to replay exactly. On the IOP, upstream emits a breakpoint's check
+	// in place and never ends a block for it, so a halt in the middle of a block
+	// dropped the cycles of the block's earlier instructions (measured on one
+	// game: a run that halted there left the path of the run that did not). With
+	// this on, an agent stop probe on the IOP starts a block as on the EE: every
+	// halt is exact, and what arming can change is the same rule on both CPUs.
+	// CPU thread.
+	extern bool g_wholeProbeBlocks;
 
 	// ---- recompiler hooks ----
 	// Compile-time query from isBreakpointNeeded()/psxIsBreakpointNeeded(): is this
 	// PC an agent probe? Only called while the matching *ProbesArmed flag is set.
 	bool IsEEProbePC(u32 pc);
 	bool IsIOPProbePC(u32 pc);
+	// Compile-time query from recRecompile() for a block's start PC that needs a
+	// breakpoint check and nothing else: true when that check is an agent stop
+	// probe's alone (no upstream breakpoint there) and whole probe blocks are on.
+	bool KeepEEProbeBlockWhole(u32 pc);
+	// Compile-time query from iopRecRecompile()'s block scan, with
+	// psxIsBreakpointNeeded(pc)'s flags: true when an agent stop probe at pc (or
+	// in the delay slot of the branch at pc) must start a block of its own.
+	bool IOPProbeStartsBlock(u32 pc, int bpFlags);
 	// Compile-time query from recompileNextInstruction()/psxRecompileNextInstruction():
 	// is this PC an inline probe (a call emitted in place, no block split)?
 	bool IsEEInlineProbePC(u32 pc);

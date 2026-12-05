@@ -296,6 +296,13 @@ namespace AgentDebug
 		u64 pendingStateFrame = 0;
 		bool needVU1 = false;
 		u64 startVsync = 0, startUnixMs = 0;
+		// 0.8.0: what the run's timing depends on besides the state and the input,
+		// as it was when the capture started (run.json).
+		int timingModel = 0;
+		std::string probeBlocks;
+		std::string stopProbesJson = "[]";
+		u32 stopProbes = 0;
+		u64 stopProbesHash = 0;
 		double startHost = 0;
 		std::string stopReason;
 		std::atomic<bool> capHit{false};
@@ -1000,7 +1007,15 @@ namespace AgentDebug
 		w.kv("mtvu", static_cast<bool>(THREAD_VU1));
 		w.kvh32("save_version", g_SaveVersion);
 		w.kv("server_version", DebugServer::SERVER_VERSION); // 0.6.0: the engine that wrote the store
+		w.kv("canonical_blocks", g_canonicalBlocks); // 0.8.0: the block shapes the run was timed with
+		w.kv("probe_blocks", c.probeBlocks);
+		w.kv("timing_model", c.timingModel);
 		w.endObject();
+		// 0.8.0: the stop probes (tick PC, stop probes) armed when the capture
+		// started. A stop probe at a PC that some path runs through changes block
+		// shapes, so a replay arms the same set.
+		w.key("stop_probes");
+		w.raw(c.stopProbesJson);
 		// 0.6.0: the input files. inputs.bin keeps its 32-byte records (one port);
 		// inputs_ports.bin holds every pad slot behind its own header.
 		w.key("inputs");
@@ -1130,7 +1145,7 @@ namespace AgentDebug
 		if (c.inputsPortsHandle)
 		{
 			std::vector<u8> ph(PORTS_HEADER_BYTES, 0);
-			Input_PortsFileHeader(ph.data());
+			Input_PortsFileHeader(ph.data(), c.stopProbes, c.stopProbesHash);
 			aw.Write(c.inputsPortsHandle, std::move(ph));
 		}
 		if (c.fields)
@@ -1459,6 +1474,14 @@ namespace AgentDebug
 			}
 		}
 		c.startUnixMs = UnixMillis();
+		c.timingModel = TimingModel();
+		c.probeBlocks = ProbeBlocksName();
+		RunOnCPU([&]() {
+			JW pw;
+			Run_WriteStopProbes(pw);
+			c.stopProbesJson = pw.take();
+			Run_StopProbeSet(&c.stopProbes, &c.stopProbesHash);
+		});
 		c.startHost = NowSeconds();
 		if (!openFiles(c, &err))
 			return ReplyError(err);
@@ -1820,6 +1843,45 @@ namespace AgentDebug
 			}
 		}
 
+		// 0.8.0: the timing model the store was recorded under (run.json; a store
+		// made before 0.8.0 does not say: canonical blocks with split probe blocks,
+		// model 2, unless this instance runs upstream blocks), and its stop probes.
+		int storeModel = g_canonicalBlocks ? 2 : 1;
+		bool storeHasProbes = false;
+		std::string storeProbes;
+		{
+			std::vector<u8> mj;
+			JV j;
+			std::string e;
+			if (readFile(dir + "/run.json", &mj) && AgentJson::Parse(std::string(mj.begin(), mj.end()), &j, &e))
+			{
+				const JV* em = j.get("emulator");
+				u64 m = 0;
+				if (em && em->get("timing_model") && em->get("timing_model")->toU64(&m) && m >= 1 && m <= 3)
+					storeModel = static_cast<int>(m);
+				if (const JV* sp = j.get("stop_probes"); sp && sp->isArray())
+				{
+					storeHasProbes = true;
+					JW pw;
+					pw.beginArray();
+					for (const JV& it : sp->a)
+					{
+						u64 pc = 0;
+						if (!it.get("pc") || !it.get("pc")->toU64(&pc))
+							continue;
+						pw.beginObject();
+						pw.kv("cpu", (it.get("cpu") && it.get("cpu")->isString() && it.get("cpu")->s == "iop") ? "iop" : "ee");
+						pw.kvh32("pc", static_cast<u32>(pc));
+						pw.endObject();
+					}
+					pw.endArray();
+					storeProbes = pw.take();
+				}
+			}
+		}
+		bool probeBlocksChanged = false;
+		std::string timingWarning, nowProbes;
+
 		const double t0 = NowSeconds();
 		// Park the VM, load the keyframe state, then replay forward with verification.
 		Run_Halt("restore_frame");
@@ -1828,6 +1890,21 @@ namespace AgentDebug
 		u64 seq = 0;
 		std::string kfVerify;
 		RunOnCPU([&]() {
+			// Replay under the store's probe block shape (the load below drops the
+			// compiled code); the two block models cannot be switched at run time.
+			if (g_canonicalBlocks && storeModel >= 2 && storeModel != TimingModel())
+			{
+				g_wholeProbeBlocks = (storeModel == 3);
+				probeBlocksChanged = true;
+			}
+			else if (storeModel != TimingModel())
+				timingWarning = g_canonicalBlocks ? "the store was recorded with upstream blocks; this instance times differently" :
+													 "the store was recorded with canonical blocks; this instance runs upstream blocks and times differently";
+			{
+				JW pw;
+				Run_WriteStopProbes(pw);
+				nowProbes = pw.take();
+			}
 			loaded = State_LoadFile(kfPath, &lerr);
 			if (!loaded)
 				return;
@@ -1885,6 +1962,23 @@ namespace AgentDebug
 		w.kv("keyframe_state", kfPath);
 		w.kv("keyframe_input_applied", !kfInput.empty()); // the pad was set to frame keyframe's recorded input
 		w.kv("inputs_all_ports", havePorts); // the store records every pad slot (0.6.0+); false: one port, as recorded
+		// 0.8.0: the store's timing model, and whether this call switched the
+		// instance's probe block shape to it (it stays switched).
+		w.kv("store_timing_model", storeModel);
+		w.kv("probe_blocks", ProbeBlocksName());
+		w.kv("probe_blocks_changed", probeBlocksChanged);
+		if (storeHasProbes && storeProbes != nowProbes)
+		{
+			w.key("store_stop_probes");
+			w.raw(storeProbes);
+			w.key("armed_stop_probes");
+			w.raw(nowProbes);
+			if (timingWarning.empty())
+				timingWarning = "the armed stop probes differ from the ones the store was recorded with; "
+								"timing can differ where a path runs through such a PC";
+		}
+		if (!timingWarning.empty())
+			w.kv("timing_warning", timingWarning);
 		if (frame == kf)
 		{
 			bool ver = false;

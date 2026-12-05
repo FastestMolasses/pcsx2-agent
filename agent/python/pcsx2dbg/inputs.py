@@ -79,6 +79,29 @@ def parse_ports(raw: bytes, what: str = "ports file") -> list[dict]:
     return out
 
 
+def parse_ports_timing(raw: bytes) -> dict | None:
+    """What the every-slot file's header says about the run's timing (engine
+    0.8.0+), or None for a file written before: {timing_model (1 upstream
+    blocks, 2 canonical blocks + split probe blocks, 3 canonical + whole probe
+    blocks), engine "M.m.p", tick_pc, tick_cpu, stop_probes (how many were
+    armed, the tick included), stop_probes_hash}."""
+    if len(raw) < PORTS_HEADER or raw[:8] != PORTS_MAGIC:
+        return None
+    model, ver, tick_pc, flags, nprobes, _ = struct.unpack_from("<IIIIII", raw, 24)
+    (probes_hash,) = struct.unpack_from("<Q", raw, 48)
+    if model == 0:
+        return None
+    return {"timing_model": model, "engine": f"{ver >> 16}.{(ver >> 8) & 0xff}.{ver & 0xff}",
+            "tick_pc": tick_pc, "tick_cpu": "iop" if flags & 1 else "ee", "stop_probes": nprobes,
+            "stop_probes_hash": f"0x{probes_hash:016x}"}
+
+
+# A recording that does not say (made before 0.8.0) was timed with canonical
+# blocks and split probe blocks, unless its instance ran upstream blocks.
+LEGACY_TIMING_MODEL = 2
+PROBE_BLOCKS = {2: "split", 3: "whole"}
+
+
 @dataclass
 class InputLog:
     """An input recording. `records`: one dict per vsync, in order: vsync, tick,
@@ -89,6 +112,13 @@ class InputLog:
     path: Path
     format: int                       # 1 = one port; 2 = every pad slot
     records: list[dict] = field(default_factory=list)
+    timing: dict | None = None        # parse_ports_timing(): None = recorded before 0.8.0
+
+    @property
+    def timing_model(self) -> int:
+        """The timing model the recording was made under (LEGACY_TIMING_MODEL
+        when it does not say)."""
+        return int(self.timing["timing_model"]) if self.timing else LEGACY_TIMING_MODEL
 
     @property
     def ports(self) -> list[int]:
@@ -138,6 +168,7 @@ class InputLog:
                 "active_ports": self.active_ports(), "reseats": len(self.reseats()),
                 "first_vsync": r[0]["vsync"] if r else None, "last_vsync": r[-1]["vsync"] if r else None,
                 "first_tick": r[0]["tick"] if r else None, "last_tick": r[-1]["tick"] if r else None,
+                "timing": self.timing, "timing_model": self.timing_model,
                 "sources": sorted({str(p["source"]) for x in r for p in x["pads"].values()})}
 
 
@@ -158,7 +189,7 @@ def _merge(path: Path, raw: bytes, ports_raw: bytes | None, what: str) -> InputL
             raise InputLogError(f"{what}: the every-slot file does not belong to this log (vsync {a['vsync']} "
                                 f"against {r['vsync']})")
         r["pads"] = a["pads"]
-    return InputLog(Path(path), 2, recs[:n])
+    return InputLog(Path(path), 2, recs[:n], parse_ports_timing(ports_raw))
 
 
 def read_log(path) -> InputLog:
@@ -185,14 +216,63 @@ def read_store_inputs(store_dir) -> InputLog:
     return _merge(main, main.read_bytes(), side.read_bytes() if side.is_file() else None, str(main))
 
 
-def replay(client, log: InputLog, reseats: bool = True) -> dict:
+def select_timing(client, model: int, what: str = "the recording") -> dict:
+    """Put the instance on the timing model a recording was made under, as far
+    as that can be done at run time: the probe block shape (`jit_reset
+    {probe_blocks}`: whole for model 3, split for model 2). Returns {model,
+    probe_blocks, changed, warning?}. A warning, not an error, where it cannot
+    be done: upstream blocks against canonical ones (a launch option), or an
+    engine older than 0.8.0, which only knows split probe blocks."""
+    emu = client.call("hello").get("emulator") or {}
+    out = {"model": model, "probe_blocks": emu.get("probe_blocks", "split"), "changed": False}
+    canonical = emu.get("canonical_blocks", True)
+    if model == 1 or not canonical:
+        if (model == 1) == bool(canonical):
+            out["warning"] = (f"{what} was made with {'upstream' if model == 1 else 'canonical'} blocks and this "
+                              f"instance runs {'canonical' if canonical else 'upstream'} blocks: timing differs "
+                              "(launch with the matching upstream_blocks setting)")
+        return out
+    want = PROBE_BLOCKS.get(model)
+    if want is None:
+        out["warning"] = f"{what}: timing model {model} is newer than this client knows"
+        return out
+    if "probe_blocks" not in emu:                      # an engine before 0.8.0: split only
+        if want != "split":
+            out["warning"] = (f"{what} was made with whole probe blocks (0.8.0+); this engine only has split "
+                              "ones: a replay with a stop probe armed can differ by cycles")
+        return out
+    if emu["probe_blocks"] != want:
+        r = client.call("jit_reset", cpu="ee", probe_blocks=want)
+        out.update(probe_blocks=r.get("probe_blocks"), changed=bool(r.get("changed")))
+    return out
+
+
+def replay(client, log: InputLog, reseats: bool = True, timing: str = "recording") -> dict:
     """Install `log` on a PAUSED instance that stands at the recording's start
     state: schedule its memory-card re-seats and upload its timeline (offset 0
     = the next vsync).  Then run len(log.records) vsyncs.  Returns {vsyncs,
     ports, entries, reseats, timeline}.  Raises when the recording holds more
-    than one slot and the engine is older than 0.6.0."""
+    than one slot and the engine is older than 0.6.0.
+
+    0.8.0: `timing` "recording" (default) first puts the instance on the
+    recording's probe block shape (select_timing: a log made before 0.8.0
+    replays with split probe blocks, as it was recorded), and the result's
+    `timing` says what was selected, with a `warning` when the armed tick PC
+    differs from the recording's; "keep" leaves the instance as it is."""
     tl = log.timeline()
     hello = client.call("hello")
+    timing_out = None
+    if timing == "recording":
+        timing_out = select_timing(client, log.timing_model, str(log.path))
+        if log.timing:
+            st = client.call("state")
+            now_pc = int(st.get("tick_pc") or 0, 16) if isinstance(st.get("tick_pc"), str) else int(st.get("tick_pc") or 0)
+            if now_pc != log.timing["tick_pc"] and "warning" not in timing_out:
+                timing_out["warning"] = (f"the tick PC armed now (0x{now_pc:08x}) is not the recording's "
+                                         f"(0x{log.timing['tick_pc']:08x}): arm the same stop probes as when it was "
+                                         "recorded, or timing can differ")
+    elif timing != "keep":
+        raise ValueError('timing: "recording" or "keep"')
     if "ports" in tl:
         from .client import version_tuple
         if version_tuple(hello.get("server_version"))[:2] < (0, 6):
@@ -205,4 +285,4 @@ def replay(client, log: InputLog, reseats: bool = True) -> dict:
         scheduled.append(rs)
     r = client.call("input_timeline", hold_last=True, **tl)
     return {"vsyncs": len(log.records), "ports": log.ports, "entries": r.get("entries"), "reseats": scheduled,
-            "timeline": {k: r.get(k) for k in ("index", "base_vsync", "base_tick", "ports")}}
+            "timeline": {k: r.get(k) for k in ("index", "base_vsync", "base_tick", "ports")}, "timing": timing_out}

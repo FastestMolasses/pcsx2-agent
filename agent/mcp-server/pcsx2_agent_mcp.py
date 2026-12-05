@@ -67,8 +67,9 @@ interrupt); {error:"gone"} = it ended (cause and last log lines included): launc
 First calls: pcsx2_launch {iso|bios_only, profile?} -> pcsx2_run {until:{ticks:N}} (without a profile:
 pcsx2_tick {pc} first) -> pcsx2_step_ticks, or pcsx2_capture {action:"start", dir} -> pcsx2_run ->
 pcsx2_capture {action:"stop"} -> pcsx2_store -> pcsx2_shutdown.
-Exactness: vsync stops and stops at a block start (loop tops) are exact; count/log probes have no observer
-effect; states saved by this fork replay exactly, and a restore followed by a script equals the same script
+Exactness: vsync stops and stops at a stop probe are exact; count/log probes have no observer effect, and
+since 0.8.0 neither has an armed tick PC or stop probe at a branch target (recordings made before 0.8.0 with
+the tick armed replay with split_probe_blocks; replay and restore_frame select it); states saved by this fork replay exactly, and a restore followed by a script equals the same script
 run straight, tick for tick. Load a game state into an instance that booted with it (statefile) or that
 already runs the game.
 Docs: pcsx2_help {topic}, or resources pcsx2://docs/<topic>: overview (start here), agent-guide, recipes,
@@ -147,7 +148,7 @@ class Bridge:
             prof = Profile.load(args.get("profile"))   # fail before anything starts
         cfg = LaunchConfig(unlimited=True, rtc="2026-01-01 00:00:00")
         for k in ("renderer", "fastboot", "unlimited", "lease_s", "present", "rtc", "mtvu", "clone_iso", "pads",
-                  "bios_only", "upstream_blocks", "port", "pine_slot", "audio_backend", "visible",
+                  "bios_only", "upstream_blocks", "split_probe_blocks", "port", "pine_slot", "audio_backend", "visible",
                   "allow_incompatible_engine"):
             if k in args:
                 setattr(cfg, k, args[k])
@@ -460,7 +461,7 @@ def t_input(a):
         if not st.get("paused"):
             raise ValueError("replay needs a paused VM standing at the recording's start state (pcsx2_halt, then "
                              "pcsx2_state load of that state)")
-        out = input_logs.replay(c, log, reseats=a.get("reseats", True))
+        out = input_logs.replay(c, log, reseats=a.get("reseats", True), timing=a.get("timing", "recording"))
         out["format"] = log.format
         out["next"] = (f"pcsx2_run {{until: {{vsyncs: {out['vsyncs']}}}}} plays the recording; then "
                        "pcsx2_hash_regions and compare with the recording's end hash")
@@ -711,7 +712,7 @@ def t_display(a):
 
 
 def t_jit_reset(a):
-    return _call(a, "jit_reset", **_pick(a, "cpu"))
+    return _call(a, "jit_reset", **_pick(a, "cpu", "probe_blocks"))
 
 
 def t_raw(a):
@@ -818,6 +819,8 @@ TOOLS = [
           "present": B, "mtvu": B,
           "pads": d("1 or 2 controllers", **I),
           "upstream_blocks": d("A/B tests only", **B),
+          "split_probe_blocks": d("the 0.4.0-0.7.x timing (an armed tick PC splits its block): to replay "
+                                  "recordings made then", **B),
           "rtc": d("fixed clock 'YYYY-MM-DD HH:MM:SS' (default 2026-01-01 00:00:00)", **S),
           "lease_s": d("default 900", **I), "fastboot": B, "clone_iso": B,
           "scratch": d("scratch base (default PCSX2_AGENT_SCRATCH; macOS: outside ~/Documents)", **S),
@@ -905,8 +908,11 @@ TOOLS = [
           "kind": enum("count", "log", "stop"), "cpu": S, "path": S, "label": S, "id": I, "ids": ARR, "all": B,
           "hit_only": B})),
     ("pcsx2_jit_reset", t_jit_reset,
-     "Drop compiled code (cpu ee|iop|all), as a state load does; it does not change timing." + NEEDS,
-     obj({"cpu": S})),
+     "Drop compiled code (cpu ee|iop|all), as a state load does; it does not change timing. probe_blocks "
+     "split|whole also selects how a block at an armed stop probe (the tick PC) is compiled: whole (default "
+     "since 0.8.0) = arming changes no timing at a branch target; split = the 0.4.0-0.7.x timing that recordings "
+     "made then with the tick armed need. Returns probe_blocks, timing_model, changed." + NEEDS,
+     obj({"cpu": S, "probe_blocks": enum("whole", "split")})),
     # ---------------------------------------------------------------- states
     ("pcsx2_state", t_state,
      "Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that "
@@ -925,13 +931,14 @@ TOOLS = [
      "(a step function; offset 0 = the next vsync), port (0), index vsync|tick, hold_last, end}, or for two "
      "controllers ports: {\"0\": [entries], \"1\": [entries]} (launch with pads:2); clear; log_on {path} / log_off "
      "record the pad applied at each vsync into a file under the root; log_info {path}; replay {path} installs a "
-     "recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names); "
+     "recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names) "
+     "and selects the recording's probe block shape (timing: recording (default) | keep; result timing); "
      "status. Buttons, a libpad mask: SELECT 1, L3 2, R3 4, START 8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, "
      "L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000; sticks "
      "0..255, 0x7f neutral." + NEEDS + " Next: pcsx2_run.",
      obj({"action": enum("timeline", "clear", "log_on", "log_off", "log_info", "replay", "status"),
           "entries": ARR, "ports": d("{slot: [entries]} or [{port, entries}]"), "index": S, "mode": S, "port": I,
-          "hold_last": B, "end": I, "path": S, "reseats": B})),
+          "hold_last": B, "end": I, "path": S, "reseats": B, "timing": enum("recording", "keep")})),
     ("pcsx2_card", t_card,
      "The instance's memory cards (scratch files, never the human's). reseat {port 0, slot 0, frames 60, at_vsync | "
      "after_vsyncs}: pull the card and put it back `frames` vsyncs later, so that the game reads it again; "

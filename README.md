@@ -44,11 +44,12 @@ Nothing about any game is built in.
   load only with a build of that base (branch `base/v2.9.114`;
   [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
 - **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
-  build under Rosetta 2. On this base (version 0.7.0): `test_offline.py`
-  66/66, `test_sessions.py` 35/35, `test_cleanup.py` 82/82, `test_client.py`
+  build under Rosetta 2. On this base (version 0.8.0): `test_offline.py`
+  74/74, `test_sessions.py` 35/35, `test_cleanup.py` 82/82, `test_client.py`
   40/40, `v1_smoke.py --full` 70/70, `test_bios.py` 144/144, `test_mcp.py`
   31/31 (BIOS boot, no game), and with one commercial
-  game `test_game.py` 39/39, `test_step.py` 8/8, `test_restore.py` 11/11: tick
+  game `test_game.py` 41/41, `test_step.py` 8/8, `test_restore.py` 11/11,
+  `test_observer.py` 25/25: tick
   stepping, exact save/load, replay and probes without observer effect hold
   on this base ([agent/docs/TESTS.md](agent/docs/TESTS.md)).
 - **Platform risk**: that configuration depends on Rosetta 2, which Apple plans

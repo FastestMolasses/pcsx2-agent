@@ -228,12 +228,22 @@ namespace AgentDebug
 		s_lastSource = SRC_REPLAY;
 	}
 
-	void Input_PortsFileHeader(u8* out)
+	// 0.8.0 fills part of the header's reserved bytes (zero in files written
+	// before) with what the run's timing depends on besides the start state and the
+	// input: the timing model, the engine version, the tick PC and the set of armed
+	// stop probes (FORMATS.md). The probe set comes from the CPU thread.
+	void Input_PortsFileHeader(u8* out, u32 stopProbes, u64 stopProbesHash)
 	{
 		std::memset(out, 0, PORTS_HEADER_BYTES);
 		std::memcpy(out, "PXPADS01", 8);
 		const u32 fields[4] = {1 /* version */, PORTS_HEADER_BYTES, PORTS_RECORD_BYTES, PAD_SLOTS};
 		std::memcpy(out + 8, fields, sizeof(fields));
+		unsigned maj = 0, min = 0, pat = 0;
+		std::sscanf(DebugServer::SERVER_VERSION, "%u.%u.%u", &maj, &min, &pat);
+		const u32 timing[6] = {static_cast<u32>(TimingModel()), (maj << 16) | ((min & 0xff) << 8) | (pat & 0xff),
+			g_tickPC.load(), static_cast<u32>(g_tickCpu.load() == 1 ? 1 : 0), stopProbes, 0};
+		std::memcpy(out + 24, timing, sizeof(timing));
+		std::memcpy(out + 48, &stopProbesHash, sizeof(stopProbesHash));
 	}
 
 	static void Card_OnVSync();
@@ -697,7 +707,10 @@ namespace AgentDebug
 					return;
 				}
 				u8 head[PORTS_HEADER_BYTES];
-				Input_PortsFileHeader(head);
+				u32 nprobes = 0;
+				u64 probesHash = 0;
+				Run_StopProbeSet(&nprobes, &probesHash);
+				Input_PortsFileHeader(head, nprobes, probesHash);
 				AsyncWriter::Get().Write(s_logPortsHandle, head, sizeof(head));
 			}
 		});
