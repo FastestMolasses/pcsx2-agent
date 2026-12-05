@@ -642,8 +642,11 @@ namespace AgentDebug
 		std::memcpy(b + 0x2A8, &cpuRegs.IsDelaySlot, 4);
 		static_assert(sizeof(fpuRegs.fpr) == 128);
 		std::memcpy(b + 0x2B0, &fpuRegs.fpr, 128);
-		std::memcpy(b + 0x330, &fpuRegs.fprc[0], 4);
-		std::memcpy(b + 0x334, &fpuRegs.fprc[31], 4);
+		// Upstream keeps only FCR31 in the register file; FCR0 is the constant
+		// revision (the value it held in the old 32-entry array after reset).
+		const u32 fcr0 = FPU_REVISION;
+		std::memcpy(b + 0x330, &fcr0, 4);
+		std::memcpy(b + 0x334, &fpuRegs.fcr31, 4);
 		std::memcpy(b + 0x338, &fpuRegs.ACC, 4);
 		std::memcpy(b + 0x33C, &fpuRegs.ACCflag, 4);
 		static_assert(sizeof(vuRegs[0].VF) == 512);
