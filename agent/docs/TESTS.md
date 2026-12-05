@@ -263,6 +263,24 @@ These results predate the generalization for public release
 previous base (PCSX2 v2.9.114): the game tests now take their game knowledge
 from a profile, and `test_offline.py` is new.
 
+**Version 0.7.0 on the same base** (the same machine and build type, the
+generated minimal ini, Python 3.13; run after safe cleanup, busy-or-gone, the
+capture disk budget and the merge of the CI and test-program work):
+
+| Test | Result |
+|---|---|
+| `test_offline.py` | 66/66 |
+| `test_sessions.py` | 35/35 |
+| `test_cleanup.py --emulator` | 82/82 (66/66 without the emulator part) |
+| `test_client.py` | 40/40 |
+| `check_docs.py`, `check_mcp_stdio.py` | pass |
+| `v1_smoke.py --full` | 70/70 |
+| `test_bios.py` | 144/144 |
+| `test_mcp.py` | 31/31 |
+| `core_test --gtest_filter='AgentPathGuard.*'` | 6/6 |
+| `test_game.py`, `test_step.py`, `test_restore.py` on the test program | 41/41, 8/8, 11/11 |
+| the same three with one commercial game (before the merge; the engine differs only by the two portability changes of the merge) | 39/39, 8/8, 11/11 |
+
 **On the current base (PCSX2 v2.9.217), version 0.6.0**, with the dependencies
 and the emulator built from scratch (macOS on Apple Silicon, x86_64 build
 under Rosetta 2, no `PCSX2_AGENT_INI`, so the generated minimal ini, Python
