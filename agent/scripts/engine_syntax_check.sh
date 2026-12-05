@@ -9,7 +9,7 @@
 #   agent/scripts/engine_syntax_check.sh clang++-15            # Linux: all files
 #   agent/scripts/engine_syntax_check.sh g++-12 pcsx2/DebugTools/AgentCore.cpp
 #
-# Needs only system headers for zstd, zlib, libzip, lz4, X11 and Wayland; every
+# Needs only system headers for zstd, zlib, lz4, X11 and Wayland; every
 # other header comes from the checkout. The flags are the ones upstream's Linux
 # job compiles pcsx2/ with (minus optimisation). Exit status 1 when any file
 # fails; every file is tried, so one run lists all errors.
@@ -56,7 +56,42 @@ value() { sed -n "s/^$1 = \"\([A-Za-z0-9._-]*\)\"\$/\1/p" agent/python/pcsx2dbg/
   echo "#define PCSX2_AGENT_BASE_TAG \"$(value UPSTREAM_BASE_TAG)\""
   echo "#define PCSX2_AGENT_BASE_COMMIT \"$(value UPSTREAM_BASE_COMMIT)\""
 } > "$gen/AgentVersion.h"
-inc="$inc -I$gen"
+# libzip is built from 3rdparty/ in a real build, and its zip.h includes a
+# zipconf.h that its own CMake writes; the system's libzip may be too old for
+# what upstream's code uses. Use the bundled zip.h with a minimal zipconf.h.
+cat > "$gen/zipconf.h" <<'ZIPCONF'
+#ifndef _HAD_ZIPCONF_H
+#define _HAD_ZIPCONF_H
+#define LIBZIP_VERSION "parse-only"
+#define LIBZIP_VERSION_MAJOR 1
+#define LIBZIP_VERSION_MINOR 99
+#define LIBZIP_VERSION_MICRO 0
+#define ZIP_STATIC
+#include <inttypes.h>
+#include <stdint.h>
+typedef int8_t zip_int8_t;
+typedef uint8_t zip_uint8_t;
+typedef int16_t zip_int16_t;
+typedef uint16_t zip_uint16_t;
+typedef int32_t zip_int32_t;
+typedef uint32_t zip_uint32_t;
+typedef int64_t zip_int64_t;
+typedef uint64_t zip_uint64_t;
+#define ZIP_INT8_MIN (-ZIP_INT8_MAX - 1)
+#define ZIP_INT8_MAX 0x7f
+#define ZIP_UINT8_MAX 0xff
+#define ZIP_INT16_MIN (-ZIP_INT16_MAX - 1)
+#define ZIP_INT16_MAX 0x7fff
+#define ZIP_UINT16_MAX 0xffff
+#define ZIP_INT32_MIN (-ZIP_INT32_MAX - 1L)
+#define ZIP_INT32_MAX 0x7fffffffL
+#define ZIP_UINT32_MAX 0xffffffffLU
+#define ZIP_INT64_MIN (-ZIP_INT64_MAX - 1LL)
+#define ZIP_INT64_MAX 0x7fffffffffffffffLL
+#define ZIP_UINT64_MAX 0xffffffffffffffffULL
+#endif
+ZIPCONF
+inc="$inc -I$gen -I3rdparty/libzip/lib"
 
 "$cxx" --version | head -1
 failed=""

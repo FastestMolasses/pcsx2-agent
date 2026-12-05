@@ -58,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get -y install --no-install-recommends \
-            libzstd-dev zlib1g-dev libzip-dev liblz4-dev libx11-dev libwayland-dev libpng-dev
+            libzstd-dev zlib1g-dev liblz4-dev libx11-dev libwayland-dev libpng-dev
 
       - name: Parse the engine and the hooked files
         run: agent/scripts/engine_syntax_check.sh "${{ matrix.compiler }}"
