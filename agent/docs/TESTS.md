@@ -386,7 +386,25 @@ before the three checks 0.6.0 added to `test_game.py`):
   silent, and nothing reads the pad: see [The test program](#the-test-program)
   for what that leaves untested.
 
-**CI, as of 2026-12-05** (branch `ci-and-testprog`, before the merge into
+**CI on `agent-debug` at 0.8.0** (2026-12-05, run 47565088343 of Agent CI):
+green on all six jobs. Besides the steps listed below it now runs
+`test_cleanup.py` without its emulator part (66/66 on Ubuntu, macOS and
+Windows: the Windows runners may create symbolic links, so nothing was
+skipped there; without that privilege four checks print `[SKIP]`) and
+`test_client.py` (40/40 on Ubuntu and macOS; 39/39 on Windows with one
+`[SKIP]`: the check that interrupts a blocked request needs a timer signal,
+which Windows does not have, and there a killed process reports exit code 1
+instead of a signal). `test_offline.py` is 74/74 on all three, and
+`test_observer.py` is among the emulator tests that must skip cleanly.
+Agent engine syntax: green on the 0.8.0 engine. Agent engine build, Windows:
+the first run (47553947833) failed in one file, `DebugServer.cpp`
+(`winsock2.h` included without `NOMINMAX`, which broke `common/SmallString.h`,
+and a second `WIN32_LEAN_AND_MEAN`); that is fixed, and a new run
+(47560576376, on the commit with the fix, before 0.8.0) was still building
+the Windows dependencies when this was written: **no green Windows build
+yet**, and the 0.8.0 engine has not been through MSVC.
+
+**CI, as of 2026-12-05, before 0.8.0** (branch `ci-and-testprog`, before the merge into
 `agent-debug`):
 
 | Workflow | Result |
