@@ -104,6 +104,12 @@ def handle(c):
             elif cmd == "close_after":
                 f.write(b'{"ok":true,"echo":"closing"}\n'); f.flush(); c.close(); return
             elif cmd == "close_listener":
+                # Linux keeps a listening socket accepting while a thread is blocked in
+                # accept() on it; shutdown() ends that (macOS refuses it: not connected).
+                try:
+                    srv.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
                 srv.close(); rep = {"ok": True}
             elif cmd == "mem_read":
                 rep = {"ok": False, "error": "unmapped"}
@@ -332,8 +338,11 @@ def run(tmp: Path, procs: list) -> None:
     proc = info.get("process", {})
     ok("a killed emulator raises EmulatorGone, which is a ConnectionError",
        isinstance(e, ConnectionError) and info.get("error") == "gone" and proc.get("alive") is False, repr(e))
+    # Windows has no signals: a killed or terminated process ends with exit code 1.
+    posix = os.name == "posix"
     ok("gone reports the exit status and the cause",
-       proc.get("exit") == {"signal": "SIGKILL"} and "SIGKILL" in proc.get("cause", "")
+       ((proc.get("exit") == {"signal": "SIGKILL"} and "SIGKILL" in proc.get("cause", "")) if posix
+        else (proc.get("exit") == {"code": 1} and "status 1" in proc.get("cause", "")))
        and "is gone" in info.get("message", ""), proc)
     ok("gone carries the last log lines and where the log is",
        proc.get("log") == str(inst.log) and "log line 29" in proc.get("log_tail", [])
@@ -366,7 +375,7 @@ def run(tmp: Path, procs: list) -> None:
     sp.wait(10)
     rep = sinst.process_report()
     ok("a shutdown command is named as the cause", rep["cause"] == "a shutdown command ended it"
-       and rep["exit"] == {"signal": "SIGTERM"}, rep)
+       and rep["exit"] == ({"signal": "SIGTERM"} if posix else {"code": 1}), rep)
     res = sinst.shutdown()
     ok("shutting an instance down that is already gone returns at once and signals nobody",
        res.get("already_gone") and res["alive_after"] is False and "signal" not in res, res)

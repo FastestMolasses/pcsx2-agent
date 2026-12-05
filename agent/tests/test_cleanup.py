@@ -206,7 +206,7 @@ def offline(root: Path) -> None:
        and [k["kind"] for k in rep["keepers"]] == ["memory card with data"] and (d / "i0/instance.json").is_file(),
        rep)
     ok("what is left of that folder is only the keeper and its record",
-       sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
+       sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())
        == ["i0/data/PCSX2/memcards/Mcd001.ps2", "i0/instance.json"])
 
     d = base / "s-outputs"
