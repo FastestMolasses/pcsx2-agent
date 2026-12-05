@@ -120,7 +120,7 @@ jobs:
       - name: The emulator tests skip cleanly without an emulator
         if: ${{ !cancelled() && env.VPY != '' }}
         run: |
-          for t in test_bios test_mcp test_game test_step test_restore test_observer test_discover; do
+          for t in test_bios test_mcp test_game test_step test_restore test_observer test_discover test_regen test_exactness; do
             "$VPY" "agent/tests/$t.py" --scratch "$RUNNER_TEMP/skip-$t" | tee "$RUNNER_TEMP/$t.out"
             grep -q "^SKIPPED:" "$RUNNER_TEMP/$t.out"
           done
