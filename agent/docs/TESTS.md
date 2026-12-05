@@ -338,6 +338,6 @@ before the three checks 0.6.0 added to `test_game.py`):
 
 | Workflow | Result |
 |---|---|
-| Agent CI | green on all six jobs (Ubuntu, macOS, Windows, each with Python 3.10 and 3.15) before the 0.6.0 changes were merged in: `test_offline.py` 28/28, `test_sessions.py` 35/35 (33/33 on Windows), the handshake and the link check. Its runs with the 0.6.0 tests (59 offline checks) and the path-guard unit test are in the Actions tab; their result is not recorded here yet |
-| Agent engine syntax | added with the fixes below; its first run had not finished when this was written |
+| Agent CI | green on all six jobs (Ubuntu, macOS, Windows, each with Python 3.10 and 3.15): `test_offline.py` 59/59, `test_sessions.py` 35/35 (33/33 on Windows), `check_mcp_stdio.py`, `check_docs.py`, the five emulator tests skipping, and `agent_path_tests` 6/6 compiled with each system's own C++ compiler (MinGW's GCC on Windows, so the Windows path rules ran on Windows) |
+| Agent engine syntax | green: the 8 engine files and the 11 hooked upstream files parse with `clang++-15` and with `g++-12` (GCC's standard library, no precompiled header). Its first run found nothing in the engine beyond the two header errors below |
 | Agent engine build | **not green.** The first Linux run (clang 17, libstdc++ 12, no precompiled header) built the dependencies and stopped in the engine: `DebugServer.h` used `u8`/`u32` without their header, and `AgentJson.h`'s `std::pair<std::string, Value>` is not instantiable with libstdc++. Both are fixed; the rerun had not finished when this was written. The Windows job had not got past building the dependencies. Until a run is green, treat "the engine compiles on Linux and Windows" as unproven |
