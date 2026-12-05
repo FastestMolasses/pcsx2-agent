@@ -109,6 +109,16 @@ started and was cut off. Now ([API.md](API.md#the-disk-budget-of-a-capture-070))
   returns it without starting;
 - a refused start no longer leaves an empty store folder behind.
 
+**MCP tool descriptions rewritten (changed text, same tools and parameters).**
+Each of the 59 descriptions now says what the tool does, what it returns (big
+data as file paths), what it needs (an instance, a paused VM, a tick PC, the
+run lock) and which call usually follows. The served list shrank from 37,812
+to 31,258 characters although the descriptions say more: the `instance`
+parameter's description (59 copies) and `additionalProperties` left the
+schemas, address parameters share a short description, and facts common to
+all tools are in the server instructions. `test_offline.py` bounds the list
+at 33,000 characters.
+
 ## 0.6.0 (2026-12-05): what runs is reported and checked; input files for every pad; one version number
 
 The first version on the PCSX2 v2.9.217 base (next entry). The game tests were

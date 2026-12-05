@@ -30,6 +30,11 @@ upstream PCSX2.
    python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md > agent/docs/MCP_TOOLS.md
    ```
 
+   A tool description says what the tool does, what it returns, what it
+   needs and what usually follows, in as few words as that takes: the tool
+   list is in every agent's context all the time, and `test_offline.py`
+   bounds its size.
+
    Every command shown in a doc is one you ran, or is marked unverified.
 7. **Test before you send** ([TESTS.md](TESTS.md)). Always:
 

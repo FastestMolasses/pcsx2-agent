@@ -50,28 +50,29 @@ INLINE_LIMIT = 8192  # characters of inline payload per tool result
 REPLY_SLACK_S = float(os.environ.get("PCSX2_AGENT_REPLY_SLACK_S") or 30)
 
 INSTRUCTIONS = """\
-PCSX2 agent debugger: a PCSX2 fork with an in-emulator DebugServer + AgentDebug engine, for driving any PS2
-game deterministically (exact stepping, per-tick tables, probes, frame stores, GS/audio taps, exact replays).
-Nothing about any game is built in: the human supplies their own BIOS (PCSX2_AGENT_BIOS_DIR) and their own
-disc image, and a per-game PROFILE (JSON: the tick PC = main-loop top, named memory, pad latency, symbols;
-pcsx2_help {topic:"profiles"} explains how to find each value for a new game).
-Rules: start emulators only with pcsx2_launch (hidden, scratch data, run lock, lease); one emulator user at
-a time (the run lock); never touch the human's own emulator data, save slots or memory cards; stop only
-what you started; pcsx2_shutdown when done (the bridge also shuts its instances down on exit); never delete
-recordings or reference captures. Every file the emulator writes lands under the instance's root folder;
-pass paths relative to it. Big data never comes back inline: tools return paths + short summaries.
-First calls: pcsx2_launch {iso|bios_only, profile?, statefile?} -> pcsx2_tick {pc} (not needed with a
-profile) -> pcsx2_run {until:{ticks:N}} -> pcsx2_capture {action:"start", dir} -> pcsx2_run ->
-pcsx2_capture {action:"stop"} -> pcsx2_store {...} -> pcsx2_shutdown.
-Exactness: vsync stops and stops at a block start (loop tops) are exact; count/log probes are inline (no
-observer effect); saves made by this fork replay exactly (restore_frame verifies by hashes); block shapes
-are canonical, so a checkpoint_restore/state_load/jit_reset followed by a script equals the same script run
-straight, tick for tick. Load a game state into an instance that booted with it (statefile) or that
+PCSX2 agent debugger: a PCSX2 fork with a DebugServer inside the emulator, for driving any PS2 game
+deterministically (exact stepping, per-tick tables, probes, frame stores, GS and audio taps, exact replays).
+No game is built in: the human supplies a BIOS folder (PCSX2_AGENT_BIOS_DIR), a disc image and a per-game
+PROFILE (JSON: the tick PC = main-loop top, named memory, symbols; pcsx2_help {topic:"profiles"}).
+Instances: every tool acts on an instance (parameter `instance`; default: the current one) unless its
+description says otherwise, so call pcsx2_launch or pcsx2_attach first.
+Rules: start emulators only with pcsx2_launch (hidden, scratch data, run lock, lease); one emulator user at a
+time (if the run lock is held, wait; never remove it); stop only what you started; pcsx2_shutdown when done;
+never touch the human's own emulator data, save slots or memory cards; never delete recordings.
+Files: the emulator writes only under the instance root (in the launch reply); give paths relative to it. The
+root stays after shutdown and no tool deletes it; it lies in a temp folder unless `keep` / PCSX2_AGENT_KEEP
+names a durable one. Big data never comes back inline: tools return paths and short summaries.
+Errors: {error:"busy"} = the emulator is alive but has not answered yet (`next` says how to wait or
+interrupt); {error:"gone"} = it ended (cause and last log lines included): launch again.
+First calls: pcsx2_launch {iso|bios_only, profile?} -> pcsx2_run {until:{ticks:N}} (without a profile:
+pcsx2_tick {pc} first) -> pcsx2_step_ticks, or pcsx2_capture {action:"start", dir} -> pcsx2_run ->
+pcsx2_capture {action:"stop"} -> pcsx2_store -> pcsx2_shutdown.
+Exactness: vsync stops and stops at a block start (loop tops) are exact; count/log probes have no observer
+effect; states saved by this fork replay exactly, and a restore followed by a script equals the same script
+run straight, tick for tick. Load a game state into an instance that booted with it (statefile) or that
 already runs the game.
-Docs: resource pcsx2://docs/overview (start here), pcsx2://docs/agent-guide (how-to), pcsx2://docs/setup,
-pcsx2://docs/profiles, pcsx2://docs/mcp-tools, pcsx2://docs/api, pcsx2://docs/recipes,
-pcsx2://docs/determinism, pcsx2://docs/formats, pcsx2://docs/safety, pcsx2://docs/performance,
-pcsx2://docs/troubleshooting, pcsx2://docs/build (or pcsx2_help {topic}).
+Docs: pcsx2_help {topic}, or resources pcsx2://docs/<topic>: overview (start here), agent-guide, recipes,
+profiles, troubleshooting, safety, setup, api, mcp-tools, formats, determinism, performance, build.
 """
 
 # ---------------------------------------------------------------- state
@@ -748,334 +749,320 @@ def v1(cmd, keys):
 
 
 # ---------------------------------------------------------------- tool table
+# Every description says what the tool does, what comes back, what it needs and
+# what usually follows.  The list is always in an agent's context: keep it short
+# (test_offline.py bounds its size), say shared facts once in INSTRUCTIONS, and
+# regenerate docs/MCP_TOOLS.md after a change (--dump-tools-md).
 
-S_INST = {"instance": {"type": "string", "description": "Instance name (default: the current one)."}}
-ADDR = {"description": "Address: number, \"0x...\" string, or a loaded symbol name (\"name\" / \"name+0x10\")."}
+INST = {"instance": {"type": "string"}}     # the instance to act on; default: the current one
+ADDR = {"description": "number, '0x..' string or symbol name"}
+B, I, N, S = {"type": "boolean"}, {"type": "integer"}, {"type": "number"}, {"type": "string"}
+ARR = {"type": "array"}
 
 
-def obj(props: dict, required: list | None = None) -> dict:
-    p = dict(S_INST)
+def obj(props: dict, required: list | None = None, instance: bool = True) -> dict:
+    p = dict(INST) if instance else {}
     p.update(props)
-    return {"type": "object", "properties": p, **({"required": required} if required else {}),
-            "additionalProperties": True}
+    return {"type": "object", "properties": p, **({"required": required} if required else {})}
 
 
-UNTIL = {"type": "object", "description": "Stop condition: {vsyncs:N} (exact, at a vsync boundary), {ticks:N} "
-         "(N hits of the tick PC), or {pc:ADDR, hits:N, cpu?:'ee'|'iop'}.",
-         "properties": {"vsyncs": {"type": "integer"}, "ticks": {"type": "integer"}, "pc": {}, "hits": {"type": "integer"},
-                        "cpu": {"type": "string"}}}
+def enum(*values: str) -> dict:
+    return {"type": "string", "enum": list(values)}
+
+
+def d(text: str, **schema) -> dict:
+    return {**schema, "description": text}
+
+
+UNTIL = d("{vsyncs:N} | {ticks:N} | {pc:ADDR, hits:N, cpu?:'ee'|'iop'}", type="object")
+NEEDS = " Needs an instance."
 
 TOOLS = [
     # ---------------------------------------------------------------- instances
     ("pcsx2_launch", t_launch,
-     "Start a HIDDEN emulator instance on a fresh scratch data dir (copies of the BIOS folder + base ini; the "
-     "human's own emulator data is never touched; run lock held while any instance runs; lease: the emulator "
-     "exits by itself if the bridge disappears). Boots a disc image (iso: the human's own dump; on macOS one under "
-     "~/Documents is cloned into scratch) or the BIOS (bios_only). The BIOS folder comes from bios_dir or "
-     "PCSX2_AGENT_BIOS_DIR (never included). profile = a per-game profile JSON (or PCSX2_AGENT_PROFILE): its tick "
-     "PC and symbols are applied once the VM runs, after its serial / crc were compared with the disc that runs "
-     "(another game = the launch fails and the instance is shut down, unless allow_profile_mismatch). statefile "
-     "loads a .p2s at boot (the right way to start from a state; it loads only in a build with the same "
-     "emulator.save_version). Defaults: renderer 13 (software: GS memory holds pixels), presentation off, fixed "
-     "RTC unless rtc given. Returns ports, PINE socket, the instance root (every file the emulator writes goes "
-     "there), emulator (PCSX2 version, upstream base, save_version), game (serial, crc, title of what runs) and "
-     "versions (engine against this client).",
-     obj({"name": {"type": "string"}, "iso": {"type": "string"}, "bios_only": {"type": "boolean"},
-          "statefile": {"type": "string"}, "elf": {"type": "string"},
-          "profile": {"type": "string", "description": "path of the per-game profile JSON (see pcsx2_profile)"},
-          "allow_profile_mismatch": {"type": "boolean", "description": "apply the profile although its serial / crc "
-                                     "name another game than the disc (default false: the launch is refused and "
-                                     "nothing is left running)"},
-          "bios_dir": {"type": "string", "description": "folder with the human's own BIOS dump (default PCSX2_AGENT_BIOS_DIR)"},
-          "ini": {"type": "string", "description": "base PCSX2.ini (default PCSX2_AGENT_INI, else a minimal one)"},
-          "app": {"type": "string", "description": "emulator .app bundle or executable (default PCSX2_AGENT_APP, else this checkout's build)"},
-          "visible": {"type": "boolean", "description": "show the window; only when the human asked (default false)"},
-          "renderer": {"type": "integer", "description": "13 software (default), 11 null, 14 vulkan, 12 opengl, 17 metal (macOS), 3/15 direct3d 11/12 (Windows)"},
-          "unlimited": {"type": "boolean", "description": "no frame limiter (default true)"},
-          "present": {"type": "boolean", "description": "copy frames to the hidden window (default false)"},
-          "mtvu": {"type": "boolean", "description": "override the ini's MTVU (VU1 thread) setting"},
-          "pads": {"type": "integer", "description": "1 or 2 DualShock 2 controllers (ports 1..N; default: as the "
-                   "ini says, PCSX2's default being one). Two-player input goes through pcsx2_input timeline {ports}"},
-          "upstream_blocks": {"type": "boolean", "description": "A/B only: upstream block shapes, whose timing "
-                              "depends on the code cache's history (default false: canonical, 0.4.0)"},
-          "rtc": {"type": "string", "description": "fixed real-time clock 'YYYY-MM-DD HH:MM:SS' (default 2026-01-01 00:00:00)"},
-          "lease_s": {"type": "integer"}, "fastboot": {"type": "boolean"}, "clone_iso": {"type": "boolean"},
-          "scratch": {"type": "string", "description": "scratch base (default PCSX2_AGENT_SCRATCH; on macOS outside ~/Documents)"},
-          "keep": {"type": "string", "description": "keep root: instance roots (everything the emulator writes) "
-                   "live in <keep>/<session id>/<instance> and are never deleted by a tool (default "
-                   "PCSX2_AGENT_KEEP, else <scratch>/keep; on macOS outside ~/Documents)"},
-          "lock": {"type": "string", "description": "run lock directory (default PCSX2_AGENT_LOCK)"},
-          "wait_vm": {"type": "boolean"}})),
-    ("pcsx2_attach", t_attach, "Attach to an already running DebugServer (for example an emulator the human started) by TCP port. "
-     "Nothing is launched or shut down by the bridge for attached instances (pcsx2_raw refuses 'shutdown' on "
-     "them: never stop what you did not start).",
-     obj({"port": {"type": "integer"}, "name": {"type": "string"}}, ["port"])),
-    ("pcsx2_instances", t_instances, "List instances (launched and attached) and the current one.", obj({})),
-    ("pcsx2_use", t_use, "Make an instance the current one.", obj({}, ["instance"])),
-    ("pcsx2_shutdown", t_shutdown, "Shut down an instance (or all:true). The run lock is released when none remain. "
-     "Only instances this bridge launched; never stop what you did not start.",
-     obj({"all": {"type": "boolean"}})),
+     "Start a hidden emulator on fresh scratch data and make it the current instance. Boots iso (the human's own "
+     "disc image) or the BIOS (bios_only). profile: its tick PC and symbols are applied once the VM runs; a profile "
+     "for another game fails the launch. statefile: start from a .p2s made by this build. Takes the run lock (the "
+     "error 'run lock held' means another agent runs emulators: wait, never remove it); the emulator exits by "
+     "itself after lease_s without a request. Returns instance {port, pid, root, log}, emulator {pcsx2_version, "
+     "save_version}, game {serial, crc, title} and versions. root is the only folder the emulator writes to: give "
+     "file paths relative to it; no tool deletes it. Next: pcsx2_run.",
+     obj({"name": S, "iso": S, "bios_only": B, "statefile": S, "elf": S,
+          "profile": d("per-game profile JSON (default PCSX2_AGENT_PROFILE)", **S),
+          "allow_profile_mismatch": B,
+          "bios_dir": d("the human's BIOS folder (default PCSX2_AGENT_BIOS_DIR; required one way or the other)", **S),
+          "ini": d("base PCSX2.ini (default: a minimal one)", **S),
+          "app": d("emulator .app or executable (default: this checkout's build)", **S),
+          "visible": d("show the window: only when the human asked", **B),
+          "renderer": d("13 software (default: pictures are readable), 11 null, 14 vulkan, 12 opengl, 17 metal", **I),
+          "unlimited": d("no frame limiter (default true)", **B),
+          "present": B, "mtvu": B,
+          "pads": d("1 or 2 controllers", **I),
+          "upstream_blocks": d("A/B tests only", **B),
+          "rtc": d("fixed clock 'YYYY-MM-DD HH:MM:SS' (default 2026-01-01 00:00:00)", **S),
+          "lease_s": d("default 900", **I), "fastboot": B, "clone_iso": B,
+          "scratch": d("scratch base (default PCSX2_AGENT_SCRATCH; macOS: outside ~/Documents)", **S),
+          "keep": d("keep root: instance roots live in <keep>/<session>/<instance> (default PCSX2_AGENT_KEEP, else "
+                    "<scratch>/keep, which is a temp folder: name a durable one for recordings that must last)", **S),
+          "lock": d("run lock directory (default PCSX2_AGENT_LOCK)", **S),
+          "wait_vm": B}, instance=False)),
+    ("pcsx2_attach", t_attach,
+     "Use an emulator that already runs (one the human started, say) by its DebugServer port; it becomes the current "
+     "instance. Never shut down by this bridge. Returns its hello (versions, game). Next: pcsx2_state_info.",
+     obj({"port": I, "name": S}, ["port"], instance=False)),
+    ("pcsx2_instances", t_instances,
+     "This bridge's instances (launched and attached), the current one, and the session's scratch and keep folders. "
+     "Needs nothing.", obj({}, instance=False)),
+    ("pcsx2_use", t_use, "Make an instance the current one: the default target of every tool.", obj({}, ["instance"])),
+    ("pcsx2_shutdown", t_shutdown,
+     "Shut down the current instance (or all:true); only instances this bridge launched. Removes their scratch data "
+     "(BIOS copies); the files they wrote stay (cleanup.kept_in). The run lock is released when none remain. Call "
+     "it when you are done.", obj({"all": B})),
     ("pcsx2_sessions", t_sessions,
-     "List every recorded emulator session on this machine (any agent's): session id, owner PID and label, owner "
-     "alive, age, emulator PIDs/ports and whether they are alive, the run lock's holder. reap:true removes only "
-     "sessions whose owner process is dead AND whose emulators are gone (dry_run:true reports). clean:true "
-     "removes the disposable leftovers of ended sessions (BIOS copies, emulator data) and lists the rest with "
-     "owner, age, size and contents (dry_run:true only lists; sessions:[ids] limits it). Neither removes a "
-     "keeper (a capture, state, table, picture, audio file) or touches a live session. Read-only for other "
-     "agents' live sessions: there is no tool to stop another session.",
-     obj({"reap": {"type": "boolean"}, "clean": {"type": "boolean"}, "dry_run": {"type": "boolean"},
-          "sessions": {"type": "array", "items": {"type": "string"}}})),
-    ("pcsx2_help", t_help, "Read a doc page (topics: overview = start here, agent-guide, setup, profiles, mcp-tools, api, "
+     "Every emulator session on this machine, any agent's: owner label and PID, age, emulator PIDs and ports, alive "
+     "or not, and who holds the run lock. reap:true clears sessions whose owner died and whose emulators are gone; "
+     "clean:true removes the disposable leftovers of ended sessions (BIOS copies, emulator data) and lists the rest "
+     "with size and contents; dry_run:true only reports. Neither deletes a recording or touches a live session, "
+     "and no tool stops another agent's session. Needs nothing.",
+     obj({"reap": B, "clean": B, "dry_run": B, "sessions": d("clean: only these session ids", **ARR)},
+         instance=False)),
+    ("pcsx2_help", t_help,
+     "Read a doc page as text. Topics: overview (start here), agent-guide, setup, profiles, mcp-tools, api, "
      "protocol-v1, recipes, determinism, formats, safety, performance, troubleshooting, build, upstream-sync, "
-     "implementation, tests, roadmap, changelog).", obj({"topic": {"type": "string"}})),
+     "implementation, tests, roadmap, changelog. A long page is cut and the reply names its file. Needs nothing.",
+     obj({"topic": S}, instance=False)),
     ("pcsx2_profile", t_profile,
-     "The per-game profile (JSON, schema pcsx2-agent-profile/1; pcsx2_help {topic:'profiles'} has the schema and "
-     "how to find each value for a new game). load {path (default PCSX2_AGENT_PROFILE), apply (true)} validates "
-     "it and, when an instance runs, compares its serial / crc with the running disc, sets the tick PC and loads "
-     "its symbol sets; show; check = the comparison alone {checked, match, profile, running, why}; apply "
-     "{symbols, reset}; read {names?} = the profile's named memory now (hex + little-endian value up to 8 "
-     "bytes); unload. A profile for another game is an error and is not applied or kept "
-     "(allow_profile_mismatch:true overrides, for another pressing of the same program). With a profile loaded, "
-     "pcsx2_step_ticks {reads:'profile'} and pcsx2_table {action:'add', spans:'profile'} use its named memory.",
-     obj({"action": {"type": "string", "enum": ["load", "show", "check", "apply", "read", "unload"]},
-          "path": {"type": "string"}, "apply": {"type": "boolean"}, "symbols": {"type": "boolean"},
-          "reset": {"type": "boolean"}, "names": {"type": "array"},
-          "allow_profile_mismatch": {"type": "boolean"}})),
+     "The per-game profile (JSON: tick PC, named memory, symbols; pcsx2_help {topic:'profiles'} explains how to "
+     "make one). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets "
+     "the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that "
+     "comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 "
+     "bytes); show; unload. load, show and unload work without an instance. With a profile loaded, "
+     "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'.",
+     obj({"action": enum("load", "show", "check", "apply", "read", "unload"),
+          "path": d("default PCSX2_AGENT_PROFILE", **S), "apply": B, "symbols": B, "reset": B, "names": ARR,
+          "allow_profile_mismatch": B})),
     # ---------------------------------------------------------------- run control
     ("pcsx2_run", t_run,
-     "Resume and run until a condition, in ONE request (no per-frame round trips): {vsyncs:N} stops exactly at the "
-     "Nth vsync boundary; {ticks:N} at the Nth hit of the tick PC (pcsx2_tick); {pc, hits} at the Nth execution of a "
-     "PC. Replies with the stop (reason, pc, symbol, vsync, tick, ee_cycle, iop_cycle, exact) and vsyncs/s. "
-     "timeout_s (default 300) then halts. async:true returns at once (use pcsx2_run_wait).",
-     obj({"until": UNTIL, "timeout_s": {"type": "number"}, "async": {"type": "boolean"},
-          "halt_on_timeout": {"type": "boolean"}}, ["until"])),
+     "Run until a condition, in one request. until {vsyncs:N} stops exactly at the Nth vsync; {ticks:N} at the Nth "
+     "pass of the tick PC (needs a profile or pcsx2_tick); {pc, hits} at a PC. Returns the stop {reason, pc, "
+     "symbol, vsync, tick, ee_cycle, exact} and vsyncs/s; after timeout_s (300) it halts with reason timeout. "
+     "async:true returns run_seq at once (then pcsx2_run_wait). The error 'busy' means the run goes on: follow its "
+     "'next'." + NEEDS + " Next: pcsx2_mem, pcsx2_gs or pcsx2_step_ticks.",
+     obj({"until": UNTIL, "timeout_s": N, "async": B, "halt_on_timeout": B}, ["until"])),
     ("pcsx2_step_ticks", t_step_ticks,
-     "Closed-loop step in ONE request: refuses unless the VM is paused; sets the pad hold (exactly as "
-     "pcsx2_pad_set while paused: it reaches the controller at the first vsync start inside the step); runs N "
-     "ticks (default 1; or any pcsx2_run 'until'); then, still paused, returns the stop (reason, vsync, tick, "
-     "ee_cycle, ...), paused:true, the pad hold and the pad the game reads now, memory reads [[addr,len(,space)],...] "
-     "as hex or base64 (reads:'profile' = the loaded profile's named memory; the reply adds read_names), and "
-     "optional region hashes (hash:true or [names]). Deterministic under host load.",
-     obj({"ticks": {"type": "integer"}, "until": UNTIL,
-          "pad": {"type": "object", "description": "{buttons (libpad mask, 1 = pressed), lx, ly, rx, ry (0x7f "
-                  "neutral), port} sets the hold; {clear:true} releases it; omit to keep the current hold.",
-                  "properties": {"buttons": {"type": "integer"}, "lx": {"type": "integer"}, "ly": {"type": "integer"},
-                                 "rx": {"type": "integer"}, "ry": {"type": "integer"}, "port": {"type": "integer"},
-                                 "clear": {"type": "boolean"}}},
-          "reads": {"description": "[[addr, len], [addr, len, 'iop'], {addr, len, space}] (1 MiB in all), or "
-                    "the string 'profile'"},
-          "read_format": {"type": "string", "enum": ["hex", "base64"]},
-          "hash": {"description": "true = the default regions, or a list of region names (hash_regions)"},
-          "timeout_s": {"type": "number"}, "halt_on_timeout": {"type": "boolean"}})),
-    ("pcsx2_run_wait", t_run_wait, "Wait for an async run's stop.",
-     obj({"run_seq": {"type": "integer"}, "timeout_s": {"type": "number"}})),
-    ("pcsx2_halt", t_halt, "Pause at the next vsync boundary (synchronous; returns the stop).", obj({})),
+     "One closed-loop step in one request: set the pad, run N ticks (default 1, or any until), read memory. Returns "
+     "the stop, paused:true, the pad the game reads, the reads (hex or base64; reads:'profile' adds read_names) and "
+     "optional region hashes. Deterministic under host load. Needs a paused instance (pcsx2_halt, or a finished "
+     "pcsx2_run) and a tick PC. Next: the same call for the next tick.",
+     obj({"ticks": I, "until": UNTIL,
+          "pad": d("{buttons (mask as in pcsx2_input), lx, ly, rx, ry, port} sets the hold; {clear:true} releases "
+                   "it; omitted = unchanged", type="object"),
+          "reads": d("[[addr, len], [addr, len, 'iop'], ...] (1 MiB in all) or 'profile'"),
+          "read_format": enum("hex", "base64"),
+          "hash": d("true (default regions) or [region names]"),
+          "timeout_s": N, "halt_on_timeout": B})),
+    ("pcsx2_run_wait", t_run_wait,
+     "Wait for a run to stop: an async pcsx2_run, or one whose reply was lost (the error 'busy' gives its "
+     "run_seq). Returns stopped and the stop." + NEEDS,
+     obj({"run_seq": I, "timeout_s": d("default 60", **N)})),
+    ("pcsx2_halt", t_halt,
+     "Pause at the next vsync boundary and return the stop. Use it before pcsx2_step_ticks or a state load while "
+     "the VM runs." + NEEDS, obj({})),
     ("pcsx2_state_info", t_state_info,
-     "VM state: paused, pc, iop_pc, 64-bit ee/iop cycles, agent vsync counter, tick, capture status.", obj({})),
+     "Where the VM stands: paused, pc, iop_pc, ee/iop cycles, vsync and tick counters, run_seq and last_stop_seq, "
+     "capture status. Cheap." + NEEDS, obj({})),
     ("pcsx2_tick", t_tick,
-     "Set the tick PC: a probe whose hit count stamps every record (use the game's main-loop top, a branch target, "
-     "so stops there are exact and unperturbed). pc 0 clears. reset (default true) zeroes the tick counter.",
-     obj({"pc": ADDR, "cpu": {"type": "string"}, "reset": {"type": "boolean"}})),
+     "Set the tick PC: the address whose passes count as ticks, normally the top of the game's main loop (a "
+     "profile sets it). pc 0 clears; reset (true) zeroes the counter. Returns tick_pc and tick." + NEEDS
+     + " Next: pcsx2_run {until:{ticks:N}}.",
+     obj({"pc": ADDR, "cpu": S, "reset": B})),
     ("pcsx2_probe", t_probe,
-     "Probes on EE/IOP PCs. action add {pc|pcs|names, kind: count|log|stop, path (call trace file, kind log)}: count "
-     "and log probes are INLINE (a call in place, no observer effect; 1200 armed = same hash log, same speed); stop "
-     "probes halt (compiled as a block start). list {hit_only} = function coverage (hits, first vsync/tick, "
-     "code_changed for overlays); remove {id|ids|all}; reset (zero counts).",
-     obj({"action": {"type": "string", "enum": ["add", "remove", "list", "reset"]}, "pc": ADDR,
-          "pcs": {"type": "array"}, "names": {"type": "array"}, "kind": {"type": "string", "enum": ["count", "log", "stop"]},
-          "cpu": {"type": "string"}, "path": {"type": "string"}, "label": {"type": "string"},
-          "id": {"type": "integer"}, "ids": {"type": "array"}, "all": {"type": "boolean"},
-          "hit_only": {"type": "boolean"}})),
-    ("pcsx2_jit_reset", t_jit_reset, "Drop compiled code (ee | iop | all), exactly as a state load does.",
-     obj({"cpu": {"type": "string"}})),
+     "Probes on EE/IOP PCs. add {pc|pcs|names, kind count|log|stop, path (the call-trace file of kind log)}: "
+     "count and log probes run inline with no effect on the game; stop probes halt. list {hit_only, path} = hits "
+     "and first vsync/tick per probe (coverage; a long list goes to path); remove {id|ids|all}; reset zeroes the "
+     "counts. add returns ids." + NEEDS + " Arm many while paused. Next: pcsx2_run, then list.",
+     obj({"action": enum("add", "remove", "list", "reset"), "pc": ADDR, "pcs": ARR, "names": ARR,
+          "kind": enum("count", "log", "stop"), "cpu": S, "path": S, "label": S, "id": I, "ids": ARR, "all": B,
+          "hit_only": B})),
+    ("pcsx2_jit_reset", t_jit_reset,
+     "Drop compiled code (cpu ee|iop|all), as a state load does; it does not change timing." + NEEDS,
+     obj({"cpu": S})),
     # ---------------------------------------------------------------- states
     ("pcsx2_state", t_state,
-     "Save states by PATH (never by slot): save {path, compression zstd1|zstd3|deflate|store, exact (default true)} "
-     "is synchronous and replays exactly; load {path, tick?} refuses other save versions (a state saved by "
-     "another PCSX2 version loads only in that version); checkpoint_save/restore/list/drop {name} keep states "
-     "in memory (~60 ms).",
-     obj({"action": {"type": "string", "enum": ["save", "load", "checkpoint_save", "checkpoint_restore",
-                                                 "checkpoint_list", "checkpoint_drop"]},
-          "path": {"type": "string"}, "name": {"type": "string"}, "compression": {"type": "string"},
-          "exact": {"type": "boolean"}, "tick": {"type": "integer"}}, ["action"])),
+     "Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that "
+     "replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's "
+     "save_version (pcsx2_launch reports it); checkpoint_save / checkpoint_restore / checkpoint_list / "
+     "checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size." + NEEDS
+     + " Next: pcsx2_run or pcsx2_step_ticks.",
+     obj({"action": enum("save", "load", "checkpoint_save", "checkpoint_restore", "checkpoint_list",
+                         "checkpoint_drop"),
+          "path": S, "name": S, "compression": d("zstd1 (default) | zstd3 | deflate | store", **S), "exact": B,
+          "tick": I}, ["action"])),
     # ---------------------------------------------------------------- input
     ("pcsx2_input", t_input,
-     "Controller input without round trips. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (step "
-     "function; offset 0 = next vsync), port (pad slot, default 0), index vsync|tick, hold_last, end}, or for "
-     "several controllers at once {ports: {\"0\": [entries], \"1\": [entries]}} (slots 0 and 1 = the console's "
-     "two ports; launch with pads:2); clear; log_on {path} / log_off = the pad state actually applied each vsync: "
-     "<path> holds 32-byte records of one port (the format of every version) and <path>.ports every pad slot "
-     "(0.6.0); log_info {path} = a log's format, record count, slots and vsync range; replay {path} = install a "
-     "recorded log (either format, every recorded slot, its card re-seats) on the paused VM standing at the "
-     "recording's start state, then run the vsyncs it names; status {port} (also the pad the game reads now, and "
-     "every slot's pad). New input applies at the next vsync; a state saved by this fork restores the pad it was "
-     "saved with. Buttons: libpad mask (SELECT 0x1, L3 0x2, R3 "
-     "0x4, START 0x8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE "
-     "0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000); sticks 0..255, 0x7f/0x80 neutral.",
-     obj({"action": {"type": "string", "enum": ["timeline", "clear", "log_on", "log_off", "log_info", "replay",
-                                                 "status"]},
-          "entries": {"type": "array"}, "ports": {"description": "{slot: [entries]} or [{port, entries}]"},
-          "index": {"type": "string"}, "mode": {"type": "string"},
-          "port": {"type": "integer"}, "hold_last": {"type": "boolean"}, "end": {"type": "integer"},
-          "path": {"type": "string"}, "reseats": {"type": "boolean"}})),
+     "Controller input scheduled inside the emulator. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] "
+     "(a step function; offset 0 = the next vsync), port (0), index vsync|tick, hold_last, end}, or for two "
+     "controllers ports: {\"0\": [entries], \"1\": [entries]} (launch with pads:2); clear; log_on {path} / log_off "
+     "record the pad applied at each vsync into a file under the root; log_info {path}; replay {path} installs a "
+     "recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names); "
+     "status. Buttons, a libpad mask: SELECT 1, L3 2, R3 4, START 8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, "
+     "L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000; sticks "
+     "0..255, 0x7f neutral." + NEEDS + " Next: pcsx2_run.",
+     obj({"action": enum("timeline", "clear", "log_on", "log_off", "log_info", "replay", "status"),
+          "entries": ARR, "ports": d("{slot: [entries]} or [{port, entries}]"), "index": S, "mode": S, "port": I,
+          "hold_last": B, "end": I, "path": S, "reseats": B})),
     ("pcsx2_card", t_card,
-     "Memory cards (0.5.0). reseat {port 0 (= the console's slot 1), slot 0, frames 60, at_vsync | after_vsyncs 1}: "
-     "pull the card at that vsync start and put it back `frames` vsyncs later, as upstream's force eject does (the "
-     "slot answers as empty, then the card returns NOT_READY, so the game's next card check sees a changed card and "
-     "re-reads it). Deterministic: scheduled by absolute vsync; the input log marks it (record byte 16 bit 0, port, "
-     "slot, frames) so a replay repeats it (frame-store replays do; for an input_log replay call reseat {at_vsync} per "
-     "marked record before running). cancel {port, slot}; status = each card's present/out/terminator/eject ticks + "
-     "pending and applied re-seats.",
-     obj({"action": {"type": "string", "enum": ["reseat", "cancel", "status"]}, "port": {"type": "integer"},
-          "slot": {"type": "integer"}, "frames": {"type": "integer"}, "at_vsync": {"type": "integer"},
-          "after_vsyncs": {"type": "integer"}})),
+     "The instance's memory cards (scratch files, never the human's). reseat {port 0, slot 0, frames 60, at_vsync | "
+     "after_vsyncs}: pull the card and put it back `frames` vsyncs later, so that the game reads it again; "
+     "scheduled by vsync, recorded in input logs and repeated by replays. cancel {port, slot}; status = each "
+     "card's state and the pending re-seats." + NEEDS,
+     obj({"action": enum("reseat", "cancel", "status"), "port": I, "slot": I, "frames": I, "at_vsync": I,
+          "after_vsyncs": I})),
     # ---------------------------------------------------------------- frame store
     ("pcsx2_capture", t_capture,
-     "Frame store (every frame, compact): start {dir, keyframe_every (60), state_every (= keyframe_every; 0 = none: "
-     "no observer effect at all but no restore_frame), contents (true; false = hash-only log), fields (displayed GS "
-     "field per frame, software renderer), regions (default|all|[names]), max_frames, max_bytes (8 GiB), "
-     "min_free_gb (20)}; then run; stop (finalises run.json with stall/bytes stats); status.",
-     obj({"action": {"type": "string", "enum": ["start", "stop", "status"]}, "dir": {"type": "string"},
-          "keyframe_every": {"type": "integer"}, "state_every": {"type": "integer"}, "contents": {"type": "boolean"},
-          "fields": {"type": "boolean"}, "regions": {}, "max_frames": {"type": "integer"},
-          "max_bytes": {"type": "integer"}, "min_free_gb": {"type": "number"}, "codec": {"type": "string"},
-          "hash_threads": {"type": "integer"}})),
+     "Frame store: every frame's memory, stored compactly for rewind and offline queries. start {dir (new, under "
+     "the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind and no observer effect), "
+     "contents (false = hashes only), fields (the displayed picture of every frame), regions, max_frames, "
+     "max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop "
+     "finalises the store; status. A start that names max_frames is refused when its estimated size does not fit "
+     "on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, "
+     "room_frames}; stop returns frames and bytes." + NEEDS + " Next: pcsx2_store, pcsx2_restore_frame.",
+     obj({"action": enum("start", "stop", "status"), "dir": S, "keyframe_every": I, "state_every": I,
+          "contents": B, "fields": B, "regions": d("'default' | 'all' | [names]"), "max_frames": I, "max_bytes": I,
+          "min_free_gb": N, "dry_run": B, "codec": S, "hash_threads": I})),
     ("pcsx2_restore_frame", t_restore_frame,
-     "Rewind to frame F of a store: loads the nearest state keyframe <= F, replays the recorded inputs, verifies "
-     "every replayed frame's hashes against the store. Replies verified true/false (+ first mismatch frame and "
-     "regions). The VM ends paused at frame F's vsync boundary.",
-     obj({"dir": {"type": "string"}, "frame": {"type": "integer"}, "verify": {"type": "boolean"},
-          "timeout_s": {"type": "number"}}, ["dir", "frame"])),
+     "Rewind the emulator to frame F of a store: loads the nearest state keyframe, replays the recorded inputs and "
+     "checks every replayed frame's hashes. Returns verified true/false (with the first mismatch); the VM ends "
+     "paused at frame F. Needs an instance that runs the store's game, and a store with state keyframes.",
+     obj({"dir": S, "frame": I, "verify": B, "timeout_s": N}, ["dir", "frame"])),
     ("pcsx2_store", t_store,
-     "Offline queries on a frame store (no emulator needed; store = dir relative to the instance root or "
-     "absolute): info; frame {frame}; read {frame, region+offset | space+addr, len}; diff {frame_a, frame_b, "
-     "region, bytes}; history {region+offset | space+addr, size, start, end}; first_where {addr|region+offset, size, "
-     "op (== != < <= > >= &), value, signed}; field_png {frame}; inputs; verify {frames}; diverge {other, align "
-     "frame|vsync|tick}: first differing frame, then regions, pages, bytes.",
-     obj({"action": {"type": "string"}, "store": {"type": "string"}, "frame": {"type": "integer"},
-          "frame_a": {"type": "integer"}, "frame_b": {"type": "integer"}, "region": {"type": "string"},
-          "space": {"type": "string"}, "addr": {}, "offset": {}, "len": {"type": "integer"},
-          "size": {"type": "integer"}, "start": {"type": "integer"}, "end": {"type": "integer"},
-          "op": {"type": "string"}, "value": {}, "signed": {"type": "boolean"}, "other": {"type": "string"},
-          "align": {"type": "string"}, "bytes": {"type": "boolean"}, "out": {"type": "string"},
-          "frames": {"type": "array"}}, ["store"])),
+     "Offline queries on a frame store; no emulator needed (store = its dir relative to the instance root, or "
+     "absolute). info; frame {frame}; read {frame, region+offset | space+addr, len} (over 2 KiB goes to a file); "
+     "diff {frame_a, frame_b, region, bytes}; history {region+offset | space+addr, size, start, end} = every "
+     "change of a value; first_where {addr|region+offset, size, op (== != < <= > >= &), value, signed}; field_png "
+     "{frame} writes a picture; inputs; verify {frames}; diverge {other, align frame|vsync|tick} = the first "
+     "frame at which two stores differ, then regions, pages, bytes.",
+     obj({"action": enum("info", "frame", "read", "diff", "history", "first_where", "field_png", "verify",
+                         "inputs", "diverge"),
+          "store": S, "frame": I, "frame_a": I, "frame_b": I, "region": S, "space": S, "addr": {}, "offset": {},
+          "len": I, "size": I, "start": I, "end": I, "op": S, "value": {}, "signed": B, "other": S, "align": S,
+          "bytes": B, "out": S, "frames": ARR}, ["store"])),
     # ---------------------------------------------------------------- watch tables / memwatch
     ("pcsx2_table", t_table,
-     "Watch tables: memory sampled inside the emulator into fixed-size rows (numpy-mappable). add {name, path, "
-     "trigger vsync|tick|{pc}, every, spans:[{name, src ee|iop|spu2|regs_ee|regs_iop, addr, len}] or 'profile' "
-     "(the loaded profile's named memory)}; remove {name}; "
-     "list; read {path, start, max}; columns {path, out} = one file per column (columnar) + columns.json.",
-     obj({"action": {"type": "string", "enum": ["add", "remove", "list", "read", "columns"]}, "name": {"type": "string"},
-          "path": {"type": "string"}, "trigger": {}, "every": {"type": "integer"}, "spans": {},
-          "start": {"type": "integer"}, "max": {"type": "integer"}, "all": {"type": "boolean"}})),
+     "Watch tables: memory sampled inside the emulator into fixed-size rows of a file. add {name, path, trigger "
+     "vsync|tick|{pc}, every, spans: [{name, src ee|iop|spu2|regs_ee|regs_iop, addr, len}] or 'profile'}; remove "
+     "{name|all}; list; read {path, start, max} returns rows; columns {path, out} writes one file per column. "
+     "add, remove and list need an instance; read and columns do not. Next: pcsx2_run, then read.",
+     obj({"action": enum("add", "remove", "list", "read", "columns"), "name": S, "path": S, "trigger": {},
+          "every": I, "spans": {}, "start": I, "max": I, "all": B, "out": S})),
     ("pcsx2_memwatch", t_memwatch,
-     "Logging watchpoints (EE): who writes/reads a range, with writer PC, RA, address, size, old/new value, "
-     "vsync/tick/cycle, without halting (stop:true halts). add {start, end|len, access w|r|rw, onchange, stop, "
-     "path}; log {since, max} (symbolised PCs); list; remove {id|all}. Max 16; while any is armed, memory "
-     "instructions compile as single blocks (slower, and event timing may change).",
-     obj({"action": {"type": "string", "enum": ["add", "remove", "list", "log"]}, "start": ADDR, "end": ADDR,
-          "len": {"type": "integer"}, "access": {"type": "string"}, "stop": {"type": "boolean"},
-          "onchange": {"type": "boolean"}, "path": {"type": "string"}, "since": {"type": "integer"},
-          "max": {"type": "integer"}, "id": {"type": "integer"}, "all": {"type": "boolean"}})),
+     "Who writes or reads a memory range (EE), without halting. add {start, end|len, access w|r|rw, onchange, stop "
+     "(halt instead of log), path}; log {since, max} = the writer's PC (symbolised) and RA, address, size, old and "
+     "new value, vsync, tick; list; remove {id|all}. At most 16. While one is armed the emulator is slower and "
+     "event timing may shift: arm for short windows." + NEEDS,
+     obj({"action": enum("add", "remove", "list", "log"), "start": ADDR, "end": ADDR, "len": I, "access": S,
+          "stop": B, "onchange": B, "path": S, "since": I, "max": I, "id": I, "all": B})),
     # ---------------------------------------------------------------- taps
     ("pcsx2_audio", t_audio,
-     "Emulated-time audio: start {path .wav} (sample 0 = next vsync; 48 kHz s16 stereo exactly as the SPU2 mixed "
-     "it; <path>.marks = sample index at every vsync), stop, status, analyze {path, per_vsync (true), out?, start?, "
-     "max?} (agents cannot listen): replies with a summary (peak, silent vsyncs, first/last/loudest vsync with "
-     "sound, onsets) and writes one CSV row per vsync (vsync, tick, start sample, samples, rms_l, rms_r, peak) "
-     "to out (default <path>.vsync.csv); max N (up to 200) also returns rows start..start+N inline. Paths: "
-     "relative to the instance root, or absolute.",
-     obj({"action": {"type": "string", "enum": ["start", "stop", "status", "analyze"]}, "path": {"type": "string"},
-          "per_vsync": {"type": "boolean"}, "out": {"type": "string"}, "start": {"type": "integer"},
-          "max": {"type": "integer"}})),
+     "Audio exactly as the game mixed it (an agent cannot listen, so analyze). start {path .wav} records from the "
+     "next vsync (48 kHz stereo; <path>.marks = the sample index at every vsync); stop; status; analyze {path, "
+     "out?, start?, max?} returns a summary (peak, silent vsyncs, first/last/loudest vsync with sound, onsets) and "
+     "writes one CSV row per vsync to out (default <path>.vsync.csv). Paths: relative to the instance root, or "
+     "absolute. start, stop and status need an instance; analyze does not.",
+     obj({"action": enum("start", "stop", "status", "analyze"), "path": S, "per_vsync": B, "out": S, "start": I,
+          "max": d("also return up to 200 rows inline", **I)})),
     ("pcsx2_gs", t_gs,
-     "GS reads (in order with the EE's GS traffic): field {path, format png|rgba} = the displayed CRTC circuit "
-     "from GS local memory (software renderer for rendered pixels) + PMODE/SMODE/DISPFB/DISPLAY registers; vram "
-     "{path} = all 4 MiB of GS local memory; dump {path, frames} = a GS dump (.gs.zst: initial GS state + every "
-     "GIF transfer and vsync of the next N frames; replay headless with this fork's pcsx2-gsrunner).",
-     obj({"action": {"type": "string", "enum": ["field", "vram", "dump"]}, "path": {"type": "string"},
-          "format": {"type": "string"}, "circuit": {"type": "integer"}, "frames": {"type": "integer"}})),
-    ("pcsx2_display", t_display, "present:false/true: skip/do copying frames to the hidden window (no effect on "
-     "emulation; off removes the display-refresh cap).", obj({"present": {"type": "boolean"}})),
+     "Write the picture or GS memory to a file under the root. field {path, format png|rgba} = the displayed "
+     "picture (software renderer) and the display registers; vram {path} = all 4 MiB of GS memory; dump {path, "
+     "frames} = a GS dump of the next N frames. Returns the path and the dimensions; read the PNG to look." + NEEDS,
+     obj({"action": enum("field", "vram", "dump"), "path": S, "format": S, "circuit": I, "frames": I})),
+    ("pcsx2_display", t_display,
+     "present true/false: copy frames to the hidden window or not. No effect on emulation; off is faster." + NEEDS,
+     obj({"present": B})),
     # ---------------------------------------------------------------- memory / hashes / symbols
     ("pcsx2_mem", t_mem,
-     "Memory without side effects (backing arrays, no MMIO handlers): read {space ee|iop|spu2|gs, addr, len, path?} "
-     "(inline hex up to 4 KiB, else path); write {space, addr, hex} (logged as an external mutation); search "
-     "{space, start, end, pattern hex|value+size, mask, align, max}; hash {space, addr, len, page}; regions.",
-     obj({"action": {"type": "string", "enum": ["read", "write", "search", "hash", "regions"]},
-          "space": {"type": "string"}, "addr": ADDR, "len": {}, "path": {"type": "string"}, "hex": {"type": "string"},
-          "start": ADDR, "end": ADDR, "pattern": {"type": "string"}, "mask": {"type": "string"}, "value": {},
-          "size": {"type": "integer"}, "align": {"type": "integer"}, "max": {"type": "integer"},
-          "page": {"type": "integer"}})),
+     "Guest memory, read without side effects. read {space ee|iop|spu2|gs, addr, len, path?}: hex inline up to "
+     "4 KiB, more needs path (a file under the root); write {space, addr, hex} (counted as an external mutation); "
+     "search {space, start, end, pattern hex | value+size, mask, align, max}; hash {space, addr, len, page}; "
+     "regions = the named ranges." + NEEDS,
+     obj({"action": enum("read", "write", "search", "hash", "regions"), "space": S, "addr": ADDR, "len": {},
+          "path": S, "hex": S, "start": ADDR, "end": ADDR, "pattern": S, "mask": S, "value": {}, "size": I,
+          "align": I, "max": I, "page": I})),
     ("pcsx2_hash_regions", t_hash_regions,
-     "XXH3 hashes of the machine regions now (root + per region; pages:true adds page vectors). Equal roots = "
-     "equal machine state.", obj({"regions": {"type": "array"}, "pages": {"type": "boolean"}})),
+     "XXH3 hashes of the machine's regions now: a root hash and one per region (pages:true adds page vectors). "
+     "Equal roots mean equal machine state: compare two runs with it." + NEEDS,
+     obj({"regions": ARR, "pages": B})),
     ("pcsx2_symbols", t_symbols,
-     "Symbols (names + addresses only): build {sources:[paths], tag (main), out?, load (true)} merges the "
-     "project's own symbol lists (.sym, .csv with address+name columns, or 'name = 0xADDR;' lists; lowest "
-     "priority first) into one nocash .sym file and loads it into the current instance (without an instance "
-     "the file is written and the reply's note says it was not loaded; each source reports count and skipped "
-     "lines, and a warning names sources that gave no symbol); load {path, tag, base, cpu, when {addr, value, "
-     "size}} (conditional sets for code loaded at run time); unload {tag}; list; resolve {name|addr}. A profile's "
-     "symbols list is loaded by pcsx2_profile.",
-     obj({"action": {"type": "string"}, "sources": {"type": "array"}, "out": {"type": "string"},
-          "load": {"type": "boolean"}, "path": {"type": "string"}, "tag": {"type": "string"}, "base": {},
-          "cpu": {"type": "string"}, "when": {"type": "object"}, "name": {"type": "string"}, "addr": {}})),
-    ("pcsx2_raw", t_raw, "Send any DebugServer command (v1 or v2) with params; replies are truncated at 8 KiB.",
-     obj({"cmd": {"type": "string"}, "params": {"type": "object"}}, ["cmd"])),
-    # ---------------------------------------------------------------- v1 (legacy names)
-    ("pcsx2_status", v1("status", []), "v1 status: alive, paused, pc, cycles (low 32 bits of the EE cycle counter).", obj({})),
-    ("pcsx2_read_memory", v1("read_memory", ["address", "length", "cpu"]),
-     "v1 byte-wise read through the debug interface (max 65536; prefer pcsx2_mem).",
-     obj({"address": ADDR, "length": {"type": "integer"}, "cpu": {"type": "string"}}, ["address"])),
-    ("pcsx2_write_memory", v1("write_memory", ["address", "data", "cpu"]), "v1 write (hex data) on the CPU thread.",
-     obj({"address": ADDR, "data": {"type": "string"}, "cpu": {"type": "string"}}, ["address", "data"])),
-    ("pcsx2_read_string", v1("read_string", ["address", "max_length", "cpu"]), "v1 NUL-terminated string read.",
-     obj({"address": ADDR, "max_length": {"type": "integer"}}, ["address"])),
-    ("pcsx2_read_registers", v1("read_registers", ["category", "cpu"]), "v1 registers (category -1 = all).",
-     obj({"category": {"type": "integer"}, "cpu": {"type": "string"}})),
-    ("pcsx2_write_register", v1("write_register", ["category", "index", "value", "cpu"]),
-     "v1 register write (value: hex STRING up to 32 digits).",
-     obj({"category": {"type": "integer"}, "index": {"type": "integer"}, "value": {"type": "string"}}, ["category", "index", "value"])),
-    ("pcsx2_set_pc", v1("set_pc", ["value", "cpu"]), "v1 set PC (VM paused).", obj({"value": ADDR}, ["value"])),
-    ("pcsx2_disassemble", v1("disassemble", ["address", "count", "simplify", "cpu"]),
-     "v1 disassembly for interactive debugging only. The output is the game's own code: do not paste it into "
-     "any repository, document or commit that must stay free of copyrighted game code.", obj({"address": ADDR, "count": {"type": "integer"}}, ["address"])),
-    ("pcsx2_evaluate", v1("evaluate", ["expression", "cpu"]), "v1 expression (registers, loaded symbols).",
-     obj({"expression": {"type": "string"}}, ["expression"])),
-    ("pcsx2_set_breakpoint", v1("set_breakpoint", ["address", "temporary", "enabled", "condition", "description", "cpu"]),
-     "v1 halting breakpoint (prefer pcsx2_run {until:{pc}} or stop probes).",
-     obj({"address": ADDR, "condition": {"type": "string"}, "temporary": {"type": "boolean"}}, ["address"])),
-    ("pcsx2_remove_breakpoint", v1("remove_breakpoint", ["address", "cpu"]), "v1 remove breakpoint.",
-     obj({"address": ADDR}, ["address"])),
-    ("pcsx2_list_breakpoints", v1("list_breakpoints", ["cpu"]), "v1 list breakpoints.", obj({})),
-    ("pcsx2_clear_all_breakpoints", v1("clear_breakpoints", []), "v1 clear ALL breakpoints and memchecks.", obj({})),
-    ("pcsx2_set_watchpoint", v1("set_memcheck", ["address", "end", "type", "action", "condition", "description", "cpu"]),
-     "v1 memcheck (type read|write|readwrite|onchange, action break|log|both); prefer pcsx2_memwatch.",
-     obj({"address": ADDR, "end": ADDR, "type": {"type": "string"}, "action": {"type": "string"}}, ["address"])),
-    ("pcsx2_remove_watchpoint", v1("remove_memcheck", ["address", "end", "cpu"]), "v1 remove memcheck.",
-     obj({"address": ADDR, "end": ADDR}, ["address"])),
-    ("pcsx2_list_watchpoints", v1("list_memchecks", ["cpu"]), "v1 list memchecks (hits monotonic).", obj({})),
-    ("pcsx2_pause", v1("pause", []), "v1 pause (lands at the next vsync).", obj({})),
-    ("pcsx2_continue", v1("resume", []), "v1 resume.", obj({})),
-    ("pcsx2_step", v1("step", ["cpu"]), "v1 single step (temporary breakpoint at pc+4, not branch-aware).", obj({})),
-    ("pcsx2_step_over", v1("step_over", ["cpu"]), "v1 step over a call.", obj({})),
-    ("pcsx2_get_threads", v1("get_threads", ["cpu"]), "v1 EE/IOP kernel threads.", obj({})),
-    ("pcsx2_get_modules", v1("get_modules", ["cpu"]), "v1 IOP modules (cpu iop).", obj({})),
-    ("pcsx2_get_backtrace", v1("get_backtrace", ["max_frames", "cpu"]), "v1 stack walk.",
-     obj({"max_frames": {"type": "integer"}})),
-    ("pcsx2_pad_set", v1("pad_set", ["buttons", "lx", "ly", "rx", "ry", "port", "clear"]),
-     "v1 hold pad state every vsync until clear (ignored while an input timeline runs).",
-     obj({"buttons": {"type": "integer"}, "lx": {"type": "integer"}, "ly": {"type": "integer"},
-          "rx": {"type": "integer"}, "ry": {"type": "integer"}, "clear": {"type": "boolean"}})),
-    ("pcsx2_pad_press", v1("pad_press", ["buttons", "frames", "lx", "ly", "rx", "ry", "port"]),
-     "v1 press buttons for N vsyncs.", obj({"buttons": {"type": "integer"}, "frames": {"type": "integer"}})),
-    ("pcsx2_watch_change", v1("watch_change", ["address", "size", "interval_ms", "description", "cpu"]),
-     "v1 host-polled change watch (pauses near the change; prefer pcsx2_memwatch).",
-     obj({"address": ADDR, "size": {"type": "integer"}}, ["address"])),
-    ("pcsx2_watch_list", v1("watch_list", []), "v1 list polled watches.", obj({})),
-    ("pcsx2_watch_clear", v1("watch_clear", ["id"]), "v1 clear polled watches.", obj({"id": {"type": "integer"}})),
+     "Symbols (names and addresses only). build {sources: [paths], tag, out?, load (true)} merges symbol lists "
+     "(.sym, .csv, 'name = 0xADDR;') into one .sym file and loads it; without an instance it is only written, and "
+     "the reply says so. load {path, tag, base, cpu, when {addr, value, size}}; unload {tag}; list; resolve "
+     "{name|addr}. Once loaded, any address parameter takes a name. A profile's symbols load with pcsx2_profile.",
+     obj({"action": enum("build", "load", "unload", "list", "resolve"), "sources": ARR, "out": S, "load": B,
+          "path": S, "tag": S, "base": {}, "cpu": S, "when": {"type": "object"}, "name": S, "addr": {}})),
+    ("pcsx2_raw", t_raw,
+     "Send any DebugServer command (v1 or v2: pcsx2_help {topic:'api'}) with params. Returns the raw reply, cut at "
+     "8 KiB." + NEEDS + " 'shutdown' works only on an instance this bridge launched.",
+     obj({"cmd": S, "params": {"type": "object"}}, ["cmd"])),
 ]
+
+
+def _v1(name: str, cmd: str, keys: list, text: str, props: dict | None = None, required: list | None = None):
+    """A protocol v1 command under its legacy tool name: one line, the same
+    closing words for all of them."""
+    TOOLS.append((name, v1(cmd, keys), "v1: " + text + NEEDS, obj(props or {}, required)))
+
+
+# ---------------------------------------------------------------- v1 (legacy names; replies are small JSON)
+_v1("pcsx2_status", "status", [], "alive, paused, pc, cycles (pcsx2_state_info says more).")
+_v1("pcsx2_read_memory", "read_memory", ["address", "length", "cpu"],
+    "read bytes through the debug interface (at most 65536; prefer pcsx2_mem).",
+    {"address": ADDR, "length": I, "cpu": S}, ["address"])
+_v1("pcsx2_write_memory", "write_memory", ["address", "data", "cpu"], "write memory from a hex string (pcsx2_mem also logs the write).",
+    {"address": ADDR, "data": S, "cpu": S}, ["address", "data"])
+_v1("pcsx2_read_string", "read_string", ["address", "max_length", "cpu"], "read a NUL-terminated string.",
+    {"address": ADDR, "max_length": I}, ["address"])
+_v1("pcsx2_read_registers", "read_registers", ["category", "cpu"], "registers (category -1 = all).",
+    {"category": I, "cpu": S})
+_v1("pcsx2_write_register", "write_register", ["category", "index", "value", "cpu"],
+    "write a register (value: a hex string of up to 32 digits).",
+    {"category": I, "index": I, "value": S}, ["category", "index", "value"])
+_v1("pcsx2_set_pc", "set_pc", ["value", "cpu"], "set the PC of a paused VM.", {"value": ADDR}, ["value"])
+_v1("pcsx2_disassemble", "disassemble", ["address", "count", "simplify", "cpu"],
+    "disassembly, for live debugging only: it is the game's own code, so never paste it into a repository, "
+    "document or commit.", {"address": ADDR, "count": I}, ["address"])
+_v1("pcsx2_evaluate", "evaluate", ["expression", "cpu"], "evaluate an expression (registers, loaded symbols).",
+    {"expression": S}, ["expression"])
+_v1("pcsx2_set_breakpoint", "set_breakpoint", ["address", "temporary", "enabled", "condition", "description", "cpu"],
+    "a halting breakpoint (prefer pcsx2_run {until:{pc}} or a stop probe).",
+    {"address": ADDR, "condition": S, "temporary": B}, ["address"])
+_v1("pcsx2_remove_breakpoint", "remove_breakpoint", ["address", "cpu"], "remove a breakpoint.",
+    {"address": ADDR}, ["address"])
+_v1("pcsx2_list_breakpoints", "list_breakpoints", ["cpu"], "list breakpoints.")
+_v1("pcsx2_clear_all_breakpoints", "clear_breakpoints", [], "remove every breakpoint and memcheck.")
+_v1("pcsx2_set_watchpoint", "set_memcheck", ["address", "end", "type", "action", "condition", "description", "cpu"],
+    "a memcheck (type read|write|readwrite|onchange, action break|log|both); prefer pcsx2_memwatch.",
+    {"address": ADDR, "end": ADDR, "type": S, "action": S}, ["address"])
+_v1("pcsx2_remove_watchpoint", "remove_memcheck", ["address", "end", "cpu"], "remove a memcheck.",
+    {"address": ADDR, "end": ADDR}, ["address"])
+_v1("pcsx2_list_watchpoints", "list_memchecks", ["cpu"], "list memchecks and their hit counts.")
+_v1("pcsx2_pause", "pause", [], "pause at the next vsync (pcsx2_halt also returns the stop).")
+_v1("pcsx2_continue", "resume", [], "resume; returns at once (pcsx2_run runs to a condition).")
+_v1("pcsx2_step", "step", ["cpu"], "one instruction (a temporary breakpoint at pc+4; not branch-aware).")
+_v1("pcsx2_step_over", "step_over", ["cpu"], "step over a call.")
+_v1("pcsx2_get_threads", "get_threads", ["cpu"], "the EE or IOP kernel threads.")
+_v1("pcsx2_get_modules", "get_modules", ["cpu"], "the loaded IOP modules (cpu iop).")
+_v1("pcsx2_get_backtrace", "get_backtrace", ["max_frames", "cpu"], "a stack walk: the return addresses of the current thread.", {"max_frames": I})
+_v1("pcsx2_pad_set", "pad_set", ["buttons", "lx", "ly", "rx", "ry", "port", "clear"],
+    "hold a pad state at every vsync until clear:true (buttons as in pcsx2_input; ignored while a timeline runs).",
+    {"buttons": I, "lx": I, "ly": I, "rx": I, "ry": I, "port": I, "clear": B})
+_v1("pcsx2_pad_press", "pad_press", ["buttons", "frames", "lx", "ly", "rx", "ry", "port"],
+    "press buttons for `frames` vsyncs.", {"buttons": I, "frames": I})
+_v1("pcsx2_watch_change", "watch_change", ["address", "size", "interval_ms", "description", "cpu"],
+    "pause near a change of a value, polled from the host (prefer pcsx2_memwatch).",
+    {"address": ADDR, "size": I}, ["address"])
+_v1("pcsx2_watch_list", "watch_list", [], "list the polled watches.")
+_v1("pcsx2_watch_clear", "watch_clear", ["id"], "clear polled watches.", {"id": I})
+
 TOOL_MAP = {name: (fn, desc, schema) for name, fn, desc, schema in TOOLS}
 
 RESOURCE_FILES = {
@@ -1171,7 +1158,10 @@ def dump_tools_md() -> str:
     out = ["# MCP tools (generated)", "",
            "Generated from the bridge's tool table by "
            "`python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.",
-           "Every tool also takes `instance` (default: the current instance). Commands: [API.md](API.md).", ""]
+           "Tools act on an instance (`instance`, default: the current one) unless their description says they "
+           "need none. Commands: [API.md](API.md).", "",
+           f"The served list (`tools/list`) is {len(json.dumps([{'name': n, 'description': d_, 'inputSchema': s} for n, _, d_, s in TOOLS]))} "
+           "characters; it is in an agent's context all the time, so keep descriptions short.", ""]
     for name, _, desc, schema in TOOLS:
         props = [k for k in schema.get("properties", {}) if k != "instance"]
         req = schema.get("required", [])

@@ -220,7 +220,23 @@ def mcp_checks(T: Checks, tmp: Path):
                                     "clientInfo": {"name": "test_offline", "version": "0"}})["result"]
         T.ok("initialize: server info and instructions", init["serverInfo"]["name"] == "pcsx2-agentdebug"
              and "profile" in init["instructions"].lower(), init["serverInfo"])
-        tools = [t["name"] for t in m.rpc("tools/list")["result"]["tools"]]
+        listed = m.rpc("tools/list")["result"]
+        tools = [t["name"] for t in listed["tools"]]
+        # The list is in an agent's context all the time: its size is a budget
+        # (37,812 characters before the 0.7.0 description pass).
+        size = len(json.dumps(listed))
+        T.metric("mcp_tool_list_chars", size)
+        T.ok("the tool list stays within its size budget (33,000 characters)", size <= 33000, size)
+        no_inst = {"pcsx2_launch", "pcsx2_attach", "pcsx2_instances", "pcsx2_sessions", "pcsx2_help"}
+        vague = [t["name"] for t in listed["tools"]
+                 if not (40 <= len(t["description"]) <= 1300)
+                 or ("instance" in t["inputSchema"]["properties"]) == (t["name"] in no_inst)
+                 or (t["name"] not in no_inst and "instance" not in t["description"].lower()
+                     and "no emulator" not in t["description"].lower())]
+        T.ok("every description is short, and says whether the tool needs an instance", not vague, vague)
+        T.ok("no schema repeats the instance parameter's description or additionalProperties",
+             all("description" not in t["inputSchema"]["properties"].get("instance", {})
+                 and "additionalProperties" not in t["inputSchema"] for t in listed["tools"]))
         doc = (AGENT / "docs/MCP_TOOLS.md").read_text()
         documented = re.findall(r"^## `([a-z0-9_]+)`", doc, re.M)
         dumped = subprocess.run([sys.executable, str(SERVER), "--dump-tools-md"], capture_output=True, text=True).stdout
