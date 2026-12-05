@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pcsx2dbg"
+dynamic = ["version"]
+description = "Python client for the PCSX2 agent-debug fork: launcher, DebugServer client, per-game profiles, offline frame-store readers"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["pcsx2", "ps2", "emulator", "debugger", "agent", "mcp"]
+# Standard library only on Python 3.14+ (compression.zstd). Older Pythons read
+# zstd frame stores through the zstandard package (or the zstd command-line tool).
+dependencies = ['zstandard>=0.21; python_version < "3.14"']
+
+[project.optional-dependencies]
+numpy = ["numpy"]        # Table.numpy(): watch tables as structured arrays
+verify = ["xxhash"]      # pxfs.Store.verify(): re-check stored page hashes
+windows = ["psutil"]     # process ownership checks on Windows (no `ps`)
+
+[project.scripts]
+pcsx2-agent-sessions = "pcsx2dbg.sessions:main"
+
+[tool.setuptools]
+packages = ["pcsx2dbg"]
+
+[tool.setuptools.dynamic]
+version = { attr = "pcsx2dbg.__version__" }
