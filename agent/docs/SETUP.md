@@ -89,10 +89,10 @@ audio output, PINE on its own slot).
 
 Without `PCSX2_AGENT_INI` the base is one line (`[UI] SettingsVersion = 1`) and
 every other key takes PCSX2's built-in default. That path is new in this
-release and **unverified with an emulator** (the release machine had no BIOS
-configured). The verified path is a full ini: run the built emulator once by
-hand on a throw-away data folder, finish the first-run wizard, and use the ini
-it wrote:
+release; the BIOS-only suite and the MCP suite pass on it (macOS, 97/97 and
+22/22). It has not been run with a game. For a game, the path with the longer
+record is a full ini: run the built emulator once by hand on a throw-away data
+folder, finish the first-run wizard, and use the ini it wrote:
 
 ```sh
 build-x64/pcsx2-qt/PCSX2.app/Contents/MacOS/PCSX2 -datapath /path/to/throwaway   # opens a window
@@ -151,10 +151,9 @@ python3 -m pcsx2dbg.sessions list              # nothing running, lock free
 python3 agent/tests/test_bios.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-test"   # boots your BIOS hidden
 ```
 
-The first three were run for this release (28/28 and 35/35 checks). The BIOS
-test passed during development on macOS and was not re-run for the release; it
-prints `SKIPPED: ...` when the emulator build or `PCSX2_AGENT_BIOS_DIR` is
-missing. A first BIOS-only session by hand:
+All of these were run for this release on macOS (28/28, 35/35, and the BIOS
+test 97/97). The BIOS test prints `SKIPPED: ...` when the emulator build or
+`PCSX2_AGENT_BIOS_DIR` is missing. A first BIOS-only session by hand:
 
 ```python
 from pcsx2dbg.launcher import Session, LaunchConfig
