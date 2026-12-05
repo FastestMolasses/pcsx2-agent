@@ -9,7 +9,10 @@
 // round trips. While a timeline (or a frame-store replay) owns the pad, v1
 // pad_set/pad_press do nothing (their replies are unchanged).
 // The input log records, every vsync, the pad state actually applied, whatever
-// its source (host, v1, timeline, replay): 32-byte records (FORMATS.md).
+// its source (host, v1, timeline, replay): 32-byte records for one port (the
+// format since the first version) and, since 0.6.0, a second file with every
+// pad slot (80-byte records behind a versioned header), so that a recording
+// with more than one controller replays from its log (FORMATS.md).
 
 #include "AgentDebugInternal.h"
 #include "DebugServer.h"
@@ -27,7 +30,7 @@
 namespace AgentDebug
 {
 	// Store glue (AgentStore.cpp).
-	void Store_AppendInput(const u8* rec32);
+	void Store_AppendInput(const u8* rec32, const u8* recPorts);
 
 	static constexpr u32 s_maskBitToInput[16] = {
 		PadDualshock2::Inputs::PAD_SELECT, PadDualshock2::Inputs::PAD_L3, PadDualshock2::Inputs::PAD_R3,
@@ -58,18 +61,58 @@ namespace AgentDebug
 		PadState st;
 	};
 
+	// One step function per pad slot (0.6.0: several slots at once; before, one).
+	struct Track
+	{
+		int port = 0;                 // unified pad slot 0..7
+		std::vector<TLEntry> entries; // sorted by at
+		size_t cursor = 0;
+	};
+
 	struct Timeline
 	{
 		bool active = false;
-		int port = 0;
+		std::vector<Track> tracks; // tracks[0] is "the timeline's port" of the 32-byte record
 		bool byTick = false;
 		u64 baseVsync = 0, baseTick = 0;
-		std::vector<TLEntry> entries; // sorted by at
-		size_t cursor = 0;
 		bool holdLast = true;
 		u64 endAt = ~0ull;
 		bool releasePending = false;
 		u64 applied = 0;
+
+		int port() const { return tracks.empty() ? 0 : tracks[0].port; }
+		Track& track(int p)
+		{
+			for (Track& t : tracks)
+			{
+				if (t.port == p)
+					return t;
+			}
+			tracks.emplace_back();
+			tracks.back().port = p;
+			return tracks.back();
+		}
+		size_t entryCount() const
+		{
+			size_t n = 0;
+			for (const Track& t : tracks)
+				n += t.entries.size();
+			return n;
+		}
+		// The offset of the last entry of any track (false: no entries at all).
+		bool lastAt(u64* out) const
+		{
+			bool any = false;
+			for (const Track& t : tracks)
+			{
+				if (!t.entries.empty() && (!any || t.entries.back().at > *out))
+				{
+					*out = t.entries.back().at;
+					any = true;
+				}
+			}
+			return any;
+		}
 	};
 
 	static std::mutex s_inMutex; // guards s_tl and the log handle (client threads edit, CPU thread applies)
@@ -77,9 +120,11 @@ namespace AgentDebug
 	static std::atomic<bool> s_tlActive{false};
 	static std::atomic<bool> s_replayActive{false};
 	static int s_logHandle = 0;
+	static int s_logPortsHandle = 0; // <log>.ports: every pad slot (0.6.0)
 	static std::string s_logPath;
 	static u64 s_logRecords = 0;
 	static u8 s_lastSource = SRC_HOST;
+	static u8 s_slotSource[PAD_SLOTS] = {}; // CPU thread: who set each slot at this vsync
 
 	static void applyPad(int port, const PadState& st)
 	{
@@ -158,6 +203,37 @@ namespace AgentDebug
 		st.ry = rec32[13];
 		applyPad(rec32[14], st);
 		s_lastSource = SRC_REPLAY;
+		std::memset(s_slotSource, SRC_HOST, sizeof(s_slotSource));
+		s_slotSource[rec32[14] & 7] = SRC_REPLAY;
+	}
+
+	// A record of the every-slot file (0.6.0): sets each slot that held a pad
+	// when it was recorded. Slots without one are left alone.
+	void Input_ApplyPortsRecord(const u8* rec)
+	{
+		for (u32 slot = 0; slot < PAD_SLOTS; slot++)
+		{
+			const u8* e = rec + 16 + slot * 8;
+			if (!(e[7] & 0x01))
+				continue;
+			PadState st;
+			std::memcpy(&st.buttons, e, 2);
+			st.lx = e[2];
+			st.ly = e[3];
+			st.rx = e[4];
+			st.ry = e[5];
+			applyPad(static_cast<int>(slot), st);
+			s_slotSource[slot] = SRC_REPLAY;
+		}
+		s_lastSource = SRC_REPLAY;
+	}
+
+	void Input_PortsFileHeader(u8* out)
+	{
+		std::memset(out, 0, PORTS_HEADER_BYTES);
+		std::memcpy(out, "PXPADS01", 8);
+		const u32 fields[4] = {1 /* version */, PORTS_HEADER_BYTES, PORTS_RECORD_BYTES, PAD_SLOTS};
+		std::memcpy(out + 8, fields, sizeof(fields));
 	}
 
 	static void Card_OnVSync();
@@ -167,6 +243,7 @@ namespace AgentDebug
 		Card_OnVSync(); // memory-card re-seats due at this vsync (0.5.0)
 		if (s_replayActive.load(std::memory_order_relaxed))
 			return; // the store applied the recorded input
+		std::memset(s_slotSource, SRC_HOST, sizeof(s_slotSource));
 		if (!s_tlActive.load(std::memory_order_relaxed))
 		{
 			s_lastSource = SRC_HOST;
@@ -176,13 +253,20 @@ namespace AgentDebug
 		Timeline& t = s_tl;
 		if (!t.active)
 			return;
-		if (t.releasePending)
-		{
-			applyPad(t.port, PadState{});
-			t.releasePending = false;
+		const auto releaseAll = [&]() {
+			for (const Track& tr : t.tracks)
+			{
+				applyPad(tr.port, PadState{});
+				s_slotSource[tr.port & 7] = SRC_TIMELINE;
+			}
 			t.active = false;
 			s_tlActive.store(false);
 			s_lastSource = SRC_TIMELINE;
+		};
+		if (t.releasePending)
+		{
+			t.releasePending = false;
+			releaseAll();
 			return;
 		}
 		const u64 now = t.byTick ? g_tick.load() : g_vsync.load();
@@ -193,24 +277,24 @@ namespace AgentDebug
 		if (rel >= t.endAt)
 		{
 			// One neutral release frame, then control returns to the host.
-			applyPad(t.port, PadState{});
-			t.active = false;
-			s_tlActive.store(false);
-			s_lastSource = SRC_TIMELINE;
+			releaseAll();
 			return;
 		}
-		while (t.cursor + 1 < t.entries.size() && t.entries[t.cursor + 1].at <= rel)
-			t.cursor++;
-		if (t.entries.empty() || t.entries[t.cursor].at > rel)
+		for (Track& tr : t.tracks)
 		{
-			applyPad(t.port, PadState{});
+			while (tr.cursor + 1 < tr.entries.size() && tr.entries[tr.cursor + 1].at <= rel)
+				tr.cursor++;
+			if (tr.entries.empty() || tr.entries[tr.cursor].at > rel)
+				applyPad(tr.port, PadState{});
+			else
+				applyPad(tr.port, tr.entries[tr.cursor].st);
+			s_slotSource[tr.port & 7] = SRC_TIMELINE;
 		}
-		else
-		{
-			applyPad(t.port, t.entries[t.cursor].st);
-			if (!t.holdLast && t.cursor + 1 == t.entries.size() && t.endAt == ~0ull)
-				t.endAt = t.entries[t.cursor].at + 1;
-		}
+		// Without hold_last the timeline ends one vsync after its last entry (of
+		// any track) took effect.
+		u64 last = 0;
+		if (!t.holdLast && t.endAt == ~0ull && t.lastAt(&last) && rel >= last)
+			t.endAt = last + 1;
 		t.applied++;
 		s_lastSource = SRC_TIMELINE;
 	}
@@ -265,21 +349,54 @@ namespace AgentDebug
 		{
 			std::lock_guard<std::mutex> lock(s_inMutex);
 			if (s_tl.active)
-				port = s_tl.port;
+				port = s_tl.port();
 		}
 		readPad(port, rec);
+		const bool v1Active = DebugServer::IsPadInjectActive();
 		u8 src = s_lastSource;
-		if (src == SRC_HOST && DebugServer::IsPadInjectActive())
+		if (src == SRC_HOST && v1Active)
 			src = SRC_V1;
 		rec[15] = src;
 		Card_FillRecord(rec);
 		const u32 frame = store ? static_cast<u32>(Store_CurrentFrame()) : 0xFFFFFFFFu;
 		std::memcpy(rec + 28, &frame, 4);
+
+		// Every pad slot (0.6.0): u32 vsync, tick, frame; u8 slots that hold a
+		// pad (bit = slot), u8 the 32-byte record's port, u16 0; then per slot
+		// u16 buttons, u8 lx, ly, rx, ry, u8 source, u8 flags (bit 0 = a pad).
+		u8 ports[PORTS_RECORD_BYTES] = {};
+		std::memcpy(ports + 0, &v, 4);
+		std::memcpy(ports + 4, &t, 4);
+		std::memcpy(ports + 8, &frame, 4);
+		ports[13] = static_cast<u8>(port);
+		const int v1Port = v1Active ? (DebugServer::GetPadHold().port & 7) : -1;
+		for (u32 slot = 0; slot < PAD_SLOTS; slot++)
+		{
+			u8* e = ports + 16 + slot * 8;
+			const PadBase* pad = Pad::GetPad(static_cast<u8>(slot));
+			if (!pad || pad->GetType() != Pad::ControllerType::DualShock2)
+			{
+				e[2] = e[3] = e[4] = e[5] = 0x7f;
+				continue;
+			}
+			u8 one[32] = {};
+			readPad(static_cast<int>(slot), one);
+			std::memcpy(e, one + 8, 6); // buttons, lx, ly, rx, ry
+			u8 ssrc = s_slotSource[slot];
+			if (ssrc == SRC_HOST && static_cast<int>(slot) == v1Port)
+				ssrc = SRC_V1;
+			e[6] = ssrc;
+			e[7] = 0x01;
+			ports[12] |= static_cast<u8>(1u << slot);
+		}
+
 		if (store)
-			Store_AppendInput(rec);
+			Store_AppendInput(rec, ports);
 		if (s_logHandle)
 		{
 			AsyncWriter::Get().Write(s_logHandle, rec, sizeof(rec));
+			if (s_logPortsHandle)
+				AsyncWriter::Get().Write(s_logPortsHandle, ports, sizeof(ports));
 			s_logRecords++;
 		}
 	}
@@ -297,6 +414,11 @@ namespace AgentDebug
 		{
 			AsyncWriter::Get().Close(s_logHandle);
 			s_logHandle = 0;
+		}
+		if (s_logPortsHandle)
+		{
+			AsyncWriter::Get().Close(s_logPortsHandle);
+			s_logPortsHandle = 0;
 		}
 	}
 
@@ -369,41 +491,108 @@ namespace AgentDebug
 		}
 		if (mode != "replace" && mode != "append")
 			return ReplyError("mode: replace | append | clear");
-		std::vector<TLEntry> entries;
+		// One track per pad slot: {entries, port} (one slot, as before 0.6.0) or
+		// {ports: {"0": [entries], "1": [entries]}} / {ports: [{port, entries}]}
+		// (several slots at once, on one base).
+		std::vector<Track> tracks;
 		std::string err;
-		if (const JV* es = req.get("entries"))
-		{
-			if (!es->isArray())
-				return ReplyError("entries: array");
-			entries.reserve(es->a.size());
-			for (const auto& e : es->a)
+		const auto parseTrack = [&](const JV& es, u64 port) -> bool {
+			if (!es.isArray())
+			{
+				err = "entries: array";
+				return false;
+			}
+			if (port >= PAD_SLOTS)
+			{
+				err = "port: a pad slot 0..7 (0 and 1 are the console's two ports; 2..4 and 5..7 are their "
+					  "multitap slots B..D)";
+				return false;
+			}
+			for (const Track& have : tracks)
+			{
+				if (have.port == static_cast<int>(port))
+				{
+					err = "ports: each pad slot once";
+					return false;
+				}
+			}
+			Track tr;
+			tr.port = static_cast<int>(port);
+			tr.entries.reserve(es.a.size());
+			for (const auto& e : es.a)
 			{
 				TLEntry t;
 				if (!parseEntry(e, &t, &err))
-					return ReplyError(err);
-				entries.push_back(t);
+					return false;
+				tr.entries.push_back(t);
 			}
+			std::stable_sort(tr.entries.begin(), tr.entries.end(), [](const TLEntry& a, const TLEntry& b) { return a.at < b.at; });
+			tracks.push_back(std::move(tr));
+			return true;
+		};
+		const bool portGiven = req.get("port") != nullptr;
+		u64 port = 0;
+		if (const JV* p = req.get("port"))
+			p->toU64(&port);
+		if (const JV* ps = req.get("ports"))
+		{
+			if (req.get("entries"))
+				return ReplyError("give entries (+ port) or ports, not both");
+			if (ps->isObject())
+			{
+				for (const auto& kv : ps->o)
+				{
+					char* end = nullptr;
+					const unsigned long slot = std::strtoul(kv.first.c_str(), &end, 10);
+					if (kv.first.empty() || !end || *end != '\0')
+						return ReplyError("ports: an object keyed by pad slot, {\"0\": [entries], \"1\": [entries]}");
+					if (!parseTrack(kv.second, slot))
+						return ReplyError(err);
+				}
+			}
+			else if (ps->isArray())
+			{
+				for (const auto& item : ps->a)
+				{
+					const JV* es = item.isObject() ? item.get("entries") : nullptr;
+					const JV* pp = item.isObject() ? item.get("port") : nullptr;
+					u64 slot = 0;
+					if (!es || !pp || !pp->toU64(&slot))
+						return ReplyError("ports: [{port, entries}, ...]");
+					if (!parseTrack(*es, slot))
+						return ReplyError(err);
+				}
+			}
+			else
+				return ReplyError("ports: {\"0\": [entries], ...} or [{port, entries}, ...]");
+			if (tracks.empty())
+				return ReplyError("ports: at least one pad slot");
 		}
-		std::stable_sort(entries.begin(), entries.end(), [](const TLEntry& a, const TLEntry& b) { return a.at < b.at; });
+		else
+		{
+			static const JV s_noEntries = []() { JV v; v.type = JV::Array; return v; }(); // no entries: a neutral pad
+			const JV* es = req.get("entries");
+			if (!parseTrack(es ? *es : s_noEntries, port))
+				return ReplyError(err);
+		}
 		const std::string index = req.get("index") && req.get("index")->isString() ? req.get("index")->s : "vsync";
 		if (index != "vsync" && index != "tick")
 			return ReplyError("index: vsync | tick");
 		if (index == "tick" && g_tickPC.load() == 0)
 			return ReplyError("index tick needs a tick PC (set_tick_pc)");
-		u64 port = 0;
-		if (const JV* p = req.get("port"))
-			p->toU64(&port);
 		const bool holdLast = !req.get("hold_last") || req.get("hold_last")->b;
 		u64 endAt = ~0ull;
 		if (const JV* e = req.get("end"))
 			e->toU64(&endAt);
 		size_t total = 0;
+		std::vector<int> slots;
+		u64 baseVsync = 0, baseTick = 0;
 		{
 			std::lock_guard<std::mutex> lock(s_inMutex);
-			if (mode == "replace" || !s_tl.active)
+			const bool fresh = mode == "replace" || !s_tl.active;
+			if (fresh)
 			{
 				s_tl = Timeline();
-				s_tl.port = static_cast<int>(port);
 				s_tl.byTick = index == "tick";
 				s_tl.baseVsync = g_vsync.load();
 				s_tl.baseTick = g_tick.load();
@@ -419,14 +608,25 @@ namespace AgentDebug
 					}
 				}
 			}
-			for (auto& e : entries)
-				s_tl.entries.push_back(e);
-			std::stable_sort(s_tl.entries.begin(), s_tl.entries.end(), [](const TLEntry& a, const TLEntry& b) { return a.at < b.at; });
+			for (Track& in : tracks)
+			{
+				// append without a port keeps going on the timeline's first slot,
+				// as it did when a timeline had one slot only.
+				const int slot = (!fresh && !portGiven && !req.get("ports")) ? s_tl.port() : in.port;
+				Track& tr = s_tl.track(slot);
+				for (const TLEntry& e : in.entries)
+					tr.entries.push_back(e);
+				std::stable_sort(tr.entries.begin(), tr.entries.end(), [](const TLEntry& a, const TLEntry& b) { return a.at < b.at; });
+			}
 			s_tl.holdLast = holdLast;
 			s_tl.endAt = endAt;
 			s_tl.active = true;
 			s_tl.releasePending = false;
-			total = s_tl.entries.size();
+			total = s_tl.entryCount();
+			for (const Track& tr : s_tl.tracks)
+				slots.push_back(tr.port);
+			baseVsync = s_tl.baseVsync;
+			baseTick = s_tl.baseTick;
 			s_tlActive.store(true);
 		}
 		JW w;
@@ -434,13 +634,20 @@ namespace AgentDebug
 		w.kv("ok", true);
 		w.kv("entries", static_cast<unsigned long long>(total));
 		w.kv("index", index);
-		w.kv("base_vsync", static_cast<unsigned long long>(s_tl.baseVsync));
-		w.kv("base_tick", static_cast<unsigned long long>(s_tl.baseTick));
+		w.kv("base_vsync", static_cast<unsigned long long>(baseVsync));
+		w.kv("base_tick", static_cast<unsigned long long>(baseTick));
+		w.key("ports");
+		w.beginArray();
+		for (const int slot : slots)
+			w.i64(slot);
+		w.endArray();
 		w.kv("note", "offset 0 applies at the next vsync (index vsync) or the current tick (index tick); "
 					 "v1 pad_set/pad_press are ignored while the timeline is active");
 		w.endObject();
 		return w.take();
 	}
+
+	static std::string p_ports(const std::string& logPath) { return logPath + ".ports"; }
 
 	std::string Cmd_InputLog(const JV& req, std::string*)
 	{
@@ -454,19 +661,22 @@ namespace AgentDebug
 			if (!ResolveWritePath(p->s, true, &path, &err))
 				return ReplyError(err);
 		}
-		int oldHandle = 0;
+		// 0.6.0: every pad slot goes to a second file next to the log, "<path>.ports"
+		// (a 64-byte header, then one 80-byte record per vsync). The log itself keeps
+		// its format, so tools written for one port read it as before.
+		std::string portsPath;
+		if (on && !ResolveWritePath(p_ports(req.get("path")->s), true, &portsPath, &err))
+			return ReplyError(err);
 		u64 records = 0;
-		{
-			std::lock_guard<std::mutex> lock(s_inMutex);
-			oldHandle = s_logHandle;
-			records = s_logRecords;
-			s_logHandle = 0;
-		}
-		// The CPU thread reads s_logHandle without the lock; swap it there.
+		// The CPU thread reads the handles without the lock; swap them there.
 		RunOnCPU([&]() {
-			if (oldHandle)
-				AsyncWriter::Get().Close(oldHandle);
+			records = s_logRecords;
+			if (s_logHandle)
+				AsyncWriter::Get().Close(s_logHandle);
+			if (s_logPortsHandle)
+				AsyncWriter::Get().Close(s_logPortsHandle);
 			s_logHandle = 0;
+			s_logPortsHandle = 0;
 			s_logRecords = 0;
 			if (on)
 			{
@@ -474,7 +684,21 @@ namespace AgentDebug
 				s_logHandle = AsyncWriter::Get().Open(path, true, &e);
 				s_logPath = path;
 				if (!s_logHandle)
+				{
 					err = e;
+					return;
+				}
+				s_logPortsHandle = AsyncWriter::Get().Open(portsPath, true, &e);
+				if (!s_logPortsHandle)
+				{
+					AsyncWriter::Get().Close(s_logHandle);
+					s_logHandle = 0;
+					err = e;
+					return;
+				}
+				u8 head[PORTS_HEADER_BYTES];
+				Input_PortsFileHeader(head);
+				AsyncWriter::Get().Write(s_logPortsHandle, head, sizeof(head));
 			}
 		});
 		if (!err.empty())
@@ -484,7 +708,11 @@ namespace AgentDebug
 		w.kv("ok", true);
 		w.kv("on", on);
 		if (on)
+		{
 			w.kv("path", path);
+			w.kv("ports_path", portsPath);
+			w.kv("format", 2); // 1 = the 32-byte log alone; 2 = with the every-slot file
+		}
 		else
 			w.kv("records", static_cast<unsigned long long>(records));
 		w.endObject();
@@ -504,6 +732,8 @@ namespace AgentDebug
 				port = static_cast<int>(v & 7);
 		}
 		u8 pad[32] = {};
+		u8 slotPad[PAD_SLOTS][32] = {};
+		bool slotPresent[PAD_SLOTS] = {};
 		bool padRead = false;
 		if (VMValid())
 		{
@@ -512,9 +742,16 @@ namespace AgentDebug
 				if (pp < 0)
 				{
 					std::lock_guard<std::mutex> lock(s_inMutex);
-					pp = s_tl.active ? s_tl.port : 0;
+					pp = s_tl.active ? s_tl.port() : 0;
 				}
 				readPad(pp, pad);
+				for (u32 slot = 0; slot < PAD_SLOTS; slot++)
+				{
+					const PadBase* pb = Pad::GetPad(static_cast<u8>(slot));
+					slotPresent[slot] = pb && pb->GetType() == Pad::ControllerType::DualShock2;
+					if (slotPresent[slot])
+						readPad(static_cast<int>(slot), slotPad[slot]);
+				}
 				padRead = true;
 			});
 		}
@@ -535,20 +772,45 @@ namespace AgentDebug
 			w.kv("rx", static_cast<int>(pad[12]));
 			w.kv("ry", static_cast<int>(pad[13]));
 			w.endObject();
+			// 0.6.0: every pad slot that holds a controller.
+			w.key("pads");
+			w.beginArray();
+			for (u32 slot = 0; slot < PAD_SLOTS; slot++)
+			{
+				if (!slotPresent[slot])
+					continue;
+				u16 m = 0;
+				std::memcpy(&m, slotPad[slot] + 8, 2);
+				w.beginObject();
+				w.kv("port", static_cast<int>(slot));
+				w.kvh32("buttons", m);
+				w.kv("lx", static_cast<int>(slotPad[slot][10]));
+				w.kv("ly", static_cast<int>(slotPad[slot][11]));
+				w.kv("rx", static_cast<int>(slotPad[slot][12]));
+				w.kv("ry", static_cast<int>(slotPad[slot][13]));
+				w.endObject();
+			}
+			w.endArray();
 		}
 		w.kv("timeline_active", s_tl.active);
 		w.kv("replay_active", s_replayActive.load());
 		if (s_tl.active)
 		{
 			w.kv("index", s_tl.byTick ? "tick" : "vsync");
-			w.kv("entries", static_cast<unsigned long long>(s_tl.entries.size()));
-			w.kv("cursor", static_cast<unsigned long long>(s_tl.cursor));
+			w.kv("entries", static_cast<unsigned long long>(s_tl.entryCount()));
+			w.kv("cursor", static_cast<unsigned long long>(s_tl.tracks.empty() ? 0 : s_tl.tracks[0].cursor));
 			w.kv("applied", static_cast<unsigned long long>(s_tl.applied));
+			w.key("ports");
+			w.beginArray();
+			for (const Track& tr : s_tl.tracks)
+				w.i64(tr.port);
+			w.endArray();
 		}
 		w.kv("log_on", s_logHandle != 0);
 		if (s_logHandle)
 		{
 			w.kv("log_path", s_logPath);
+			w.kv("log_ports_path", p_ports(s_logPath));
 			w.kv("log_records", static_cast<unsigned long long>(s_logRecords));
 		}
 		w.endObject();

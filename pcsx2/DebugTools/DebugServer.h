@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "AgentVersion.h" // generated at configure time from agent/python/pcsx2dbg/_version.py
+
 #include <string>
 
 namespace DebugServer
@@ -25,7 +27,9 @@ namespace DebugServer
 	// Reported by the "version" and "capabilities" commands.
 	static constexpr int PROTOCOL_VERSION = 1;
 	static constexpr const char* SERVER_NAME = "pcsx2-agentdebug";
-	static constexpr const char* SERVER_VERSION = "0.5.0";
+	// One version for the engine, the Python client and the MCP server: the
+	// number is written in agent/python/pcsx2dbg/_version.py only.
+	static constexpr const char* SERVER_VERSION = PCSX2_AGENT_VERSION;
 
 	// Default TCP port. PCSX2_MCP_PORT=<n> overrides it (see StartFromEnvironment()).
 	static constexpr int DEFAULT_PORT = 21512;

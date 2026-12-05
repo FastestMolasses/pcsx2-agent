@@ -1,4 +1,5 @@
 add_pcsx2_test(core_test
+	agent_path_tests.cpp # agent-debug fork: the write-root guard's path rules
 	patch_tests.cpp
 	MockMemoryInterface.h
 	StubHost.cpp

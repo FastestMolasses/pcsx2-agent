@@ -221,7 +221,10 @@ namespace AgentDebug
 				}
 				else
 				{
-					db.labels.create_symbol(s.name, s.addr, *source, nullptr);
+					// A name the database rejects is skipped; the agent's own symbol
+					// set (resolve, symbolize) still has it.
+					[[maybe_unused]] const ccc::Result<ccc::Label*> label =
+						db.labels.create_symbol(s.name, s.addr, *source, nullptr);
 				}
 			}
 		});

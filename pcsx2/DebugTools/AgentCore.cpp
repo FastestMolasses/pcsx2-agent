@@ -9,12 +9,15 @@
 //   - the v2 command table and the core commands (hello, state, mem_*).
 
 #include "AgentDebugInternal.h"
+#include "AgentPathGuard.h"
 #include "DebugServer.h"
 
 #include "BuildVersion.h"
+#include "CDVD/CDVDcommon.h"
 #include "Config.h"
 #include "GS.h"
 #include "GS/GSXXH.h"
+#include "GSDumpReplayer.h"
 #include "Host.h"
 #include "IopMem.h"
 #include "Memory.h"
@@ -22,6 +25,7 @@
 #include "MTVU.h"
 #include "R3000A.h"
 #include "R5900.h"
+#include "SaveState.h"
 #include "SPU2/defs.h"
 #include "VMManager.h"
 #include "VU.h"
@@ -37,10 +41,12 @@
 #include <cerrno>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <system_error>
 
-#ifndef _WIN32
-#include <sys/stat.h>
-#include <sys/statvfs.h>
+#ifdef _WIN32
+#include "common/RedtapeWindows.h"
+#else
 #include <unistd.h>
 #endif
 
@@ -213,9 +219,7 @@ namespace AgentDebug
 			}
 			else
 			{
-				std::string canon = Path::Canonicalize(root);
-				while (canon.size() > 1 && canon.back() == '/')
-					canon.pop_back();
+				const std::string canon = PathGuard::StripTrailingSeparators(Path::Canonicalize(root));
 				if (!FileSystem::DirectoryExists(canon.c_str()))
 					FileSystem::CreateDirectoryPath(canon.c_str(), true);
 				if (FileSystem::DirectoryExists(canon.c_str()))
@@ -256,13 +260,27 @@ namespace AgentDebug
 	}
 
 	// ============================================================ path guard
-	static bool startsWithDir(const std::string& path, const std::string& dir)
+	// The string rules (separators, case) live in AgentPathGuard.h, where they are
+	// unit-tested for both path conventions.
+	static std::filesystem::path nativePath(const std::string& utf8)
 	{
-		if (dir.empty())
-			return false;
-		if (path == dir)
+		return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+	}
+
+	// An existing symbolic link (on Windows also a junction), dangling or not.
+	static bool isExistingLink(const std::string& path)
+	{
+		std::error_code ec;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(nativePath(path), ec);
+		if (ec)
+			return false; // nothing there (or unreadable): not an existing link
+		if (st.type() == std::filesystem::file_type::symlink)
 			return true;
-		return path.size() > dir.size() && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/';
+#ifdef _MSC_VER
+		if (st.type() == std::filesystem::file_type::junction)
+			return true;
+#endif
+		return false;
 	}
 
 	bool EnsureDirectory(const std::string& dir, std::string* err)
@@ -292,10 +310,8 @@ namespace AgentDebug
 			return false;
 		}
 		std::string full = Path::IsAbsolute(path) ? path : (s_root + "/" + path);
-		full = Path::Canonicalize(full);
-		while (full.size() > 1 && full.back() == '/')
-			full.pop_back();
-		if (!startsWithDir(full, s_root) || full == s_root)
+		full = PathGuard::StripTrailingSeparators(Path::Canonicalize(full));
+		if (!PathGuard::IsInside(full, s_root))
 		{
 			*err = "path is outside the write root (" + s_root + "): " + full;
 			return false;
@@ -309,22 +325,19 @@ namespace AgentDebug
 				break;
 			probe = parent;
 		}
-		const std::string real = Path::RealPath(probe);
-		if (!startsWithDir(real, s_rootReal) && real != s_rootReal)
+		const std::string real = PathGuard::StripTrailingSeparators(Path::RealPath(probe));
+		if (!PathGuard::IsSameOrInside(real, s_rootReal))
 		{
 			*err = "path escapes the write root through a link: " + full;
 			return false;
 		}
-#ifndef _WIN32
 		// The final component itself must not be an existing link (a file or folder
 		// link, dangling or not): writing through it would leave the write root.
-		struct stat lst;
-		if (lstat(full.c_str(), &lst) == 0 && S_ISLNK(lst.st_mode))
+		if (isExistingLink(full))
 		{
 			*err = "path is an existing symbolic link (refused, it could lead outside the write root): " + full;
 			return false;
 		}
-#endif
 		if (mkdirs && !EnsureDirectory(std::string(Path::GetDirectory(full)), err))
 			return false;
 		*out = full;
@@ -338,14 +351,25 @@ namespace AgentDebug
 		return Path::Canonicalize(s_root + "/" + path);
 	}
 
+	// Bytes an unprivileged process may still write on the volume that holds `dir`
+	// (the deepest existing ancestor is asked when `dir` does not exist yet).
+	// FREE_DISK_UNKNOWN when the system gives no answer: callers then skip their
+	// floor rather than refuse every capture.
 	u64 FreeDiskBytes(const std::string& dir)
 	{
-#ifndef _WIN32
-		struct statvfs st;
-		if (statvfs(dir.c_str(), &st) == 0)
-			return static_cast<u64>(st.f_bavail) * static_cast<u64>(st.f_frsize);
-#endif
-		return ~0ull;
+		std::error_code ec;
+		std::filesystem::path p = nativePath(dir);
+		for (int i = 0; i < 64; i++)
+		{
+			const std::filesystem::space_info si = std::filesystem::space(p, ec);
+			if (!ec && si.available != static_cast<std::uintmax_t>(-1))
+				return static_cast<u64>(si.available);
+			const std::filesystem::path parent = p.parent_path();
+			if (parent.empty() || parent == p)
+				break;
+			p = parent;
+		}
+		return FREE_DISK_UNKNOWN;
 	}
 
 	// ============================================================ helpers
@@ -926,7 +950,9 @@ namespace AgentDebug
 	{
 		w.key("instance");
 		w.beginObject();
-#ifndef _WIN32
+#ifdef _WIN32
+		w.kv("pid", static_cast<long long>(GetCurrentProcessId()));
+#else
 		w.kv("pid", static_cast<long long>(getpid()));
 #endif
 		w.kv("port", DebugServer::GetPort());
@@ -964,7 +990,55 @@ namespace AgentDebug
 		w.kv("mtvu", static_cast<bool>(THREAD_VU1));
 		w.kv("canonical_blocks", g_canonicalBlocks);
 		w.kv("renderer", static_cast<int>(EmuConfig.GS.Renderer));
-		w.kv("save_version", static_cast<unsigned>(0)); // filled by state commands when known
+		// 0.6.0: the build's real save-state version (the format state_save and
+		// state_load report), the PCSX2 release this build derives from, and the
+		// fork's upstream base. A state loads only where save_version is equal.
+		w.kvh32("save_version", g_SaveVersion);
+		char ver[48];
+		std::snprintf(ver, sizeof(ver), "%d.%d.%d", BuildVersion::GitTagHi, BuildVersion::GitTagMid, BuildVersion::GitTagLo);
+		w.kv("pcsx2_version", ver);
+		w.key("base");
+		w.beginObject();
+		w.kv("tag", PCSX2_AGENT_BASE_TAG);
+		w.kv("commit", PCSX2_AGENT_BASE_COMMIT);
+		w.endObject();
+		w.endObject();
+	}
+
+	// 0.6.0: what is running, so a client can tell before it applies a profile or
+	// loads a state whether they belong to this game. `kind` says where the
+	// identity comes from: "disc" (serial and crc are the disc's, as PCSX2's game
+	// list and GameDB name them: crc is the CRC of the disc's boot executable),
+	// "elf" (an ELF booted directly: serial is its file name, crc its CRC),
+	// "bios" (no disc: serial is the BIOS's own, crc 0), "gsdump", or "none" (no
+	// VM yet). `current_crc` is the executable running now; it differs from crc
+	// while the BIOS still runs before the game's executable starts.
+	static void writeGame(JW& w)
+	{
+		w.key("game");
+		w.beginObject();
+		const bool vm = VMManager::HasValidVM();
+		const char* kind = "none";
+		if (vm)
+		{
+			if (GSDumpReplayer::IsReplayingDump())
+				kind = "gsdump";
+			else if (CDVDsys_GetSourceType() != CDVD_SourceType::NoDisc)
+				kind = "disc";
+			else if (VMManager::GetDiscCRC() != 0) // only a directly booted ELF has a CRC without a disc
+				kind = "elf";
+			else
+				kind = "bios";
+		}
+		w.kv("running", vm);
+		w.kv("kind", kind);
+		w.kv("has_disc", std::strcmp(kind, "disc") == 0);
+		w.kv("serial", vm ? VMManager::GetDiscSerial() : std::string());
+		w.kvh32("crc", vm ? VMManager::GetDiscCRC() : 0);
+		w.kvh32("current_crc", vm ? VMManager::GetCurrentCRC() : 0);
+		w.kv("title", vm ? VMManager::GetTitle(true) : std::string());
+		w.kv("disc_version", vm ? VMManager::GetDiscVersion() : std::string());
+		w.kv("disc_elf", vm ? VMManager::GetDiscELF() : std::string());
 		w.endObject();
 	}
 
@@ -978,6 +1052,7 @@ namespace AgentDebug
 		w.kv("server_version", DebugServer::SERVER_VERSION);
 		w.kv("protocol", 2);
 		writeEmulator(w);
+		writeGame(w);
 		writeInstance(w);
 		w.kv("vm", VMManager::HasValidVM());
 		size_t n = 0;

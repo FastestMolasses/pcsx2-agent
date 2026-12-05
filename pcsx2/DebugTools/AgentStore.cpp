@@ -15,6 +15,7 @@
 // Byte layouts: agent/docs/FORMATS.md (fork) / agent/docs/FORMATS.md.
 
 #include "AgentDebugInternal.h"
+#include "DebugServer.h"
 
 #include "BuildVersion.h"
 #include "Config.h"
@@ -301,7 +302,7 @@ namespace AgentDebug
 		std::string capReason;
 
 		// files (compressor thread except where noted)
-		int indexHandle = 0, inputsHandle = 0, fieldIndexHandle = 0, fieldDataHandle = 0;
+		int indexHandle = 0, inputsHandle = 0, inputsPortsHandle = 0, fieldIndexHandle = 0, fieldDataHandle = 0;
 		u32 fieldChunk = 0;
 		u64 fieldOff = 0;
 
@@ -359,6 +360,7 @@ namespace AgentDebug
 		std::vector<const RegionDef*> regions;
 		std::vector<u32> npages;
 		std::map<u64, std::vector<u8>> inputs;          // frame -> 32-byte record
+		std::map<u64, std::vector<u8>> inputsPorts;     // frame -> every-slot record (stores made by 0.6.0+)
 		std::map<u64, std::pair<u64, std::vector<u64>>> want; // frame -> (root, region hashes)
 		u64 firstMismatch = ~0ull;
 		std::vector<std::string> mismatchRegions;
@@ -594,7 +596,7 @@ namespace AgentDebug
 			c.capReason = "max_bytes";
 			c.capHit.store(true);
 		}
-		if ((job.frame % 60) == 0 && c.minFree && FreeDiskBytes(c.dir) < c.minFree && !c.capHit.load())
+		if ((job.frame % 60) == 0 && c.minFree && !c.capHit.load() && FreeDiskBytes(c.dir) < c.minFree)
 		{
 			c.capReason = "min_free_disk";
 			c.capHit.store(true);
@@ -861,7 +863,12 @@ namespace AgentDebug
 		auto in = r.inputs.find(r.frame);
 		if (in != r.inputs.end())
 		{
+			// Every recorded pad slot when the store has them (0.6.0), else the one
+			// port of the 32-byte record, as stores made before that replay.
+			auto all = r.inputsPorts.find(r.frame);
 			Input_ApplyRecord(in->second.data());
+			if (all != r.inputsPorts.end())
+				Input_ApplyPortsRecord(all->second.data());
 			Input_ApplyCardRecord(in->second.data()); // a recorded memory-card re-seat (0.5.0)
 		}
 		if (r.verify)
@@ -992,6 +999,17 @@ namespace AgentDebug
 		w.kv("renderer", static_cast<int>(EmuConfig.GS.Renderer));
 		w.kv("mtvu", static_cast<bool>(THREAD_VU1));
 		w.kvh32("save_version", g_SaveVersion);
+		w.kv("server_version", DebugServer::SERVER_VERSION); // 0.6.0: the engine that wrote the store
+		w.endObject();
+		// 0.6.0: the input files. inputs.bin keeps its 32-byte records (one port);
+		// inputs_ports.bin holds every pad slot behind its own header.
+		w.key("inputs");
+		w.beginObject();
+		w.kv("format", 2);
+		w.kv("file", "inputs.bin");
+		w.kv("record_bytes", 32);
+		w.kv("ports_file", c.inputsPortsHandle ? "inputs_ports.bin" : "");
+		w.kv("ports_record_bytes", static_cast<unsigned>(PORTS_RECORD_BYTES));
 		w.endObject();
 		w.kv("trigger", "vsync");
 		w.kv("keyframe_every", c.keyEvery);
@@ -1108,6 +1126,13 @@ namespace AgentDebug
 		}
 		std::string e2;
 		c.inputsHandle = aw.Open(c.dir + "/inputs.bin", true, &e2);
+		c.inputsPortsHandle = aw.Open(c.dir + "/inputs_ports.bin", true, &e2);
+		if (c.inputsPortsHandle)
+		{
+			std::vector<u8> ph(PORTS_HEADER_BYTES, 0);
+			Input_PortsFileHeader(ph.data());
+			aw.Write(c.inputsPortsHandle, std::move(ph));
+		}
 		if (c.fields)
 		{
 			if (!EnsureDirectory(c.dir + "/fields", err))
@@ -1126,10 +1151,12 @@ namespace AgentDebug
 		return WriteWholeFile(c.dir + "/run.json", m.data(), m.size(), err);
 	}
 
-	void Store_AppendInput(const u8* rec32)
+	void Store_AppendInput(const u8* rec32, const u8* recPorts)
 	{
 		if (s_cap && s_cap->active && s_cap->inputsHandle)
 			AsyncWriter::Get().Write(s_cap->inputsHandle, rec32, 32);
+		if (s_cap && s_cap->active && s_cap->inputsPortsHandle)
+			AsyncWriter::Get().Write(s_cap->inputsPortsHandle, recPorts, PORTS_RECORD_BYTES);
 	}
 
 	// Stops capturing (CPU thread part done by caller), drains threads, closes files.
@@ -1158,6 +1185,8 @@ namespace AgentDebug
 		}
 		aw.Close(c.indexHandle);
 		aw.Close(c.inputsHandle);
+		if (c.inputsPortsHandle)
+			aw.Close(c.inputsPortsHandle);
 		if (c.fieldIndexHandle)
 			aw.Close(c.fieldIndexHandle);
 		if (c.fieldDataHandle)
@@ -1302,10 +1331,24 @@ namespace AgentDebug
 		{
 			double gb = 20;
 			m->toDouble(&gb);
-			c.minFree = static_cast<u64>(gb * (1ull << 30));
+			c.minFree = static_cast<u64>(std::clamp(gb, 0.0, 1048576.0) * (1ull << 30));
 		}
-		if (c.minFree && FreeDiskBytes(dir) < c.minFree)
-			return ReplyError("not enough free disk space (min_free_gb)");
+		if (c.minFree)
+		{
+			// Say the numbers and the way out: the floor is a safety margin for the
+			// machine, and a capture of a known size may lower it for itself.
+			const u64 freeNow = FreeDiskBytes(dir);
+			if (freeNow != FREE_DISK_UNKNOWN && freeNow < c.minFree)
+			{
+				char msg[320];
+				std::snprintf(msg, sizeof(msg),
+					"not enough free disk space: %.1f GiB free on the volume of the write root, and the capture's "
+					"floor (min_free_gb) is %.1f GiB. Free space, or pass a lower min_free_gb (it also stops the "
+					"capture when free space falls under it; max_bytes and max_frames bound its size)",
+					static_cast<double>(freeNow) / (1ull << 30), static_cast<double>(c.minFree) / (1ull << 30));
+				return ReplyError(msg);
+			}
+		}
 		u64 threads = 4;
 		if (const JV* t = req.get("hash_threads"))
 			t->toU64(&threads);
@@ -1640,6 +1683,32 @@ namespace AgentDebug
 			else if (f == kf)
 				kfInput.assign(inputs.begin() + o, inputs.begin() + o + 32);
 		}
+		// Stores made by 0.6.0+ also hold every pad slot per frame (inputs_ports.bin:
+		// a 64-byte header naming its record size, then one record per frame, the
+		// frame number at offset 8). A store without the file, or with a header
+		// this build does not know, replays from the 32-byte records alone.
+		std::vector<u8> allPorts;
+		std::vector<u8> kfPorts;
+		readFile(dir + "/inputs_ports.bin", &allPorts);
+		if (allPorts.size() >= PORTS_HEADER_BYTES && std::memcmp(allPorts.data(), "PXPADS01", 8) == 0)
+		{
+			u32 hv[4] = {};
+			std::memcpy(hv, allPorts.data() + 8, sizeof(hv));
+			const size_t head = hv[1], recSize = hv[2];
+			if (hv[0] == 1 && head >= PORTS_HEADER_BYTES && recSize >= PORTS_RECORD_BYTES && hv[3] == PAD_SLOTS)
+			{
+				for (size_t o = head; o + recSize <= allPorts.size(); o += recSize)
+				{
+					u32 f = 0;
+					std::memcpy(&f, allPorts.data() + o + 8, 4);
+					if (f > kf && f <= frame)
+						rp.inputsPorts[f] = std::vector<u8>(allPorts.begin() + o, allPorts.begin() + o + PORTS_RECORD_BYTES);
+					else if (f == kf)
+						kfPorts.assign(allPorts.begin() + o, allPorts.begin() + o + PORTS_RECORD_BYTES);
+				}
+			}
+		}
+		const bool havePorts = !rp.inputsPorts.empty() || !kfPorts.empty();
 		std::vector<u8> kfJson;
 		readFile(dir + "/states/kf_" + [&]() { char b[16]; std::snprintf(b, sizeof(b), "%08llu", static_cast<unsigned long long>(kf)); return std::string(b); }() + ".json", &kfJson);
 		u64 kfTick = 0;
@@ -1672,6 +1741,8 @@ namespace AgentDebug
 			// same value and covers keyframes saved before that).
 			if (!kfInput.empty())
 				Input_ApplyRecord(kfInput.data());
+			if (!kfPorts.empty())
+				Input_ApplyPortsRecord(kfPorts.data());
 			if (frame == kf)
 			{
 				if (verify && !kfJson.empty())
@@ -1715,6 +1786,7 @@ namespace AgentDebug
 		w.kv("keyframe", static_cast<unsigned long long>(kf));
 		w.kv("keyframe_state", kfPath);
 		w.kv("keyframe_input_applied", !kfInput.empty()); // the pad was set to frame keyframe's recorded input
+		w.kv("inputs_all_ports", havePorts); // the store records every pad slot (0.6.0+); false: one port, as recorded
 		if (frame == kf)
 		{
 			bool ver = false;

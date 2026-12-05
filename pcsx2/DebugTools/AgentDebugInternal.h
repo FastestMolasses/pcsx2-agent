@@ -59,6 +59,7 @@ namespace AgentDebug
 	// normalises a relative path against the root.
 	std::string ResolveReadPath(const std::string& path);
 	bool EnsureDirectory(const std::string& dir, std::string* err);
+	inline constexpr u64 FREE_DISK_UNKNOWN = ~0ull;
 	u64 FreeDiskBytes(const std::string& dir);
 
 	// ---------------------------------------------------------------- CPU thread (AgentCore.cpp)
@@ -151,6 +152,13 @@ namespace AgentDebug
 	bool Input_BlocksV1Pad();      // a timeline or replay owns the pad
 	// The pad the game reads now on a port (CPU thread): libpad mask (1 = pressed) and sticks.
 	void Input_ReadPad(int port, u16* buttons, u8* lx, u8* ly, u8* rx, u8* ry);
+	// The every-slot input file (0.6.0; FORMATS.md): "<log>.ports" next to an
+	// input log, "inputs_ports.bin" in a frame store.
+	inline constexpr u32 PAD_SLOTS = 8;
+	inline constexpr u32 PORTS_HEADER_BYTES = 64;
+	inline constexpr u32 PORTS_RECORD_BYTES = 80;
+	void Input_PortsFileHeader(u8* out64);
+	void Input_ApplyPortsRecord(const u8* rec80);
 	void Input_Shutdown();
 	// A frame-store replay record that marks a memory-card re-seat (CPU thread, vsync start).
 	void Input_ApplyCardRecord(const u8* rec32);
