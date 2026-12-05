@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "pcsx2-agent": {
+      "command": "python3",
+      "args": ["agent/mcp-server/pcsx2_agent_mcp.py"],
+      "env": {
+        "PCSX2_AGENT_BIOS_DIR": "path/to/your/bios-folder",
+        "PCSX2_AGENT_PROFILE": "path/to/your/game-profile.json"
+      }
+    }
+  }
+}
