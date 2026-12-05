@@ -47,6 +47,15 @@ program and one commercial game).
   `armed_stop_probes`? when they differ.
 - New test `agent/tests/test_observer.py` (27 checks on the test program).
 
+**Fixed: a log-only memwatch on kernel RAM stopped the run.** The kernel
+reaches its RAM through the kseg0 mirror; a watch given as a physical address
+(`0x00001160`) matched such an access in the emitted compare (standardised
+addresses) but not in the engine's second test (raw address), which then
+handed the hit to upstream's breakpoint path: `run {until:{ticks:2}}` stopped
+early with reason `breakpoint` at a kernel PC and the watch logged nothing.
+The engine now compares standardised addresses, and a hit on an agent watch
+never takes upstream's break path. Regression check in `test_game.py`.
+
 **Build.** `DebugServer.cpp` compiles under MSVC (`NOMINMAX`, no second
 `WIN32_LEAN_AND_MEAN`).
 

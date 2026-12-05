@@ -274,6 +274,22 @@ def run_tests(c, inst, sess, cfg, prof, T: Checks, a):
     T.ok("memwatch on the loop counter: old -> new = +1 per write, writer PC logged",
          len(writes) >= 59 and all(n == o + 1 for o, n in zip(olds, news)), writes[:2])
 
+    # A log-only memwatch on kernel RAM. The kernel reaches it through the kseg0
+    # mirror (0x8000....); until 0.7.x such an access stopped the run with reason
+    # "breakpoint" at a kernel PC and logged nothing.
+    from_c()
+    c.call("memwatch_add", start=0x00001000, len=0x1000, access="rw")
+    kr = c.call("run", until={"ticks": 3}, timeout_s=120)
+    kl = c.call("memwatch_log", since=0, max=5000)
+    kw = c.call("memwatch_list")["memwatches"]
+    c.call("memwatch_remove", all=True)
+    mirrored = [x for x in kl["records"] if int(x["addr"], 16) >= 0x80000000]
+    T.ok("log-only memwatch on kernel RAM: the run stops on the tick, not on a breakpoint",
+         kr["stop"]["reason"] == "tick" and kr["ticks_run"] == 3, kr["stop"])
+    T.ok("log-only memwatch on kernel RAM: accesses through the kernel's mirror are logged",
+         len(mirrored) > 0 and kw[0]["logged"] == kw[0]["hits"] > 0,
+         {"records": len(kl["records"]), "mirrored": len(mirrored), "watch": kw})
+
     # ---------------------------------------------------------------- audio tap + displayed field
     c.call("checkpoint_restore", name="C")
     if a.audio_after_vsyncs:

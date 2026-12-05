@@ -521,7 +521,7 @@ namespace AgentDebug
 		}
 		const R5900::OPCODE& opc = R5900::GetInstruction(op);
 		if (!(opc.flags & IS_MEMORY))
-			return false;
+			return true; // ours, but not decodable as a memory access: never upstream's break path
 		const bool store = (opc.flags & IS_STORE) != 0;
 		if ((store && !w.writes) || (!store && !w.reads))
 			return true; // a range we watch, but not this access kind: continue
@@ -530,9 +530,18 @@ namespace AgentDebug
 		u32 addr = cpuRegs.GPR.r[rs].UL[0] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op & 0xFFFF)));
 		if (size == 16)
 			addr &= ~15u;
-		// Only accesses that overlap the watched range count (other ranges share the call).
-		if (!(addr < w.end && w.start < addr + size))
-			return false;
+		// The emitted code called us for this memcheck because the access overlaps
+		// its range, compared on standardised addresses (the kernel reaches its RAM
+		// through kseg0/kseg1 mirrors: a watch on 0x00001160 also sees an access
+		// to 0x80001160). Until 0.7.x a second test here compared the raw address,
+		// took such an access for "not ours" and handed it to upstream's
+		// breakpoint path: the run stopped with reason "breakpoint" and nothing was
+		// logged. The same standardised compare is kept as a guard only.
+		{
+			const u32 a0 = standardizeBreakpointAddress(addr);
+			if (!(a0 < standardizeBreakpointAddress(w.end) && standardizeBreakpointAddress(w.start) < a0 + size))
+				return true; // ours, but this access does not touch the range: continue
+		}
 
 		u8 oldv[16] = {}, newv[16] = {};
 		bool hasOld = false, hasNew = false;
