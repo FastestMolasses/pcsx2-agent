@@ -107,7 +107,7 @@ with Session() as s:                                   # takes the run lock
 | Path | What |
 |---|---|
 | `mcp-server/pcsx2_agent_mcp.py` | MCP server (stdio, standard library only): 59 tools, server instructions, the docs as resources `pcsx2://docs/...` |
-| `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap / clean), `cleanup` (what a session leaves on disk and the only code that deletes it), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `tables`, `audio` |
+| `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap / clean), `cleanup` (what a session leaves on disk and the only code that deletes it), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `recording` (boot-rooted recordings; regeneration on another emulator build), `tables`, `audio` |
 | `profiles/example.json` | an example profile with made-up values |
 | `mcp.example.json` | an example `.mcp.json` |
 | `tests/` | `test_offline.py`, `test_sessions.py`, `check_mcp_stdio.py`, `check_docs.py`, `test_cleanup.py`, `test_client.py` (no emulator; all six run in CI on Linux, macOS and Windows); `test_bios.py`, `test_mcp.py`, `v1_smoke.py` (your BIOS); `test_game.py`, `test_step.py`, `test_restore.py`, `test_observer.py`, `test_discover.py` (your BIOS and the fork's own test program in `tests/testprog/`, or your game + profile) |

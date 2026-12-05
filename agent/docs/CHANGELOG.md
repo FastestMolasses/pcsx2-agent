@@ -5,6 +5,42 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## Recordings that outlive the emulator version (2026-12-05; Python side, engine unchanged)
+
+**Boot-rooted recordings and regeneration by replay** (`pcsx2dbg.recording`,
+command line `python3 -m pcsx2dbg.recording`, MCP `pcsx2_launch
+{boot_recording}` and `pcsx2_capture {action: record_start | record_state |
+record_take | record_stop | record_info | record_compare | regenerate}`). A
+save state loads only in the emulator version that saved it, so every
+recording rooted at a state is lost at an upstream update that raises the
+save-state version. A recording rooted at power-on is not: the instance is
+created paused with a fixed clock, and the recording keeps the launch
+settings, the BIOS files' and the disc's identity, the memory-card images,
+every pad slot's input from the first vsync, the profile's words at every
+tick and cycle counts and hashes at every vsync; its states are accelerators
+tagged with their save version. `recording.regenerate(recording, out,
+app=...)` replays it from power-on on any build, saves every state again at
+its instant and reports, take by take, the first vsync and the first tick
+that differ (which words, both sides' cycle counts, the last equal tick), with
+inputs applied on the recorded vsync timeline or keyed by game tick. Format
+`pcsx2-agent-recording/1` ([FORMATS.md](FORMATS.md)); why and what each
+alignment proves: [DETERMINISM.md](DETERMINISM.md#recordings-across-emulator-versions);
+measured between PCSX2 v2.9.114 and v2.9.217:
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured).
+
+- A recording is a chain of takes; a later take can be recorded in another
+  process from the previous take's end state (`Recorder.resume`), and the
+  whole chain regenerates from the first take's power-on in one pass.
+- `LaunchConfig.cards` {1 | 2: image}: a memory-card image is copied into the
+  instance's scratch as that slot's card. Without it a slot starts with a
+  fresh, unformatted card, as before.
+- `agent/tests/test_regen.py`: the same-build round trip (regular suite), and
+  with `--record-app` the check across two builds; `--refs` keeps reference
+  recordings for the upstream-update procedure
+  ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)).
+- The MCP tool list's size budget went from 33,000 to 34,000 characters for
+  the new actions (33,887 now).
+
 ## 0.9.0 (2026-12-05): profile discover
 
 **`profile discover`: a draft profile for a new game.** `pcsx2_profile

@@ -19,6 +19,10 @@
   * profile discover's pure parts: the code scan (loop heads, back edges,
     function entries) on a hand-assembled program, the once-per-frame groups,
     the ranking, the linear congruential fit, the pad roles, the draft;
+  * boot-rooted recordings: the reader, the per-vsync table, the comparison's
+    verdicts (identical, timing-only, game-visible, differs) and what it
+    reports for each, input tracks by vsync and by tick, the launch a replay
+    needs, regenerate's refusals, the readable report, the command line;
   * one version number: the package, the MCP server and the engine's build
     input agree, and the compatibility rule gives the documented answers.
 
@@ -229,7 +233,7 @@ def mcp_checks(T: Checks, tmp: Path):
         # (37,812 characters before the 0.7.0 description pass).
         size = len(json.dumps(listed))
         T.metric("mcp_tool_list_chars", size)
-        T.ok("the tool list stays within its size budget (33,000 characters)", size <= 33000, size)
+        T.ok("the tool list stays within its size budget (34,000 characters)", size <= 34000, size)
         no_inst = {"pcsx2_launch", "pcsx2_attach", "pcsx2_instances", "pcsx2_sessions", "pcsx2_help"}
         vague = [t["name"] for t in listed["tools"]
                  if not (40 <= len(t["description"]) <= 1300)
@@ -670,6 +674,222 @@ def discover_checks(T: Checks, tmp: Path):
          and sm["vsync_counter"] == {"found": False} and sm["pad"]["latency_ticks"] == 3 and sm["rng"]["addr"] == "0x00200020", sm)
 
 
+def synth_take(dirpath: Path, name: str, n: int = 40, start_vsync: int = 0, start_tick: int = 0, shift_from: int | None = None,
+               word_from: int | None = None, pads: dict | None = None, root: dict | None = None, ticks: bool = True,
+               hash_from: int | None = None) -> None:
+    """A take as the recorder writes it, n vsyncs long with one tick per vsync:
+    cycle counts shifted from tick `shift_from`, the word `rng` changed from
+    tick `word_from`, the root hash changed from vsync `hash_from`.  `pads`:
+    {vsync offset: (port, buttons)} for the one-port input log."""
+    from pcsx2dbg import recording as R
+    d = dirpath / name
+    d.mkdir(parents=True)
+    held = (0, 0)
+    log = b""
+    for i in range(n):
+        held = (pads or {}).get(i, held)
+        log += struct.pack("<IIHBBBBBB", start_vsync + 1 + i, start_tick + i, held[1], 127, 127, 127, 127, held[0], 2)
+        log += b"\0" * 12 + struct.pack("<I", 0xFFFFFFFF)
+    (d / "inputs.bin").write_bytes(log)
+    vs = R.VSYNC_MAGIC + struct.pack("<IIII", 1, R.VSYNC_HEADER, 32 + 16, 2)
+    vs = vs.ljust(R.VSYNC_HEADER, b"\0")
+    rows = b""
+    for i in range(n):
+        sh = 3 if shift_from is not None and i >= shift_from else 0
+        hx = 1 if (hash_from is not None and i >= hash_from) or (word_from is not None and i >= word_from) else 0
+        vs += struct.pack("<IIQQQQQ", start_vsync + 1 + i, start_tick + i, 1000 * i + sh, 125 * i + sh,
+                          0xABC000 + i + hx * 77, 0x111 + i + hx, 0x222 + i)
+        w = 0x1234 * (i + 1) + (5 if word_from is not None and i >= word_from else 0)
+        rows += struct.pack("<IIIIQII", i, start_vsync + 1 + i, start_tick + i + 1, 0, 1000 * i + 400 + sh, i + 1, w)
+    (d / "vsyncs.bin").write_bytes(vs)
+    def snap(i, sh=0):
+        g = start_vsync + i                 # cycle counts and hashes continue from take to take
+        return {"vsync": g, "tick": start_tick + i, "ee_cycle": 1000 * g + sh, "iop_cycle": 125 * g + sh,
+                "root_hash": f"{0xABC000 + g:016x}", "regions": {}, "words": {"loop_counter": f"{g:08x}"},
+                "kind": "vsync"}
+
+    take = {"name": name, "root": root or {"kind": "boot"}, "start": snap(0, 3 if shift_from == 0 else 0),
+            "end": snap(n, 3 if shift_from is not None else 0),
+            "states": [{"name": "s", "file": "states/s.p2s", "kind": "vsync", "vsync": start_vsync + 10, "tick": start_tick + 10,
+                        "ee_cycle": 10000, "iop_cycle": 1250, "save_version": "0x9a590000"}],
+            "final": True, "inputs": {"file": "inputs.bin", "every_slot": False, "format": 1, "records": n},
+            "ticks": None, "vsyncs": {"file": "vsyncs.bin", "rows": n, "regions": ["ee_ram", "iop_ram"]}}
+    if ticks:
+        schema = {"spans": [{"name": "loop_counter", "src": "ee", "addr": 0x1000, "len": 4, "offset": 24},
+                            {"name": "rng", "src": "ee", "addr": 0x1008, "len": 4, "offset": 28}]}
+        head = b"PXTBL001" + struct.pack("<IIIIII", 1, 32, 2, 0, 1, 1) + struct.pack("<QIIQ", 0, 0x100000, 0, n)
+        (d / "ticks.tbl").write_bytes(head.ljust(256, b"\0") + rows)
+        (d / "ticks.tbl.json").write_text(json.dumps(schema))
+        take["ticks"] = {"file": "ticks.tbl", "words": ["loop_counter", "rng"], "rows": n}
+    (d / "take.json").write_text(json.dumps(take))
+
+
+def synth_recording(path: Path, takes: list[dict], root: str = "boot", bios: Path | None = None) -> Path:
+    from pcsx2dbg import recording as R
+    path.mkdir(parents=True)
+    v = t = 0
+    for k, kw in enumerate(takes):
+        kw = dict(kw)
+        n = kw.setdefault("n", 40)
+        synth_take(path, kw.pop("name", f"take{k:03d}"), start_vsync=v, start_tick=t,
+                   root={"kind": "boot"} if k == 0 else {"kind": "take", "previous": f"take{k - 1:03d}"}, **kw)
+        v, t = v + n, t + n
+    cfg = R.boot_config(LaunchConfig(app=None, bios_dir=bios, bios_only=True, pads=2))
+    m = {"format": R.FORMAT, "final": True, "root": {"kind": root, "vsync": 0, "ee_cycle": 0, "iop_cycle": 0},
+         "engine": {"server_version": "0.5.0", "emulator": {"rev": "v2.9.114", "renderer": 13}, "timing_model": 2,
+                    "fingerprint": {}},
+         "launch": R.launch_fingerprint(cfg), "game": {"kind": "bios", "serial": "x", "crc": "0x00000000"},
+         "profile": None, "cards": {}, "takes": [f"take{k:03d}" for k in range(len(takes))]}
+    (path / "recording.json").write_text(json.dumps(m))
+    return path
+
+
+def recording_checks(T: Checks, tmp: Path):
+    """Boot-rooted recordings: the reader, the per-vsync table, the comparison's
+    verdicts and what it reports, and the refusals of regenerate (no emulator)."""
+    from pcsx2dbg import recording as R
+    base = tmp / "recordings"
+    bios = base / "bios"
+    bios.mkdir(parents=True)
+    (bios / "rom.bin").write_bytes(b"not a bios")
+    a = synth_recording(base / "a", [{}, {"pads": {5: (0, 0x4000), 9: (0, 0)}}], bios=bios)
+    same = synth_recording(base / "same", [{}, {"pads": {5: (0, 0x4000), 9: (0, 0)}}], bios=bios)
+    ra = R.Recording(a)
+    su = ra.summary()
+    T.ok("recording: the reader lists takes, states with their save version, and the root",
+         su["root"] == "boot" and [t["name"] for t in su["takes"]] == ["take000", "take001"]
+         and su["takes"][0]["states"][0]["save_version"] == "0x9a590000" and su["timing_model"] == 2, su)
+    c = R.compare(a, same)
+    T.ok("compare: equal recordings are `identical`, take by take, and each take starts where the previous replay ended",
+         c["verdict"] == "identical" and [t["verdict"] for t in c["takes"]] == ["identical"] * 2
+         and c["boundaries"] == [{"after": "take000", "next": "take001", "equal": True, "differs": []}]
+         and c["takes"][1]["inputs"]["equal"], c)
+    timing = synth_recording(base / "timing", [{"shift_from": 17}, {"shift_from": 0}], bios=bios)
+    c = R.compare(a, timing)
+    t0 = c["takes"][0]
+    fd, ft = t0["per_vsync"].get("first_difference") or {}, t0["per_tick"].get("first_timing_difference") or {}
+    T.ok("compare: cycle counts that move while every tick's words stay equal are `timing-only`, with the first row, "
+         "both sides' EE and IOP cycles and the delta",
+         c["verdict"] == "timing-only" and t0["per_vsync"]["equal"] == 17 and fd.get("row") == 17
+         and fd.get("differs") == ["ee_cycle", "iop_cycle"] and fd.get("last_equal_row") == 16
+         and fd["recorded"]["ee_cycle"] == 17000 and fd["replayed"]["iop_cycle"] == 125 * 17 + 3
+         and fd.get("cycle_delta") == {"ee": 3, "iop": 3} and fd.get("first_hash_difference_row") is None
+         and t0["per_tick"]["words_equal"] == 40 and t0["per_tick"]["timing_equal"] == 17
+         and ft.get("ee_cycle_delta") == 3 and c["boundaries"][0]["differs"] == ["ee_cycle", "iop_cycle"], t0)
+    words = synth_recording(base / "words", [{"word_from": 23}, {}], bios=bios)
+    c = R.compare(a, words)
+    fw = c["takes"][0]["per_tick"].get("first_word_difference") or {}
+    T.ok("compare: a tick whose words differ is `game-visible`: the tick, the last equal tick, the word by name with "
+         "both values, and the cycle counts on both sides",
+         c["verdict"] == "game-visible" and c["takes"][1]["verdict"] == "identical" and fw.get("tick_in_take") == 24
+         and fw.get("last_equal_tick_in_take") == 23 and list(fw.get("words", {})) == ["rng"]
+         and fw["words"]["rng"]["recorded"] != fw["words"]["rng"]["replayed"]
+         and fw["recorded"]["ee_cycle"] == 23400 and "iop_cycle_at_vsync_start" in fw["recorded"]
+         and c["takes"][0]["per_vsync"]["first_difference"]["regions"] == ["ee_ram"], c["takes"][0])
+    plain_a = synth_recording(base / "plain_a", [{"ticks": False}], bios=bios)
+    plain_b = synth_recording(base / "plain_b", [{"ticks": False, "hash_from": 30}], bios=bios)
+    c = R.compare(plain_a, plain_b)
+    T.ok("compare: without per-tick words a hash difference is `differs` (timing cannot be told from values), and a "
+         "shorter replay is not identical",
+         c["verdict"] == "differs" and c["takes"][0]["per_vsync"]["equal"] == 30
+         and R.compare(a, synth_recording(base / "short", [{}, {"n": 30, "pads": {5: (0, 0x4000), 9: (0, 0)}}],
+                                          bios=bios))["verdict"] != "identical", c)
+    other = synth_recording(base / "otherpad", [{}, {"pads": {6: (0, 0x4000), 9: (0, 0)}}], bios=bios)
+    ci = R.compare(a, other)["takes"][1]["inputs"]
+    T.ok("compare: inputs applied at another vsync are reported with the slot and both entries",
+         ci["equal"] is False and ci["first_difference"]["at"] == 5 and ci["first_difference"]["slot"] == 0
+         and ci["first_difference"]["replayed"][0] == 6, ci)
+    recs = [{"vsync": 10 + i, "tick": 100 + i // 2, "port": 0 if i < 6 else 1,
+             "pads": {0 if i < 6 else 1: {"buttons": b, "lx": 127, "ly": 127, "rx": 127, "ry": 127}}}
+            for i, b in enumerate([0, 0, 0x10, 0x10, 0x40, 0x40, 0, 0x20, 0x20, 0])]
+    tv, tt = R._tracks(recs, "vsync", 0), R._tracks(recs, "tick", 100)
+    T.ok("input tracks: a one-port log that changes slot releases the slot it left; by tick, several vsyncs in one "
+         "tick keep the last pad",
+         tv[0] == [[0, 0, 127, 127, 127, 127], [2, 0x10, 127, 127, 127, 127], [4, 0x40, 127, 127, 127, 127],
+                   [6, 0, 127, 127, 127, 127]]
+         and tv[1] == [[6, 0, 127, 127, 127, 127], [7, 0x20, 127, 127, 127, 127], [9, 0, 127, 127, 127, 127]]
+         and tt[0] == [[0, 0, 127, 127, 127, 127], [1, 0x10, 127, 127, 127, 127], [2, 0x40, 127, 127, 127, 127],
+                       [3, 0, 127, 127, 127, 127]]
+         and R._steps(recs, "vsync", 0)[1] == [[7, 0x20, 127, 127, 127, 127], [9, 0, 127, 127, 127, 127]], (tv, tt))
+    load = [{"vsync": 10 + i, "tick": t, "port": 0, "pads": {0: {"buttons": b, "lx": 127, "ly": 127, "rx": 127, "ry": 127}}}
+            for i, (t, b) in enumerate([(0, 0), (0, 8), (0, 0), (1, 0), (2, 16), (2, 16), (2, 0), (3, 0)])]
+    T.ok("tick alignment: a pad change keeps its place inside a tick that lasts several vsyncs (tick T, j vsyncs later)",
+         R._tick_groups(load) == [{"tick": 0, "vsync": 10, "ports": {"0": [[1, 8, 127, 127, 127, 127], [2, 0, 127, 127, 127, 127]]}},
+                                  {"tick": 2, "vsync": 14, "ports": {"0": [[0, 16, 127, 127, 127, 127], [2, 0, 127, 127, 127, 127]]}}],
+         R._tick_groups(load))
+    # the per-vsync table condensed from a hash-only frame store
+    store = base / "store"
+    (store / "regions" / "ee_ram").mkdir(parents=True)
+    (store / "regions" / "iop_ram").mkdir(parents=True)
+    (store / "run.json").write_text(json.dumps({"regions": [{"id": 8, "name": "iop_ram"}, {"id": 0, "name": "ee_ram"}]}))
+    idx = b"PXFSIDX1".ljust(64, b"\0")
+    reg = {"ee_ram": b"PXRGIDX1".ljust(32, b"\0"), "iop_ram": b"PXRGIDX1".ljust(32, b"\0")}
+    for i in range(5):
+        idx += struct.pack("<IIIIQQQ", i, 7 + i, 3 + i, 8 if i == 2 else 0, 500 + i, 60 + i, 0xF00 + i).ljust(64, b"\0")
+        reg["ee_ram"] += struct.pack("<IHHIIQQ", i, 0, 0, 0, 0, 0, 0xE0 + i)
+        reg["iop_ram"] += struct.pack("<IHHIIQQ", i, 0, 0, 0, 0, 0, 0x10 + i)
+    (store / "index.bin").write_bytes(idx)
+    for nm, raw in reg.items():
+        (store / "regions" / nm / "index.bin").write_bytes(raw)
+    info = R.write_vsync_table(store, base / "vsyncs.bin")
+    rows = R.read_vsync_table(base / "vsyncs.bin")
+    T.ok("per-vsync table: one fixed record per vsync with the cycle counts, the root hash and each region's hash in "
+         "region-id order; external writes are counted",
+         info == {"rows": 5, "regions": ["ee_ram", "iop_ram"], "external_writes": 1}
+         and rows[3] == (10, 6, 503, 63, 0xF03, (0xE3, 0x13)) and (base / "vsyncs.bin").stat().st_size == 64 + 5 * 48, rows)
+    # refusals and the launch a replay needs
+    cfg0 = LaunchConfig(app=None, bios_dir=bios, bios_only=True)
+    cfg1 = R.boot_config(cfg0)
+    T.ok("boot_config: the VM is created paused, the clock is fixed, and the caller's config is not changed",
+         cfg1.ini_overrides["UI"]["StartPaused"] == "true" and cfg1.rtc == R.DEFAULT_RTC and cfg0.rtc is None
+         and not cfg0.ini_overrides, cfg1)
+    cfg, diffs = R.launch_config_for(ra, app=tmp / "none.app", bios_dir=bios)
+    (base / "bios2").mkdir()
+    (base / "bios2" / "rom.bin").write_bytes(b"another bios")
+    _, diffs2 = R.launch_config_for(ra, app=tmp / "none.app", bios_dir=base / "bios2")
+    T.ok("regenerate: the launch follows the recording (timing model 2 selects split probe blocks; pads, clock, "
+         "renderer), and another BIOS is named by file",
+         cfg.split_probe_blocks and not cfg.upstream_blocks and cfg.pads == 2 and cfg.rtc == R.DEFAULT_RTC
+         and cfg.bios_only and diffs == [] and [d["what"] for d in diffs2] == ["bios file rom.bin"], (diffs, diffs2))
+    stateroot = synth_recording(base / "stateroot", [{}], root="state", bios=bios)
+    T.ok("regenerate refuses, before anything starts: a state-rooted recording; an output folder inside the "
+         "recording; an unknown alignment; another BIOS with strict",
+         _raises(lambda: R.regenerate(stateroot, base / "o1"), R.RecordingError, "only a boot-rooted recording")
+         and _raises(lambda: R.regenerate(a, a / "regen"), R.RecordingError, "outside the original")
+         and _raises(lambda: R.regenerate(a, base / "o2", alignment="frame"), R.RecordingError, "alignment")
+         and _raises(lambda: R.regenerate(a, base / "o3", alignment="tick"), R.RecordingError, "profile")
+         and _raises(lambda: R.regenerate(a, base / "o4", bios_dir=base / "bios2", strict=True), R.RecordingError,
+                     "not the recording's inputs")
+         and not any((base / n).exists() for n in ("o1", "o2", "o3", "o4")))
+    (base / "future").mkdir()
+    (base / "future" / "recording.json").write_text(json.dumps({"format": "pcsx2-agent-recording/9"}))
+    T.ok("the reader refuses a format it does not know and a folder that is no recording",
+         _raises(lambda: R.Recording(base / "future"), R.RecordingError, "this reader knows")
+         and _raises(lambda: R.Recording(base), R.RecordingError, "recording.json is missing"))
+    rep = {"alignment": "vsync", "original": {"engine": "0.5.0", "pcsx2": "v2.9.114", "timing_model": 2,
+                                              "save_versions": ["0x9a590000"]},
+           "build": {"engine": "0.9.0", "pcsx2": "2.9.217", "timing_model": 2, "save_version": "0x9a5d0000"},
+           "verdict": "game-visible", "meaning": R.VERDICTS["game-visible"], "warnings": [], "input_differences": [],
+           "fingerprint_differences": [], "comparison": R.compare(a, words), "seconds": 1.0, "regenerated": "x",
+           "states": [{"take": "take000", "name": "s", "file": "recording/take000/states/s.p2s",
+                       "save_version": "0x9a5d0000", "recorded_save_version": "0x9a590000", "kind": "vsync",
+                       "tick_in_take": [10, 10], "vsync_in_take": [10, 10], "cycles_equal": True}]}
+    text = R.report_text(rep)
+    T.ok("the readable report names the verdict, the first differing tick with the word, and each re-saved state "
+         "with both save versions",
+         "game-visible" in text and "words first differ at tick 24" in text and "rng " in text
+         and "0x9a5d0000; recorded with 0x9a590000" in text and "take take001 starts where" in text, text)
+    env = {**os.environ, "PYTHONPATH": str(AGENT / "python")}
+    r1 = subprocess.run([sys.executable, "-m", "pcsx2dbg.recording", "info", str(a)], capture_output=True, text=True, env=env)
+    r2 = subprocess.run([sys.executable, "-m", "pcsx2dbg.recording", "compare", str(a), str(words)], capture_output=True,
+                        text=True, env=env)
+    r3 = subprocess.run([sys.executable, "-m", "pcsx2dbg.recording", "compare", str(a), str(same), "--alignment", "tick"],
+                        capture_output=True, text=True, env=env)
+    T.ok("command line: info prints the summary; compare exits 0 for identical recordings and 1 otherwise",
+         r1.returncode == 0 and json.loads(r1.stdout)["root"] == "boot" and r2.returncode == 1
+         and json.loads(r2.stdout)["verdict"] == "game-visible" and r3.returncode == 0, (r1.stderr, r2.stderr, r3.stderr))
+
+
 def _raises(fn, exc, text: str) -> bool:
     try:
         fn()
@@ -690,7 +910,8 @@ def main() -> int:
     T = Checks()
     try:
         for fn in (profile_checks, symbol_checks, version_checks, launcher_checks, mcp_checks, attached_checks,
-                   timing_checks, discover_checks):
+                   timing_checks, discover_checks,
+                   recording_checks):
             try:
                 fn(T, tmp)
             except Exception as e:  # noqa: BLE001

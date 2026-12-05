@@ -657,6 +657,74 @@ symbols loaded, addresses in tool calls may be names (`"main_loop"`,
 `"main_loop+0x10"`), stops and memwatch records carry `symbol`, and
 `pcsx2_probe {names: [...]}` arms probes by name.
 
+## 15. A recording that outlives the emulator version
+
+A recording rooted at a save state dies with the emulator version that saved
+the state; one rooted at power-on can be replayed on any build
+([DETERMINISM.md](DETERMINISM.md#recordings-across-emulator-versions)). Record
+from power-on, keep states only as accelerators, and regenerate after every
+emulator update.
+
+```text
+pcsx2_launch {iso: "/path/game.iso", profile: "/path/profile.json", boot_recording: true}   # paused at power-on
+pcsx2_capture {action: "record_start", dir: "run1"}        # input log, per-tick words, per-vsync hashes: on
+pcsx2_input {action: "timeline", entries: [[400, 8, 127, 127, 127, 127], [405, 0, 127, 127, 127, 127]]}
+pcsx2_run {until: {vsyncs: 2400}}
+pcsx2_capture {action: "record_state", name: "menu"}       # an accelerator for this emulator version
+pcsx2_step_ticks {ticks: 1, pad: {buttons: 16384}}         # ... play: timelines, step_ticks, runs
+pcsx2_capture {action: "record_take", name: "level1"}      # optional: the next take starts here
+pcsx2_capture {action: "record_stop"}                      # <root>/run1 is complete; move it where you keep recordings
+```
+
+After an emulator update (or to check a build), replay it there:
+
+```text
+pcsx2_capture {action: "regenerate", recording: "/keep/run1", out: "/keep/run1-on-new", app: "/new/build/PCSX2.app",
+               iso: "/path/game.iso", alignment: "vsync"}
+```
+
+It launches an instance of its own on that build, paused at power-on, applies
+the recorded inputs, saves every state again at its instant (`out/recording/
+<take>/states/`: later takes can start from them), and writes
+`out/regeneration.json` and `out/REPORT.txt`. Read the verdict:
+
+| Verdict | Do |
+|---|---|
+| `identical` | nothing: the build computes what the recording computed; use `out/recording` as the recording from now on |
+| `timing-only`, or `game-visible` under `vsync` alignment | run again with `alignment: "tick"`: if every tick's words are then equal, the game's logic is unchanged and only emulated time differs; the report names the first tick whose timing moved |
+| `game-visible` under `tick` alignment | the build computes other values from that tick on (the report names the tick, the words and both sides' cycle counts): the recording has to be made again from the last state that still agrees |
+
+From Python (`pcsx2dbg.recording`; the same from the command line with
+`python3 -m pcsx2dbg.recording record|regenerate|compare|info`):
+
+```python
+from pcsx2dbg import recording
+from pcsx2dbg.launcher import LaunchConfig, Session
+from pcsx2dbg.profile import Profile
+with Session() as s:
+    cfg = recording.boot_config(LaunchConfig(iso="/path/game.iso", pads=2))
+    inst = s.launch("rec", cfg)
+    rec = recording.Recorder.begin(inst, "run1", cfg=cfg, profile=Profile.load("/path/profile.json"))
+    rec.pads({"0": [[400, 8, 127, 127, 127, 127], [405, 0, 127, 127, 127, 127]]})   # or drive inst.client() yourself
+    rec.run(vsyncs=2400)
+    rec.state("menu")
+    rec.next_take("level1")
+    rec.run(ticks=1800)
+    path = rec.finish()
+report = recording.regenerate(path, out="/keep/run1-on-new", app="/new/build/PCSX2.app", iso="/path/game.iso")
+print(recording.report_text(report))
+```
+
+A later take in another process: launch from the last take's end state
+(`<rec>/<take>/states/end.p2s`, with `UI/StartPaused`) and
+`recording.Recorder.resume(inst, path)`; the instance must stand exactly
+there. The whole chain still regenerates from the first take's power-on in
+one pass, and each take's recorded start is checked against the replay's end
+of the take before it. Rules: record with a fixed set of stop probes (the
+profile's tick PC is armed from power-on); do not write memory from outside
+during a recording; memory cards are given at launch (`LaunchConfig.cards`)
+so that their images travel with the recording.
+
 ## Checking a determinism claim yourself
 
 Use [section 7](#7-find-where-two-runs-diverge) with your variant between the

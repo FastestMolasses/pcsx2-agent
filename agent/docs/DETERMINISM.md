@@ -245,6 +245,58 @@ without it load exactly as upstream; the entry's layout is in
    `checkpoint_restore` restore a held UP after the pad was released; two runs
    from one state with different pads before the load are identical.
 
+## Recordings across emulator versions
+
+**A recording that starts from a save state cannot outlive the emulator
+version that made it.** The state is a dump of the emulator's own structures
+in the order that build writes them, with one version number for the whole
+file; upstream raises that number whenever a structure changes and keeps no
+reader for older layouts ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)). A newer build
+refuses the file, so there is no machine to apply the recorded inputs to: the
+inputs, the hashes and the frame stores remain readable, but nothing can be
+replayed or verified. The same holds for checkpoints written to disk and for
+the state keyframes inside a frame store.
+
+**A recording that starts at power-on can.** Power-on is not a file: every
+build constructs it from the same BIOS image, NVRAM, memory-card images, disc
+and settings. Given a fixed real-time clock, an instance that is created
+paused (`UI/StartPaused`: nothing has executed, the vsync counter is 0) is in
+the same machine state on every build, whenever the client connects. From
+there the inputs alone determine the run, as far as two builds emulate the
+same machine. So a boot-rooted recording (`pcsx2dbg.recording`,
+[FORMATS.md](FORMATS.md#9-boot-rooted-recording-pcsx2-agent-recording1-pcsx2dbgrecording))
+keeps the launch settings, the identity of the BIOS files and the disc, the
+card images, every pad slot's input from the first vsync, and what the program
+computed (the profile's words per tick, cycle counts and hashes per vsync);
+its states are accelerators, tagged with the save version that wrote them.
+`recording.regenerate` replays it from power-on on another build, saves every
+state again at the recorded instant, and compares.
+
+What decides whether the replay equals the recording is then only whether the
+two builds **emulate identically**, which a state could never tell you and
+this comparison measures. Two alignments, each proving something different:
+
+| Alignment | Inputs are applied | When the verdict is `identical` it proves | What it cannot do |
+|---|---|---|---|
+| `vsync` | at the vsync index they were recorded at | the build computed the same machine state at every vsync: all compared regions' hashes, both cycle counters, every tick's words. The regenerated states stand at exactly the recorded instants | survive any change in emulated timing: once a load or a frame takes one vsync more, every later input lands at another point of the game's logic. The report then gives the first vsync and tick that differ, which is the measurement, but the rest of the replay is another run |
+| `tick` | when the game's tick counter reaches the tick they were recorded on, however many vsyncs that takes, and inside a tick that lasts several vsyncs (a load, a movie) as many vsyncs after it began as recorded (the recording's own tick-to-vsync map) | with equal words at every tick (`timing-only` or better): the game's logic went through the same values of the profile's words, tick for tick, although emulated time passed differently | prove that memory the profile does not name is equal (hashes are not comparable once timing differs: counters and timer samples are in RAM); hold for a game whose main loop keeps ticking while it waits for the disc or for a vsync count, where a timing change adds or removes ticks; place a state saved at a vsync boundary exactly once timing differs (it lands as many boundaries after its tick began as recorded) |
+
+On unchanged emulation both alignments give the same run (measured: the test
+program, and one commercial game over 8,749 vsyncs with input during loads
+and movies, are `identical` either way).
+
+A recording made under an older timing model (blocks split at stop probes,
+before 0.8.0) is replayed under that model; the recording says which
+(`engine.timing_model`). Measured across the fork's two bases:
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured).
+
+What a boot-rooted recording does not carry: the BIOS and the disc themselves
+(named by hash and by serial and CRC; a replay with other files says so),
+host-side settings outside the launch options when a full base ini was used
+(the ini is named by hash), and writes made from outside during the recording
+(`mem_write`, register writes: the take is marked, and inputs alone do not
+reproduce it).
+
 ## Pitfalls that look like nondeterminism
 
 - **A game state loaded into a VM that never booted the game** (an instance

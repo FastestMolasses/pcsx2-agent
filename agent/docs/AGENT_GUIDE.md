@@ -171,6 +171,7 @@ with Session() as s:                                     # takes the run lock
 | Know which functions run, how often, with which arguments | `pcsx2_probe {kind:"count"}`, `{kind:"log"}` | inline: no observer effect |
 | Halt at a PC | `pcsx2_run {until:{pc}}` or `pcsx2_probe {kind:"stop"}` | the PC becomes a block start |
 | Record every frame and rewind | `pcsx2_capture`, `pcsx2_restore_frame` | rewind needs state keyframes (`state_every` > 0, the default) |
+| Make a recording that survives an emulator update, and replay it on another build | `pcsx2_launch {boot_recording:true}`, `pcsx2_capture {action:"record_start" ... "record_stop"}`, `pcsx2_capture {action:"regenerate"}` | rooted at power-on; states are accelerators ([RECIPES.md](RECIPES.md#15-a-recording-that-outlives-the-emulator-version)) |
 | Query a recording without an emulator | `pcsx2_store` | info, read, diff, history, first_where, field_png, inputs, verify |
 | Find where two runs first differ | `pcsx2_store {action:"diverge"}` | frame, then regions, pages, bytes |
 | Check that two machine states are equal | `pcsx2_hash_regions` | equal root hashes |

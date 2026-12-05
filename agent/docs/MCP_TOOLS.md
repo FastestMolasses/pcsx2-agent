@@ -3,13 +3,13 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 32948 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 33876 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
 Start a hidden emulator on fresh scratch data and make it the current instance. Boots iso (the human's own disc image) or the BIOS (bios_only). profile: its tick PC and symbols are applied once the VM runs; a profile for another game fails the launch. statefile: start from a .p2s made by this build. Takes the run lock (the error 'run lock held' means another agent runs emulators: wait, never remove it); the emulator exits by itself after lease_s without a request. Returns instance {port, pid, root, log}, emulator {pcsx2_version, save_version}, game {serial, crc, title} and versions. root is the only folder the emulator writes to: give file paths relative to it; no tool deletes it. Next: pcsx2_run.
 
-Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `allow_incompatible_engine`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `split_probe_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
+Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `allow_incompatible_engine`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `boot_recording`, `split_probe_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
 
 ## `pcsx2_attach`
 
@@ -113,9 +113,9 @@ Parameters: `action`, `port`, `slot`, `frames`, `at_vsync`, `after_vsyncs`
 
 ## `pcsx2_capture`
 
-Frame store: every frame's memory, stored compactly for rewind and offline queries. start {dir (new, under the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind and no observer effect), contents (false = hashes only), fields (the displayed picture of every frame), regions, max_frames, max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop finalises the store; status. A start that names max_frames is refused when its estimated size does not fit on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, room_frames}; stop returns frames and bytes. Needs an instance. Next: pcsx2_store, pcsx2_restore_frame.
+Frame store: every frame's memory, stored compactly for rewind and offline queries. start {dir (new, under the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind and no observer effect), contents (false = hashes only), fields (the displayed picture of every frame), regions, max_frames, max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop finalises the store; status. A start that names max_frames is refused when its estimated size does not fit on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, room_frames}; stop returns frames and bytes. Recordings that outlive the emulator version (after pcsx2_launch {boot_recording:true}): record_start {dir}, record_state {name}, record_take, record_stop; record_info, record_compare {recording, other}; regenerate {recording, out, app, alignment vsync|tick} replays one from power-on on another build, re-saves its states, reports the first differing tick. Needs an instance. Next: pcsx2_store, pcsx2_restore_frame.
 
-Parameters: `action`, `dir`, `keyframe_every`, `state_every`, `contents`, `fields`, `regions`, `max_frames`, `max_bytes`, `min_free_gb`, `dry_run`, `codec`, `hash_threads`
+Parameters: `action`, `dir`, `keyframe_every`, `state_every`, `contents`, `fields`, `regions`, `max_frames`, `max_bytes`, `min_free_gb`, `dry_run`, `codec`, `hash_threads`, `name`, `page_hashes`, `recording`, `other`, `out`, `app`, `alignment`, `iso`, `bios_dir`, `strict`, `timing_model`
 
 ## `pcsx2_restore_frame`
 
