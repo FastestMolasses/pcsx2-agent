@@ -301,6 +301,7 @@ namespace AgentDebug
 		int timingModel = 0;
 		std::string probeBlocks;
 		std::string stopProbesJson = "[]";
+		std::string configJson = "null", gameJson = "null"; // 0.9.0
 		u32 stopProbes = 0;
 		u64 stopProbesHash = 0;
 		double startHost = 0;
@@ -369,6 +370,9 @@ namespace AgentDebug
 		std::map<u64, std::vector<u8>> inputs;          // frame -> 32-byte record
 		std::map<u64, std::vector<u8>> inputsPorts;     // frame -> every-slot record (stores made by 0.6.0+)
 		std::map<u64, std::pair<u64, std::vector<u64>>> want; // frame -> (root, region hashes)
+		std::map<u64, std::pair<u64, u64>> wantCycles;        // 0.9.0: frame -> (ee_cycle, iop_cycle) as recorded
+		u64 firstCycleMismatch = ~0ull;
+		u64 cycleWant[2] = {0, 0}, cycleGot[2] = {0, 0};
 		u64 firstMismatch = ~0ull;
 		std::vector<std::string> mismatchRegions;
 		u64 verified = 0;
@@ -899,6 +903,18 @@ namespace AgentDebug
 					rh[i] = Hash64(regs[i].curHash.data(), regs[i].npages * sizeof(u64));
 				const u64 root = rootHashOf(rh);
 				r.verified++;
+				// 0.9.0: the cycle counters are not inside any hashed region; a replay
+				// that reaches the recorded memory at another emulated instant is not
+				// the recorded run.
+				if (auto wc = r.wantCycles.find(r.frame); wc != r.wantCycles.end() && r.firstCycleMismatch == ~0ull &&
+					(wc->second.first != EECycle() || wc->second.second != IOPCycle()))
+				{
+					r.firstCycleMismatch = r.frame;
+					r.cycleWant[0] = wc->second.first;
+					r.cycleWant[1] = wc->second.second;
+					r.cycleGot[0] = EECycle();
+					r.cycleGot[1] = IOPCycle();
+				}
 				if (root != want->second.first && r.firstMismatch == ~0ull)
 				{
 					r.firstMismatch = r.frame;
@@ -1016,6 +1032,13 @@ namespace AgentDebug
 		// shapes, so a replay arms the same set.
 		w.key("stop_probes");
 		w.raw(c.stopProbesJson);
+		// 0.9.0: the emulation-affecting configuration the capture started under
+		// (keys, fingerprint, deviations from the reference configuration), the
+		// game, and how many agent writes the machine had taken by then.
+		w.key("config");
+		w.raw(c.configJson);
+		w.key("game");
+		w.raw(c.gameJson);
 		// 0.6.0: the input files. inputs.bin keeps its 32-byte records (one port);
 		// inputs_ports.bin holds every pad slot behind its own header.
 		w.key("inputs");
@@ -1481,6 +1504,10 @@ namespace AgentDebug
 			Run_WriteStopProbes(pw);
 			c.stopProbesJson = pw.take();
 			Run_StopProbeSet(&c.stopProbes, &c.stopProbesHash);
+			JW cw;
+			Config_Write(cw);
+			c.configJson = cw.take();
+			c.gameJson = Config_GameJson();
 		});
 		c.startHost = NowSeconds();
 		if (!openFiles(c, &err))
@@ -1788,6 +1815,10 @@ namespace AgentDebug
 					std::memcpy(&rh[i], regIdx[i].data() + off, 8);
 			}
 			rp.want[f] = {root, rh};
+			u64 eec = 0, iopc = 0;
+			std::memcpy(&eec, idx.data() + 64 + f * 64 + 16, 8);
+			std::memcpy(&iopc, idx.data() + 64 + f * 64 + 24, 8);
+			rp.wantCycles[f] = {eec, iopc};
 		}
 		// Recorded inputs: frame kf's is the pad the keyframe state was taken with
 		// (applied at that vsync, before the state's clean point); kf+1..frame are
@@ -1849,12 +1880,21 @@ namespace AgentDebug
 		int storeModel = g_canonicalBlocks ? 2 : 1;
 		bool storeHasProbes = false;
 		std::string storeProbes;
+		std::string configCheck = "null";
 		{
 			std::vector<u8> mj;
 			JV j;
 			std::string e;
 			if (readFile(dir + "/run.json", &mj) && AgentJson::Parse(std::string(mj.begin(), mj.end()), &j, &e))
 			{
+				// 0.9.0: the configuration the store was recorded under against this instance's.
+				RunOnCPU([&]() {
+					JW dw;
+					dw.beginObject();
+					Config_WriteDiff(j.get("config"), dw);
+					dw.endObject();
+					configCheck = dw.take();
+				});
 				const JV* em = j.get("emulator");
 				u64 m = 0;
 				if (em && em->get("timing_model") && em->get("timing_model")->toU64(&m) && m >= 1 && m <= 3)
@@ -1979,6 +2019,8 @@ namespace AgentDebug
 		}
 		if (!timingWarning.empty())
 			w.kv("timing_warning", timingWarning);
+		w.key("config_check"); // 0.9.0: config_fingerprint, config_recorded, config_differing[], config_warning
+		w.raw(configCheck);
 		if (frame == kf)
 		{
 			bool ver = false;
@@ -2007,8 +2049,20 @@ namespace AgentDebug
 			RunOnCPU([&]() { done = std::move(s_replay); s_replay = Replay(); Input_SetReplay(false); });
 			w.kv("replayed_frames", static_cast<unsigned long long>(frame - kf));
 			w.kv("frames_verified", static_cast<unsigned long long>(done.verified));
-			const bool ok = done.firstMismatch == ~0ull && done.verified == (frame - kf);
+			// 0.9.0: verified also requires every replayed frame's ee_cycle and iop_cycle
+			// to equal the recorded ones (before: root hashes only).
+			const bool cyclesOk = done.firstCycleMismatch == ~0ull;
+			const bool ok = done.firstMismatch == ~0ull && cyclesOk && done.verified == (frame - kf);
 			w.kv("verified", verify ? ok : false);
+			w.kv("cycles_verified", verify ? cyclesOk : false);
+			if (!cyclesOk)
+			{
+				w.kv("first_cycle_mismatch_frame", static_cast<unsigned long long>(done.firstCycleMismatch));
+				w.kv("recorded_ee_cycle", static_cast<unsigned long long>(done.cycleWant[0]));
+				w.kv("recorded_iop_cycle", static_cast<unsigned long long>(done.cycleWant[1]));
+				w.kv("replayed_ee_cycle", static_cast<unsigned long long>(done.cycleGot[0]));
+				w.kv("replayed_iop_cycle", static_cast<unsigned long long>(done.cycleGot[1]));
+			}
 			if (done.firstMismatch != ~0ull)
 			{
 				w.kv("first_mismatch_frame", static_cast<unsigned long long>(done.firstMismatch));

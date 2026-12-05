@@ -500,13 +500,18 @@ def diverge(a: Store, b: Store, align: str = "frame", symbolize=None, max_bytes:
         for f in a._frames[:a.frames()]:
             if key(f) in idx_b:
                 pairs.append((f.frame, idx_b[key(f)]))
-    report = {"compared": len(pairs), "align": align, "diverged": False}
+    # 0.9.0: the lengths, so that "no divergence" over a common prefix is not read as "equal stores".
+    report = {"compared": len(pairs), "align": align, "diverged": False,
+              "frames_a": a.frames(), "frames_b": b.frames(), "same_length": a.frames() == b.frames()}
     for fa, fb in pairs:
         ra, rb = a.frame(fa), b.frame(fb)
-        if ra.root_hash == rb.root_hash and ra.ee_cycle == rb.ee_cycle:
+        # 0.9.0: iop_cycle too.  The root hash does not cover the cycle counters, so two
+        # frames with equal hashes can still stand at different emulated instants.
+        if ra.root_hash == rb.root_hash and ra.ee_cycle == rb.ee_cycle and ra.iop_cycle == rb.iop_cycle:
             continue
         report.update(diverged=True, frame_a=fa, frame_b=fb, vsync_a=ra.vsync, vsync_b=rb.vsync,
                       tick_a=ra.tick, tick_b=rb.tick, ee_cycle_a=ra.ee_cycle, ee_cycle_b=rb.ee_cycle,
+                      iop_cycle_a=ra.iop_cycle, iop_cycle_b=rb.iop_cycle,
                       root_equal=ra.root_hash == rb.root_hash)
         regions = []
         for name in a.regions:

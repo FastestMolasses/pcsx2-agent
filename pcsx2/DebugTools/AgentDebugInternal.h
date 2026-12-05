@@ -147,6 +147,7 @@ namespace AgentDebug
 	void Run_OnCPUShutdown();
 	void Run_NoteHaltAt(u32 pc); // a breakpoint/probe halt landed on pc (skip-first bookkeeping)
 	bool Run_ProbeArmedAt(int cpu, u32 pc);
+	bool Run_PathMayRunThrough(int cpu, u32 pc); // 0.9.0: a stop probe there changes a block's shape while armed
 	bool Run_IsDelaySlotPC(int cpu, u32 pc); // the instruction before pc is a branch/jump (inline probes never fire there)
 	void Run_OnExecuteReturned();
 
@@ -269,6 +270,19 @@ namespace AgentDebug
 	u32 Crc32(const void* data, size_t n);
 	bool WriteWholeFile(const std::string& path, const void* data, size_t n, std::string* err);
 	bool ReadWholeFile(const std::string& path, std::vector<u8>* out, std::string* err);
+
+	// ---------------------------------------------------------------- configuration provenance (AgentConfig.cpp, 0.9.0)
+	// The emulation-affecting configuration in force (after the game database
+	// and per-game settings), as flat keys with one XXH3 fingerprint. CPU thread
+	// (or a parked VM).
+	u64 Config_Fingerprint();
+	bool Config_ConformsToReference();
+	void Config_Write(JW& w); // the object {fingerprint, keys{}, reference{}}
+	size_t Config_WriteDiff(const JV* recorded, JW& w); // config_fingerprint, config_differing[], config_warning
+	std::string Config_GameJson(); // {serial, crc, external_writes}
+	std::string Config_SidecarJson(const char* kind); // the `<path>.json` next to a state file or an input log
+	u64 ExternalWriteCount(); // agent writes to the machine since the process started (mem_write, state loads, ...)
+	std::string Cmd_Config(const JV& req, std::string* blob);
 
 	// ---------------------------------------------------------------- handlers
 	// AgentCore.cpp

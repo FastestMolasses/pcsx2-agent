@@ -272,6 +272,24 @@ namespace AgentDebug
 		}
 	}
 
+	// 0.9.0: whether code can fall into pc from the instruction before it. A stop
+	// probe makes its PC a block start; where a block would otherwise run through
+	// that PC, arming the probe changes that block's shape (DETERMINISM.md, "Whole
+	// probe blocks"). A static test of the two instructions before pc: it says
+	// "may" (data or unreachable code before pc looks the same as a fall-through).
+	bool Run_PathMayRunThrough(int cpu, u32 pc)
+	{
+		if (!pc)
+			return false;
+		if (Run_IsDelaySlotPC(cpu, pc))
+			return false; // a probe in a delay slot keeps upstream's shape: the branch starts the block
+		if (cpu != 1 && (pc & 0xfff) == 0)
+			return false; // the EE ends every block at a 4 KiB page boundary
+		return !Run_IsDelaySlotPC(cpu, pc - 4); // the instruction before pc ends no block
+	}
+
+	static const char* const kRunsThroughNote = "a path may run through this PC (the instruction before it is not a branch's delay slot): while this stop probe is armed a block ends here on that path, which moves that block's cycle rounding (on the EE also an event test after more than 6 instructions). Halting is exact, and every run with the same stop probes armed is identical; against a run without the probe, cycles can differ. Prefer a PC that is only reached by branches (a loop top, a function entry)";
+
 	// Every change to a probe slot goes through here: when its kind changes (none,
 	// inline, block) the compiled code around the PC is dropped so the next
 	// compile emits the right thing. batch = the caller resets the whole cache.
@@ -1257,6 +1275,13 @@ namespace AgentDebug
 		w.kvh32("tick_pc", pc);
 		w.kv("cpu", cpu == 1 ? "iop" : "ee");
 		w.kv("tick", static_cast<unsigned long long>(g_tick.load()));
+		// 0.9.0: the one case in which arming the tick PC is not timing-neutral.
+		bool through = false;
+		if (pc)
+			RunOnCPU([&]() { through = Run_PathMayRunThrough(cpu, pc); });
+		w.kv("path_may_run_through", through);
+		if (through)
+			w.kv("timing_note", kRunsThroughNote);
 		w.endObject();
 		return w.take();
 	}
@@ -1321,6 +1346,7 @@ namespace AgentDebug
 
 		std::vector<u32> ids;
 		std::vector<u32> delaySlots;
+		std::vector<u32> throughPcs; // 0.9.0: stop probes at PCs a path may run through
 		size_t armed = 0;
 		double tArm = 0;
 		RunOnCPU([&]() {
@@ -1332,6 +1358,12 @@ namespace AgentDebug
 					if (Run_IsDelaySlotPC(cpu, pc))
 						delaySlots.push_back(pc);
 				}
+			}
+			else
+			{
+				for (u32 pc : pcs)
+					if (Run_PathMayRunThrough(cpu, pc))
+						throughPcs.push_back(pc);
 			}
 			if (!tracePath.empty() && !s_calltraceHandle)
 			{
@@ -1390,6 +1422,16 @@ namespace AgentDebug
 			w.endArray();
 			w.kv("delay_slot_count", static_cast<unsigned long long>(delaySlots.size()));
 			w.kv("warning", "count/log probes on a branch delay slot never fire (inline probes are not emitted in delay slots); probe the branch instead, or use action stop");
+		}
+		if (!throughPcs.empty())
+		{
+			w.key("run_through_pcs");
+			w.beginArray();
+			for (size_t i = 0; i < throughPcs.size() && i < 256; i++)
+				w.hex32(throughPcs[i]);
+			w.endArray();
+			w.kv("run_through_count", static_cast<unsigned long long>(throughPcs.size()));
+			w.kv("timing_note", kRunsThroughNote);
 		}
 		w.endObject();
 		return w.take();
@@ -1819,6 +1861,12 @@ namespace AgentDebug
 		if (!FileSystem::RenamePath(tmp.c_str(), path.c_str()))
 			return ReplyError("cannot rename " + tmp);
 		const double tZip = NowSeconds() - t1;
+		// 0.9.0: `<path>.json` says what the state was saved under (configuration
+		// keys and fingerprint, the game, the build). state_load compares it.
+		std::string side;
+		RunOnCPU([&]() { side = Config_SidecarJson("state"); });
+		std::string serr;
+		const bool sidecar = WriteWholeFile(path + ".json", side.data(), side.size(), &serr);
 		FILESYSTEM_STAT_DATA sd;
 		const s64 size = FileSystem::StatFile(path.c_str(), &sd) ? sd.Size : 0;
 		JW w;
@@ -1830,6 +1878,8 @@ namespace AgentDebug
 		w.kvd("download_ms", tDown * 1000.0, 2);
 		w.kvd("zip_ms", tZip * 1000.0, 2);
 		w.kvh32("save_version", g_SaveVersion);
+		if (sidecar)
+			w.kv("provenance", path + ".json");
 		w.endObject();
 		return w.take();
 	}
@@ -1877,6 +1927,14 @@ namespace AgentDebug
 			w.kv("warning", "this VM has not booted the game's ELF (halted in the BIOS?): replays may differ "
 							"from the saving session; launch with the state as -statefile instead");
 		w.kv("paused", VMPaused());
+		{
+			// 0.9.0: a state saved by 0.9.0 or later has `<path>.json` next to it.
+			std::vector<u8> sj;
+			JV j;
+			std::string e;
+			const bool have = ReadWholeFile(path + ".json", &sj, &e) && AgentJson::Parse(std::string(sj.begin(), sj.end()), &j, &e);
+			RunOnCPU([&]() { Config_WriteDiff(have ? j.get("config") : nullptr, w); });
+		}
 		w.kvd("load_ms", t * 1000.0, 2);
 		w.endObject();
 		return w.take();

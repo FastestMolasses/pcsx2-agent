@@ -533,6 +533,11 @@ namespace AgentDebug
 		s_mutationCount.fetch_add(1);
 	}
 
+	u64 ExternalWriteCount()
+	{
+		return s_mutationCount.load();
+	}
+
 	bool TakeExternalMutation()
 	{
 		return s_externalMutation.exchange(false);
@@ -1012,6 +1017,15 @@ namespace AgentDebug
 		w.kv("probe_blocks", ProbeBlocksName()); // 0.8.0
 		w.kv("timing_model", TimingModel());
 		w.kv("renderer", static_cast<int>(EmuConfig.GS.Renderer));
+		// 0.9.0: one hash of the emulation-affecting configuration in force (the
+		// `config` command lists the keys), and whether it is the reference
+		// configuration for ground-truth captures.
+		{
+			char fp[24];
+			std::snprintf(fp, sizeof(fp), "0x%016llx", static_cast<unsigned long long>(Config_Fingerprint()));
+			w.kv("config_fingerprint", fp);
+			w.kv("reference_config", Config_ConformsToReference());
+		}
 		// 0.6.0: the build's real save-state version (the format state_save and
 		// state_load report), the PCSX2 release this build derives from, and the
 		// fork's upstream base. A state loads only where save_version is equal.
@@ -1541,6 +1555,7 @@ namespace AgentDebug
 		{"shutdown", Cmd_Shutdown},
 		{"state", Cmd_State},
 		{"regions", Cmd_Regions},
+		{"config", Cmd_Config}, // 0.9.0
 		{"display", Cmd_Display},
 		{"help_v2", Cmd_HelpV2},
 		// run control

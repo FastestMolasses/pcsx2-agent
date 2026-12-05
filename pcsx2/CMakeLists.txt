@@ -837,6 +837,7 @@ set(pcsx2DebugToolsSources
 	DebugTools/AgentInput.cpp
 	DebugTools/AgentRun.cpp
 	DebugTools/AgentStore.cpp
+	DebugTools/AgentConfig.cpp
 	DebugTools/AgentSymbols.cpp
 	DebugTools/AgentTaps.cpp
 	DebugTools/AgentWatch.cpp

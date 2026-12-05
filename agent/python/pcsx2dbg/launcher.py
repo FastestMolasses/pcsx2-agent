@@ -167,6 +167,10 @@ class LaunchConfig:
     present: bool = False                    # copy frames to the hidden window (off: no 120 Hz cap)
     audio_backend: str = "Null"              # host audio output (emulation is unaffected)
     rtc: str | None = None                   # "YYYY-MM-DD HH:MM:SS" fixed RTC for cold boots
+    preset: str = "auto"                     # 0.9.0: "reference" writes the reference configuration for ground-truth
+                                             # captures into the ini (REFERENCE_INI below, agent/docs/EXACTNESS.md);
+                                             # "none" writes none of it; "auto" = "reference" with the generated
+                                             # minimal ini, "none" with a base ini of your own
     mtvu: bool | None = None                 # override [EmuCore/Speedhacks] vuThread
     pads: int | None = None                  # 1 or 2: DualShock 2 controllers in ports 1..N, none in the others
                                              # (None: as the ini says; PCSX2's default is one, in port 1)
@@ -206,6 +210,30 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
+# The reference configuration for ground-truth captures (0.9.0), as ini keys.  Every value except the
+# fixed clock is PCSX2's own default on the current base, written out so that the configuration does
+# not move when a base ini or a later PCSX2 changes a default.  The engine reports the configuration in
+# force (`config`), its fingerprint and every deviation from the reference; agent/docs/EXACTNESS.md
+# says why each value is what it is.
+REFERENCE_RTC = "2026-01-01 00:00:00"
+REFERENCE_INI: dict[str, dict[str, str]] = {
+    "EmuCore/Speedhacks": {"EECycleRate": "0", "EECycleSkip": "0", "fastCDVD": "false", "vuThread": "false",
+                           "IntcStat": "true", "WaitLoop": "true", "vuFlagHack": "true", "vu1Instant": "true"},
+    "EmuCore": {"EnablePatches": "false", "EnableCheats": "false", "EnableWideScreenPatches": "false",
+                "EnableNoInterlacingPatches": "false", "EnableGameFixes": "true", "HostFs": "false"},
+    "EmuCore/CPU/Recompiler": {"EnableEE": "true", "EnableIOP": "true", "EnableVU0": "true", "EnableVU1": "true"},
+}
+
+
+def effective_preset(cfg: LaunchConfig) -> str:
+    """"reference" or "none": what `preset` means for this launch."""
+    if cfg.preset not in ("auto", "reference", "none"):
+        raise LaunchError('preset: "auto", "reference" or "none"')
+    if cfg.preset == "auto":
+        return "none" if cfg.ini else "reference"
+    return cfg.preset
+
+
 def _rewrite_ini(text: str, folders_root: Path, cfg: LaunchConfig, pine_slot: int) -> str:
     """Section-aware rewrite of a PCSX2.ini: scratch folders + safe settings."""
     sets: dict[str, dict[str, str]] = {
@@ -221,8 +249,13 @@ def _rewrite_ini(text: str, folders_root: Path, cfg: LaunchConfig, pine_slot: in
         "Achievements": {"Enabled": "false"},
         "AutoUpdater": {"CheckAtStartup": "false"},
     }
-    if cfg.rtc:
-        m = re.match(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})", cfg.rtc)
+    rtc = cfg.rtc
+    if effective_preset(cfg) == "reference":
+        for sec, kv in REFERENCE_INI.items():
+            sets.setdefault(sec, {}).update(kv)
+        rtc = rtc or REFERENCE_RTC          # a cold boot otherwise reads the host clock
+    if rtc:
+        m = re.match(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})", rtc)
         if not m:
             raise LaunchError("rtc must be 'YYYY-MM-DD HH:MM:SS'")
         y, mo, d, h, mi, s = (int(x) for x in m.groups())

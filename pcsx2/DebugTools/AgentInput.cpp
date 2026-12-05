@@ -724,6 +724,13 @@ namespace AgentDebug
 		{
 			w.kv("path", path);
 			w.kv("ports_path", portsPath);
+			{
+				// 0.9.0: `<path>.json`: the configuration, game and build the log is recorded under.
+				std::string side, serr;
+				RunOnCPU([&]() { side = Config_SidecarJson("input_log"); });
+				if (WriteWholeFile(path + ".json", side.data(), side.size(), &serr))
+					w.kv("provenance", path + ".json");
+			}
 			w.kv("format", 2); // 1 = the 32-byte log alone; 2 = with the every-slot file
 		}
 		else
