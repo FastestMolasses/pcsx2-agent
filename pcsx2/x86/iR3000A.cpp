@@ -11,6 +11,7 @@
 #include "Common.h"
 #include "common/HeapArray.h"
 #include "VMManager.h"
+#include "DebugTools/AgentDebug.h" // agent-debug fork
 
 #include <time.h>
 
@@ -1333,6 +1334,15 @@ static bool psxDynarecCheckBreakpoint()
 		return false;
 	}
 
+	// agent-debug fork: agent probes on the IOP.
+	if (AgentDebug::g_iopProbesArmed && AgentDebug::OnIOPBreakpointCheck(pc) == AgentDebug::PROBE_HALT)
+	{
+		CBreakPoints::SetBreakpointTriggered(true, BREAKPOINT_IOP);
+		VMManager::SetPaused(true);
+		Cpu->ExitExecution();
+		return true;
+	}
+
 	int bpFlags = psxIsBreakpointNeeded(pc);
 	bool hit = false;
 	//check breakpoint at current pc
@@ -1516,6 +1526,13 @@ void psxRecompileNextInstruction(bool delayslot, bool swapped_delayslot)
 	{
 		if(psxEncodeBreakpoint() || psxEncodeMemcheck())
 			xFastCall((void*)CBreakPoints::CommitClearSkipFirst, BREAKPOINT_IOP);
+
+		// agent-debug fork: inline agent probe (no block split).
+		if (AgentDebug::g_iopProbesArmed && AgentDebug::IsIOPInlineProbePC(psxpc))
+		{
+			_psxFlushCall(FLUSH_EVERYTHING | FLUSH_PC);
+			xFastCall((void*)AgentDebug::OnIOPInlineProbe);
+		}
 	}
 	else
 	{
@@ -1690,7 +1707,9 @@ static void iopRecRecompile(const u32 startpc)
 	while (1)
 	{
 		BASEBLOCK* pblock = PSX_GETBLOCK(i);
-		if (i != startpc && pblock->GetFnptr() != (uptr)iopJITCompile)
+		// Fork: with canonical blocks the extent never depends on what is already
+		// compiled (AgentDebug.h, g_canonicalBlocks).
+		if (!AgentDebug::g_canonicalBlocks && i != startpc && pblock->GetFnptr() != (uptr)iopJITCompile)
 		{
 			// The next instruction is already compiled, end here and link to it.
 			link_next_block = 1;

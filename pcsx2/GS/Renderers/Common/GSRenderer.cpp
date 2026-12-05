@@ -14,6 +14,7 @@
 #include "PerformanceMetrics.h"
 #include "pcsx2/Config.h"
 #include "VMManager.h"
+#include "DebugTools/AgentDebug.h" // agent-debug fork
 
 #include "common/FileSystem.h"
 #include "common/Image.h"
@@ -52,6 +53,43 @@ static Common::Timer::Value s_last_gpu_reset_time;
 
 // Screen alignment
 static GSDisplayAlignment s_display_alignment = GSDisplayAlignment::Center;
+
+// agent-debug fork: GPU submission while presentation is off.
+// The Metal and Vulkan devices submit a frame's command buffer when it is
+// presented (EndPresent). With presentation off every frame takes the skip
+// path, so the merge work of every frame piled up in one never-submitted
+// command buffer: about 1 MB per vsync with the software renderer, until the
+// Metal driver aborted the GS thread (about 27,000 vsyncs: long movies and long
+// free runs). A readback is the one device-generic call that submits pending
+// work and waits for it, so every few vsyncs one pixel of the merged frame is
+// copied back. Host output only: emulation is unaffected.
+static constexpr u32 AGENT_SUBMIT_EVERY_VSYNCS = 4;
+
+static void AgentSubmitWithoutPresent()
+{
+	static u32 s_vsyncs_since_submit = 0;
+	if (++s_vsyncs_since_submit < AGENT_SUBMIT_EVERY_VSYNCS)
+		return;
+
+	s_vsyncs_since_submit = 0;
+
+	// The merged frame when there is one; otherwise (blank frames) a pooled 1x1
+	// target, so pending work is submitted either way.
+	GSTexture* src = g_gs_device->GetCurrent();
+	GSTexture* temp = nullptr;
+	if (!src)
+		src = temp = g_gs_device->CreateRenderTarget(1, 1, GSTexture::Format::Color, true);
+	if (!src)
+		return;
+
+	if (std::unique_ptr<GSDownloadTexture> dl = g_gs_device->CreateDownloadTexture(1, 1, src->GetFormat()))
+	{
+		const GSVector4i px(0, 0, 1, 1);
+		dl->CopyFromTexture(px, src, px, 0, true);
+		dl->Flush();
+	}
+	g_gs_device->Recycle(temp);
+}
 
 GSRenderer::GSRenderer()
 	: m_shader_time_start(Common::Timer::GetCurrentValue())
@@ -636,8 +674,23 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 	m_last_draw_n = s_n;
 	m_last_transfer_n = s_transfer_n;
 
+	// agent-debug fork: an agent turned presentation off (hidden
+	// instances: the copy to the window is host output only, and on a hidden macOS
+	// window it blocks at the display refresh rate). Upstream's skip path below
+	// is only ever taken for a few frames in a row; this one is taken for every
+	// frame, so it also does the per-frame housekeeping the present path does.
+	if (AgentDebug::g_skipPresent.load(std::memory_order_relaxed))
+	{
+		if (!idle_frame)
+			g_gs_device->AgePool();
+		AgentSubmitWithoutPresent();
+		if (BeginPresentFrame(true))
+			EndPresentFrame();
+
+		PerformanceMetrics::Update(registers_written, fb_sprite_frame, skip_frame);
+	}
 	// Skip presentation when running uncapped while vsync is on.
-	if (skip_frame || g_gs_device->ShouldSkipPresentingFrame())
+	else if (skip_frame || g_gs_device->ShouldSkipPresentingFrame())
 	{
 		if (BeginPresentFrame(true))
 			EndPresentFrame();

@@ -11,6 +11,7 @@
 #include "MTGS.h"
 #include "R3000A.h"
 #include "VMManager.h"
+#include "DebugTools/AgentDebug.h" // agent-debug fork
 
 #include "common/Error.h"
 
@@ -514,6 +515,11 @@ static void DCFilter(float *input)
 
 __forceinline void spu2Output(StereoOut32 out)
 {
+	// agent-debug fork: emulated-time audio tap (s16, after master
+	// volume, before the host DC filter and output stretching).
+	if (AgentDebug::g_audioTapActive) [[unlikely]]
+		AgentDebug::OnSPU2Output(clamp_mix(out.Left), clamp_mix(out.Right));
+
 	float conv[2];
 
 	conv[0] = static_cast<float>(clamp_mix(out.Left)) / INT16_MAX;

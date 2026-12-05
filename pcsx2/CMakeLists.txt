@@ -52,6 +52,12 @@ if(WIN32)
 endif(WIN32)
 
 option(BAKE_SHADERS_IN_CPP "Bake shaders into C++ source files" OFF)
+option(PCSX2_AGENT_SKIP_METAL_SHADERS "agent-debug fork: skip the Metal shader library when the Xcode Metal Toolchain is not installed (Metal renderer unavailable)" OFF)
+if(PCSX2_AGENT_SKIP_METAL_SHADERS)
+	# agent-debug fork: without the Metal shader library, prefer Vulkan (MoltenVK) as the
+	# host device for Auto, Software and Null so those renderers still start.
+	target_compile_definitions(PCSX2_FLAGS INTERFACE PCSX2_AGENT_NO_METAL_SHADERS=1)
+endif()
 if(BAKE_SHADERS_IN_CPP)
 	include(ShaderToCpp)
 	shader_to_cpp(SHADER_FILES SHADER_FILES_CPP CPP_OUTPUT_DIR)
@@ -804,6 +810,14 @@ endif()
 # DebugTools sources
 set(pcsx2DebugToolsSources
 	DebugTools/DebugInterface.cpp
+	DebugTools/DebugServer.cpp
+	DebugTools/AgentCore.cpp
+	DebugTools/AgentInput.cpp
+	DebugTools/AgentRun.cpp
+	DebugTools/AgentStore.cpp
+	DebugTools/AgentSymbols.cpp
+	DebugTools/AgentTaps.cpp
+	DebugTools/AgentWatch.cpp
 	DebugTools/DisassemblyManager.cpp
 	DebugTools/ExpressionParser.cpp
 	DebugTools/MIPSAnalyst.cpp
@@ -822,6 +836,10 @@ set(pcsx2DebugToolsSources
 # DebugTools headers
 set(pcsx2DebugToolsHeaders
 	DebugTools/DebugInterface.h
+	DebugTools/DebugServer.h
+	DebugTools/AgentDebug.h
+	DebugTools/AgentDebugInternal.h
+	DebugTools/AgentJson.h
 	DebugTools/DisassemblyManager.h
 	DebugTools/ExpressionParser.h
 	DebugTools/MIPSAnalyst.h
@@ -1379,6 +1397,12 @@ function(setup_main_executable target)
 				target_sources(${target} PRIVATE ${PCSX2_SOURCE_DIR}/${shader})
 				set_source_files_properties(${PCSX2_SOURCE_DIR}/${shader} PROPERTIES LANGUAGE METAL)
 			endforeach()
+		elseif(PCSX2_AGENT_SKIP_METAL_SHADERS)
+			# agent-debug fork: Xcode 26+ ships the Metal shader compiler
+			# as a separate download (xcodebuild -downloadComponent MetalToolchain).
+			# Without it, this option builds everything except the .metallib files, so
+			# the Metal renderer cannot start; use Vulkan (MoltenVK) or Software.
+			message(WARNING "PCSX2_AGENT_SKIP_METAL_SHADERS: Metal shaders not built; the Metal renderer will not work.")
 		else()
 			function(generateMetallib std triple outputName)
 				set(pcsx2GSMetalShaderOut)
@@ -1446,8 +1470,17 @@ function(setup_main_executable target)
 			set(postprocessBundleType ALL)
 		endif()
 
+		# agent-debug fork: sign the bundle after macdeployqt (ad-hoc by default; an
+		# identity only through PCSX2_AGENT_SIGN_IDENTITY; agent/scripts/sign_app.sh).
+		option(PCSX2_AGENT_SIGN_APP "agent-debug fork: sign the app bundle after macdeployqt (ad-hoc unless PCSX2_AGENT_SIGN_IDENTITY is set)" ON)
+		if (PCSX2_AGENT_SIGN_APP)
+			set(agentSignCommand COMMAND sh "${CMAKE_SOURCE_DIR}/agent/scripts/sign_app.sh" "$<TARGET_FILE_DIR:${target}>/../..")
+		else()
+			set(agentSignCommand "")
+		endif()
 		add_custom_target(pcsx2-postprocess-bundle ${postprocessBundleType}
 			COMMAND Qt6::macdeployqt "$<TARGET_FILE_DIR:${target}>/../.." -no-strip
+			${agentSignCommand}
 		)
 		add_dependencies(pcsx2-postprocess-bundle ${target})
 	endif()

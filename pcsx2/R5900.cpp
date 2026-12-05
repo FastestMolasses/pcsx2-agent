@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include "DebugTools/AgentDebug.h" // agent-debug fork
 
 #include "common/Path.h"
 #include "common/StringUtil.h"
@@ -791,12 +792,16 @@ inline bool isBranchOrJump(u32 addr)
 
 int isBreakpointNeeded(u32 addr)
 {
+	// agent-debug fork: agent probe PCs are compiled like breakpoints
+	// (own block + check call); the hook in dynarecCheckBreakpoint handles them.
+	const bool probes = AgentDebug::g_eeProbesArmed;
+
 	int bpFlags = 0;
-	if (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, addr))
+	if (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, addr) || (probes && AgentDebug::IsEEProbePC(addr)))
 		bpFlags += 1;
 
 	// there may be a breakpoint in the delay slot
-	if (isBranchOrJump(addr) && CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, addr+4))
+	if (isBranchOrJump(addr) && (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, addr+4) || (probes && AgentDebug::IsEEProbePC(addr + 4))))
 		bpFlags += 2;
 
 	return bpFlags;

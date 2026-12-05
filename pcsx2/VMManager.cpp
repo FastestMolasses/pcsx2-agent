@@ -8,6 +8,8 @@
 #include "Counters.h"
 #include "DEV9/DEV9.h"
 #include "DebugTools/DebugInterface.h"
+#include "DebugTools/DebugServer.h"
+#include "DebugTools/AgentDebug.h"
 #include "DebugTools/SymbolImporter.h"
 #include "Elfheader.h"
 #include "FW.h"
@@ -428,6 +430,12 @@ bool VMManager::Internal::CPUThreadInitialize()
 
 	ReloadPINE();
 
+	// agent-debug fork: configure the AgentDebug engine (write root,
+	// lease), then start the JSON/TCP DebugServer (port 21512, -agentdbg-port or
+	// PCSX2_MCP_PORT). PCSX2_NO_MCP=1 disables the server entirely (A/B speed tests).
+	AgentDebug::OnCPUThreadInitialize();
+	DebugServer::StartFromEnvironment();
+
 	if (EmuConfig.EnableDiscordPresence)
 		InitializeDiscordPresence();
 
@@ -441,6 +449,10 @@ bool VMManager::Internal::CPUThreadInitialize()
 void VMManager::Internal::CPUThreadShutdown()
 {
 	ShutdownDiscordPresence();
+
+	// agent-debug fork: stop the JSON/TCP DebugServer and the engine.
+	DebugServer::Stop();
+	AgentDebug::OnCPUThreadShutdown();
 
 	PINEServer::Deinitialize();
 
@@ -1684,6 +1696,10 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 
 void VMManager::Shutdown(bool save_resume_state)
 {
+	// agent-debug fork: finish frame-store captures, tables and taps
+	// while the VM's memory is still valid.
+	AgentDebug::OnVMShutdown();
+
 	// we'll probably already be stopping (this is how Qt calls shutdown),
 	// but just in case, so any of the stuff we call here knows we don't have a valid VM.
 	s_state.store(VMState::Stopping, std::memory_order_release);
@@ -2795,8 +2811,16 @@ void VMManager::Execute()
 		vtlb_ResetFastmem();
 	}
 
+	// agent-debug fork: the Execute boundary is the clean point where
+	// queued state saves/loads and frame-store keyframes run, and where vsync stops
+	// pause the VM (true = do not execute now).
+	if (AgentDebug::OnExecuteBoundary())
+		return;
+
 	// Execute until we're asked to stop.
 	Cpu->Execute();
+
+	AgentDebug::OnExecuteReturned();
 }
 
 void VMManager::IdlePollUpdate()
@@ -2945,6 +2969,11 @@ void VMManager::Internal::EntryPointCompilingOnCPUThread()
 void VMManager::Internal::VSyncOnCPUThread()
 {
 	Pad::UpdateMacroButtons();
+
+	// agent-debug fork: apply pending controller-input injection
+	// (pad_set/pad_press) on the CPU thread, after macros, before this frame's
+	// input is consumed.
+	DebugServer::OnVSync();
 
 	Patch::ApplyVsyncPatches();
 
