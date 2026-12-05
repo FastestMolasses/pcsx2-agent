@@ -34,7 +34,7 @@ image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md
 Base: PCSX2 v2.9.217 ([docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md); states
 made on an earlier base load only with a build of that base). Built and run on
 **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**; on this base
-(version 0.10.0) `test_offline.py` 91/91, `test_sessions.py` 35/35,
+(version 0.10.0) `test_offline.py` 106/106, `test_sessions.py` 35/35,
 `test_cleanup.py --emulator` 82/82 (66/66 without `--emulator`),
 `test_client.py` 40/40, `v1_smoke.py --full` 70/70, `test_bios.py` 144/144
 and `test_mcp.py` 32/32 pass; the five game tests pass on the fork's own test

@@ -404,11 +404,20 @@ ee_cycle, iop_cycle and hashes on 0.8.0 with split probe blocks, selected at
 launch and with `jit_reset` (test program; launch option on one commercial
 game).
 
-**0.10.0** (the exactness audit; same machine, base and build options): every
-count above again, and `test_exactness.py` 78/78 on the test program
+**0.10.0** (the merge of the exactness audit with profile discovery and
+boot-rooted recordings; same machine, base and build options), every suite on
+the merged tree: `test_offline.py` 106/106, `test_sessions.py` 35/35,
+`test_client.py` 40/40, `test_cleanup.py --emulator` 82/82, `v1_smoke.py
+--full` 70/70, `test_bios.py` 144/144, `test_mcp.py` 32/32; on the test
+program `test_game.py` 43/43, `test_step.py` 8/8, `test_restore.py` 11/11,
+`test_observer.py` 27/27, `test_discover.py` 20/20, `test_regen.py` 16/16
+(without `--record-app`); on one commercial game `test_game.py --probes 1200`
+41/41, `test_step.py` 8/8, `test_restore.py` 11/11, `test_observer.py
+--vsyncs 120` 25/25; and `test_exactness.py` 78/78 on the test program
 (`--vsyncs 40`) and 78/78 on one commercial game from a gameplay state
 (`--vsyncs 120`). Its per-vsync baseline digests on both programs equal the
-ones the same test measured on the 0.8.0 engine: 0.10.0 moved no timing. Run by
+ones the same test measured on the 0.8.0 engine: the audit's engine changes
+moved no timing. Run by
 hand with other configurations of the same game (`--set`, `--mtvu`,
 `--renderer`, `--load`, `--limited`): the table in
 [EXACTNESS.md](EXACTNESS.md#the-reference-configuration).

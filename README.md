@@ -47,7 +47,7 @@ Nothing about any game is built in.
   [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
 - **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
   build under Rosetta 2. On this base (version 0.10.0): `test_offline.py`
-  91/91, `test_sessions.py` 35/35, `test_cleanup.py --emulator` 82/82 (66/66
+  106/106, `test_sessions.py` 35/35, `test_cleanup.py --emulator` 82/82 (66/66
   without `--emulator`), `test_client.py` 40/40, `v1_smoke.py --full` 70/70,
   `test_bios.py` 144/144, `test_mcp.py` 32/32 (BIOS boot, no game); the five
   game tests on the fork's test program (`test_game.py` 43/43, `test_step.py`
