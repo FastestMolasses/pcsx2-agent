@@ -64,38 +64,45 @@ jobs:
       - name: Byte-compile every Python file (warnings are errors)
         run: python -W error -m compileall -q -f agent/python agent/mcp-server agent/tests
 
-      - name: Tests straight from the checkout (nothing installed)
+      - name: Tests straight from the checkout (the client not installed)
         run: |
+          # Windows has no `ps`: the ownership checks need psutil there, even from a checkout.
+          if [ "$RUNNER_OS" = "Windows" ]; then python -m pip install --disable-pip-version-check psutil; fi
           python agent/tests/test_offline.py --scratch "$RUNNER_TEMP/offline-checkout"
           python agent/tests/check_mcp_stdio.py
 
       - name: Install the client into a virtual environment
+        if: ${{ !cancelled() }}
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           if [ "$RUNNER_OS" = "Windows" ]; then
             VPY="$RUNNER_TEMP/venv/Scripts/python.exe"
-            EXTRA="[windows]"     # psutil: process ownership checks have no `ps` on Windows
           else
             VPY="$RUNNER_TEMP/venv/bin/python"
-            EXTRA=""
           fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
-          "$VPY" -m pip install --disable-pip-version-check -e "agent/python$EXTRA"
+          # one command on every system: on Windows the package itself asks for psutil
+          "$VPY" -m pip install --disable-pip-version-check -e agent/python
           "$VPY" -c "import pcsx2dbg, sys; print('pcsx2dbg', pcsx2dbg.__version__, 'on Python', sys.version.split()[0], sys.platform)"
 
       - name: test_offline.py
+        if: ${{ !cancelled() && env.VPY != '' }}
         run: '"$VPY" agent/tests/test_offline.py --scratch "$RUNNER_TEMP/offline"'
 
       - name: test_sessions.py
+        if: ${{ !cancelled() && env.VPY != '' }}
         run: '"$VPY" agent/tests/test_sessions.py --scratch "$RUNNER_TEMP/sessions"'
 
       - name: MCP server stdio handshake (initialize, tools/list)
+        if: ${{ !cancelled() && env.VPY != '' }}
         run: '"$VPY" agent/tests/check_mcp_stdio.py'
 
       - name: Docs link check
+        if: ${{ !cancelled() && env.VPY != '' }}
         run: '"$VPY" agent/tests/check_docs.py'
 
       - name: The emulator tests skip cleanly without an emulator
+        if: ${{ !cancelled() && env.VPY != '' }}
         run: |
           for t in test_bios test_mcp test_game test_step test_restore; do
             "$VPY" "agent/tests/$t.py" --scratch "$RUNNER_TEMP/skip-$t" | tee "$RUNNER_TEMP/$t.out"

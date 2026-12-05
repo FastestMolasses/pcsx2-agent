@@ -11,12 +11,13 @@ license = { text = "MIT" }
 keywords = ["pcsx2", "ps2", "emulator", "debugger", "agent", "mcp"]
 # Standard library only on Python 3.14+ (compression.zstd). Older Pythons read
 # zstd frame stores through the zstandard package (or the zstd command-line tool).
-dependencies = ['zstandard>=0.21; python_version < "3.14"']
+# Windows has no `ps`: the process ownership checks (sessions.py) use psutil there.
+dependencies = ['zstandard>=0.21; python_version < "3.14"', 'psutil>=5.9; sys_platform == "win32"']
 
 [project.optional-dependencies]
 numpy = ["numpy"]        # Table.numpy(): watch tables as structured arrays
 verify = ["xxhash"]      # pxfs.Store.verify(): re-check stored page hashes
-windows = ["psutil"]     # process ownership checks on Windows (no `ps`)
+windows = ["psutil"]     # kept for older instructions: on Windows psutil is now a regular dependency
 
 [project.scripts]
 pcsx2-agent-sessions = "pcsx2dbg.sessions:main"
