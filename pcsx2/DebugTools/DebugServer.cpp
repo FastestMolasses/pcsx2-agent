@@ -37,7 +37,14 @@
 // ============================================================
 
 #ifdef _WIN32
+// The build defines WIN32_LEAN_AND_MEAN on the command line already; without
+// NOMINMAX the Windows headers' min/max macros break common/SmallString.h (MSVC).
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
