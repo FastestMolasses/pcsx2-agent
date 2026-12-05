@@ -1,4 +1,4 @@
-<!-- BEGIN agent-debug fork section (everything below the END marker is upstream PCSX2's file, unchanged) -->
+<!-- BEGIN agent-debug fork section (everything below the END marker is upstream PCSX2's file, unchanged; it governs contributions to upstream PCSX2, not work on this fork) -->
 # pcsx2-agent: start here
 
 This repository is **pcsx2-agent: PCSX2 plus an agent-debugging layer**: an in-emulator
@@ -29,6 +29,17 @@ PCSX2 team. Nothing about any game is built in, and no BIOS or game is included.
 
 **Quick start** (MCP; setup in [agent/docs/SETUP.md](agent/docs/SETUP.md))
 
+First the BIOS alone, the path the test suites cover:
+
+1. `pcsx2_launch {bios_only: true}`
+2. `pcsx2_run {until: {vsyncs: 300}}`
+3. `pcsx2_gs {action: "field", path: "now.png"}`
+4. `pcsx2_shutdown {all: true}`
+
+Then a game, with its profile (a game launch on the generated minimal ini has
+not been run since the fork was made game-agnostic; if it misbehaves, give a
+full base ini, [agent/docs/SETUP.md](agent/docs/SETUP.md#the-base-ini)):
+
 1. `pcsx2_launch {iso: "/path/to/game.iso", profile: "/path/to/profile.json"}`
 2. `pcsx2_run {until: {ticks: 600}}`
 3. `pcsx2_step_ticks {ticks: 1, pad: {buttons: 16384}, reads: "profile"}`
@@ -58,8 +69,16 @@ No emulator needed to check the toolkit: `python3 agent/tests/test_offline.py`.
 | [agent/docs/IMPLEMENTATION.md](agent/docs/IMPLEMENTATION.md), [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md) | changing the engine; merging upstream PCSX2 |
 | [agent/docs/LEGAL.md](agent/docs/LEGAL.md) | licences, what is not included |
 
-When you edit the emulator's own code, upstream's guidelines below apply; keep
-changes to upstream files small and marked `agent-debug fork:`.
+**Which rules apply to whom.** Agents are expected to work on this fork: its
+engine (`pcsx2/DebugTools/Agent*`, `DebugServer.*`), its hooks in upstream
+files, everything under `agent/`, and these docs. Keep changes to upstream
+files small and marked `agent-debug fork:`, and follow the code style and
+build notes in upstream's section below. The rest of that section is upstream
+PCSX2's policy for contributions **sent to upstream PCSX2**: it restricts
+LLM-generated code there and tells agents to guide a human rather than write.
+So never send anything from an agent to upstream (no pull requests, issues or
+comments there), and do not read that policy as a ban on writing code here. Problems with this fork are reported on this fork's
+repository.
 <!-- END agent-debug fork section -->
 
 # Agent Guidelines for PCSX2

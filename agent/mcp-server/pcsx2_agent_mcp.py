@@ -9,8 +9,10 @@ AgentDebug v2 commands), and analyses frame stores offline. Docs are exposed as
 MCP resources (pcsx2://docs/...). Start: agent/README.md (resource
 pcsx2://docs/overview), then agent/docs/AGENT_GUIDE.md.
 
-Register (Claude Code; run from the repository root, any Python 3.10+):
-  claude mcp add pcsx2-agent -- python3 agent/mcp-server/pcsx2_agent_mcp.py
+Register (Claude Code; run from the repository root, any Python 3.10+; pass the
+settings with --env, the server does not see your shell's exports):
+  claude mcp add pcsx2-agent --env PCSX2_AGENT_BIOS_DIR=/path/to/bios \
+      -- agent/.venv/bin/python agent/mcp-server/pcsx2_agent_mcp.py
 or copy agent/mcp.example.json to .mcp.json in your project (agent/docs/SETUP.md).
 Environment: PCSX2_AGENT_APP, PCSX2_AGENT_BIOS_DIR, PCSX2_AGENT_INI,
 PCSX2_AGENT_LOCK, PCSX2_AGENT_SCRATCH, PCSX2_AGENT_PROFILE (see launcher.py and

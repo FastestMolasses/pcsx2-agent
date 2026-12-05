@@ -44,17 +44,29 @@ From the repository root (commands and what was verified: [docs/BUILD.md](docs/B
 
 ```sh
 # 1. build the emulator (macOS: dependencies first, see docs/BUILD.md)
-# 2. install the Python client
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e agent/python
+# 2. install the Python client (Python 3.10+) into a virtual environment
+python3 -m venv agent/.venv
+agent/.venv/bin/pip install -e agent/python
 # 3. check the toolkit without an emulator (a few seconds)
-python3 agent/tests/test_offline.py
-# 4. point it at your own BIOS dump and register the MCP server
-export PCSX2_AGENT_BIOS_DIR=/path/to/your/bios-folder
-claude mcp add pcsx2-agent -- python3 "$PWD/agent/mcp-server/pcsx2_agent_mcp.py"
+agent/.venv/bin/python agent/tests/test_offline.py
+# 4. register the MCP server with that interpreter, your own BIOS dump and the
+#    run lock shared by everything on this machine that starts an emulator
+claude mcp add pcsx2-agent \
+  --env PCSX2_AGENT_BIOS_DIR=/path/to/your/bios-folder \
+  --env PCSX2_AGENT_LOCK=/path/to/one/shared/pcsx2-agent.lock \
+  -- "$PWD/agent/.venv/bin/python" "$PWD/agent/mcp-server/pcsx2_agent_mcp.py"
 ```
 
-Then, as an agent (MCP), five calls:
+Then, as an agent (MCP), first the BIOS alone (the path the test suites cover):
+
+1. `pcsx2_launch {bios_only: true}`
+2. `pcsx2_run {until: {vsyncs: 300}}`
+3. `pcsx2_gs {action: "field", path: "now.png"}`
+4. `pcsx2_shutdown {all: true}`
+
+and then your game (a game launch on the generated minimal ini has not been
+run since the fork was made game-agnostic; [docs/SETUP.md](docs/SETUP.md#the-base-ini)
+describes the full-ini path with the longer record):
 
 1. `pcsx2_launch {iso: "/path/to/your/game.iso", profile: "/path/to/profile.json"}`
 2. `pcsx2_run {until: {ticks: 600}}`

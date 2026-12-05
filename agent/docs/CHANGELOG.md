@@ -51,6 +51,13 @@ DebugServer's commands and replies did not change. `version.pcsx2_rev` and
   `test_offline.py` 28/28, `test_sessions.py` 35/35, `test_bios.py` 97/97,
   `test_mcp.py` 22/22 (59 tools), the same counts as on the old base. Not run: the three game tests and `v1_smoke.py`
   ([TESTS.md](TESTS.md)).
+- **Docs for a fresh machine.** The clone step names the branch; the Python
+  client goes into `agent/.venv` and the MCP registration examples use that
+  interpreter and pass the BIOS folder and the run lock with `--env`; the
+  quick starts begin with the BIOS-only path the tests cover; SETUP.md says
+  which BIOS files are used, how much disk a session takes and how to clean
+  up; AGENTS.md says that upstream's contribution policy is about upstream,
+  not about work on this fork.
 - **Docs.** The root `README.md` is now the fork's own (upstream's text is no
   longer carried). [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md) gained the list of
   bases, the save-state file's layout, a pre-flight check and the "keep the

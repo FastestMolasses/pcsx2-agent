@@ -26,6 +26,12 @@ All build products go into git-ignored folders (`/build*` is in the root
 `.gitignore`): `build-deps-x64/`, `build-depswork/`, `build-x64/`. Nothing is
 installed system-wide.
 
+Disk space, as measured on the verified platform: the source tree about 130 MB
+plus the repository history, the dependency prefix 142 MB (its build trees are
+larger while the script runs, not measured, and are deleted at the end), the
+emulator build folder about 400 MB (the app inside it 106 MB). Each session
+adds a scratch folder: [SETUP.md](SETUP.md#disk-use-and-cleaning-up).
+
 ## macOS (x86_64, also on Apple Silicon)
 
 On Apple Silicon everything runs natively on the arm64 host; the compiler
@@ -33,12 +39,15 @@ cross-builds x86_64 objects and the resulting app runs under Rosetta 2.
 
 ### 1. Prerequisites
 
-- Xcode with the command-line tools.
-- CMake, Ninja, pkg-config, and `nasm` (FFmpeg's x86 assembly), for example
-  with Homebrew: `brew install cmake ninja pkg-config nasm` (not run for this
-  release: the tools were already present; CMake 4.4.0 and Ninja 1.11.1 were used).
-- Apple Silicon: Rosetta 2 (`softwareupdate --install-rosetta`; already
-  installed on the release machine, so not run here).
+- Xcode with the command-line tools (Xcode 27.2 was used), and git.
+- CMake, Ninja, pkg-config, `nasm` (FFmpeg's x86 assembly) and Python 3.10 or
+  newer, for example with Homebrew:
+  `brew install cmake ninja pkg-config nasm python`. The machine these steps
+  were run on already had the tools, so this line itself was never run there:
+  CMake 4.4.0, Ninja 1.11.1 and Python 3.13 were used. macOS's own
+  `/usr/bin/python3` is 3.9 and too old for the client.
+- Apple Silicon: Rosetta 2 (`softwareupdate --install-rosetta`; it was
+  already installed on that machine, so the command was not run).
 - The **Metal Toolchain**: Xcode 26 and later ship the Metal shader compiler as
   a separate download.
 
@@ -49,14 +58,19 @@ cross-builds x86_64 objects and the resulting app runs under Rosetta 2.
 
   After an Xcode update the component may need downloading again. Without it
   the build stops at the `.metal` files; see "Without the Metal Toolchain".
-- Python 3.10 or newer for the client ([SETUP.md](SETUP.md)).
 
 ### 2. Clone
 
 ```sh
-git clone <this repository's URL> pcsx2-agent
+git clone <URL-OF-THIS-REPOSITORY> pcsx2-agent    # placeholder: use the address you got this page from
 cd pcsx2-agent
+git switch agent-debug                            # the fork's branch; `master` mirrors upstream PCSX2 and has no agent/ folder
 ```
+
+`git switch` does nothing harmful when the clone already starts on
+`agent-debug`. Do you have save states or recordings made with an earlier
+base? Build that base's branch instead (`base/v2.9.114`; "Building an earlier
+base" below).
 
 ### 3. Dependencies (about half an hour, once per base)
 
@@ -145,9 +159,10 @@ export PCSX2_AGENT_SIGN_IDENTITY="<name of a code-signing certificate in your ke
 ninja -C build-x64            # or by hand: sh agent/scripts/sign_app.sh build-x64/pcsx2-qt/PCSX2.app
 ```
 
-(The identity path was used during development; it was not re-run for this
-release. A self-signed code-signing certificate created in Keychain Access is
-enough; signing does not need it to be trusted.)
+(The identity path was used during development. It was not run on the
+current base: the builds recorded on this page are ad-hoc signed. A
+self-signed code-signing certificate created in Keychain Access is enough;
+signing does not need it to be trusted.)
 
 Do not re-sign while an emulator from this bundle runs: macOS may kill a
 process whose signature changed. Take the run lock for rebuilds
@@ -160,13 +175,19 @@ default). It skips the `.metallib` files and makes Automatic, Software and Null
 present through Vulkan (MoltenVK); the Metal renderer cannot start. The
 software renderer's output (the pixels in GS memory, which the agent tools
 read) does not depend on the presentation device. Used during development
-before the toolchain was installed; not re-run for this release.
+before the toolchain was installed; not run on the current base, whose build
+used the Metal Toolchain.
 
 ### Rebuilding
 
 - After an Xcode update every precompiled-header user can fail with
   `PCH file ... built from a different branch`. Delete the `cmake_pch.hxx.pch`
   files under `build-x64` (`find build-x64 -name '*.pch'`) and build again.
+- The revision the build reports (`hello.emulator.rev`, `version.pcsx2_rev`,
+  for example `v2.9.217-8-g4a851add8`) is written when CMake configures, not
+  on every build: after new commits run `cmake -B build-x64 .` and then
+  `ninja -C build-x64` if you want it current. `pcsx2_tag` is empty in fork
+  builds, because the fork's commits sit on top of the upstream tag.
 - While another agent's emulator runs from the bundle, do not relink: the last
   steps (link, `macdeployqt`, signing) write into `PCSX2.app`.
 
@@ -202,7 +223,8 @@ Then point `PCSX2_AGENT_APP` at the built `pcsx2-qt` executable and read
 [SETUP.md](SETUP.md#linux-and-windows-unverified). Known gaps from reading the
 code, not from running it, are listed in [ROADMAP.md](ROADMAP.md). If the build
 fails in `pcsx2/DebugTools/Agent*.cpp` or `DebugServer.cpp`, that is a bug in
-this fork; please report it with the compiler output.
+this fork: open an issue on this fork's repository (not upstream's) with the
+compiler output.
 
 ## Check the build
 

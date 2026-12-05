@@ -95,7 +95,8 @@ meaning outside the emulator version that wrote it.
 |---|---|
 | `pcsx2_table {action:"read"}` and `pcsx2_audio {action:"analyze"}` with relative paths on attached instances | they fail with a `TypeError` instead of resolving the path or naming the problem; give absolute paths |
 | `pcsx2_symbols {action:"build"}` warning about what it could not parse | lines or whole sources in a format it does not recognize are dropped without a message (the reply shows only a per-source count), so a symbol set can be silently incomplete |
-| `sessions reap` and `stop --rm-scratch` keeping a session's captures (or refusing while unsaved captures exist), and removing the BIOS copy on a clean close | removing scratch removes the recordings in it, and every scratch folder keeps a BIOS copy until someone deletes it |
+| `sessions reap` and `stop --rm-scratch` keeping a session's captures (or refusing while unsaved captures exist), removing the BIOS copy on a clean close, and a command that removes closed sessions' leftover folders | removing scratch removes the recordings in it; every scratch folder keeps a BIOS copy; folders of cleanly closed sessions are only listed (`unowned folder`) and must be deleted by hand ([SETUP.md](SETUP.md#disk-use-and-cleaning-up)) |
+| `test_offline.py` removing its own temporary folder | each run leaves a small folder of made-up files in the temp dir, which `sessions list` then reports as unowned |
 | A small open-source homebrew test program built from this repository's own code | the three "game" tests need a commercial disc, so nobody else can run them and they were not re-run for the release |
 | Symbol names in `pcsx2_store` queries | numeric addresses only |
 | A de-swizzle helper for raw GS memory in `pcsx2dbg` | not shipped |

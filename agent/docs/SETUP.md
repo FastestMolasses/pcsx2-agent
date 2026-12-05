@@ -20,6 +20,18 @@ message naming the variable. It may be the BIOS folder of your normal PCSX2
 installation (it is only read), but nothing else of that installation is ever
 used.
 
+What belongs in the folder: the BIOS image itself (a file of 4 to 8 MiB,
+usually `.bin`) and, when your dump has them, its companion files with the
+same name (`.rom1`, `.rom2`, `.nvm`, `.mec`). Every regular file at the top of
+the folder is copied; subfolders are not. Which image boots: the one the base
+ini names in `[Filenames] BIOS` when that file is in the folder; otherwise (and
+always with the generated minimal ini) PCSX2 takes the first file in the
+folder that it recognizes as a PS2 BIOS, in the order the file system lists
+them. So keep one image per folder, or name it in a base ini. The instance's
+`emulator.log` says which one was used (`Using BIOS '...'`). Without an `.nvm`
+file each instance starts with the console's settings unset, as PCSX2 creates
+a fresh one in scratch.
+
 ## 2. Your game
 
 Use a disc image made from a disc you own (PCSX2's guide:
@@ -34,13 +46,21 @@ Each game needs a small **profile** so the tools know where its main loop is:
 
 ## 3. Python client
 
-Python 3.10 or newer. From the repository root:
+Python 3.10 or newer (`python3 --version`; macOS's own `/usr/bin/python3` is
+3.9, so install a newer one first, for example `brew install python`). From
+the repository root, into a virtual environment in `agent/.venv` (a git-ignored
+place):
 
 ```sh
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e agent/python          # package pcsx2dbg; verified in a fresh virtualenv
-python3 agent/tests/test_offline.py  # needs no emulator, a few seconds
+python3 -m venv agent/.venv
+agent/.venv/bin/pip install -e agent/python          # package pcsx2dbg
+agent/.venv/bin/python agent/tests/test_offline.py   # needs no emulator, a few seconds
 ```
+
+Run on the current base with Python 3.13: the install pulls `zstandard` from
+PyPI, and `test_offline.py` passes 28/28 with that interpreter. Use
+`agent/.venv/bin/python` wherever these docs write `python3`, or activate the
+environment (`. agent/.venv/bin/activate`) so that `python3` is that one.
 
 Dependencies: none on Python 3.14+. Older Pythons get `zstandard` (frame stores
 are zstd-compressed). Optional extras: `pip install -e 'agent/python[numpy]'`
@@ -48,7 +68,11 @@ are zstd-compressed). Optional extras: `pip install -e 'agent/python[numpy]'`
 `[windows]` (`psutil`, required on Windows).
 
 The MCP server and the tests also run straight from a checkout without
-installing anything (they add `agent/python` to the import path themselves).
+installing anything (they add `agent/python` to the import path themselves),
+but only with a Python of 3.10 or newer, and on Python older than 3.14
+frame-store queries then need the `zstandard` package or the `zstd`
+command-line tool. Registering the server with the virtual environment's
+interpreter (section 5) avoids both problems.
 
 ## 4. Environment
 
@@ -88,9 +112,9 @@ host input devices, no hotkeys, no patches, no updater, no achievements, null
 audio output, PINE on its own slot).
 
 Without `PCSX2_AGENT_INI` the base is one line (`[UI] SettingsVersion = 1`) and
-every other key takes PCSX2's built-in default. That path is new in this
-release; the BIOS-only suite and the MCP suite pass on it (macOS, 97/97 and
-22/22). It has not been run with a game. For a game, the path with the longer
+every other key takes PCSX2's built-in default. The BIOS-only suite and the
+MCP suite pass on that path on the current base (macOS, 97/97 and 22/22). It
+has not been run with a game. For a game, the path with the longer
 record is a full ini: run the built emulator once by hand on a throw-away data
 folder, finish the first-run wizard, and use the ini it wrote:
 
@@ -107,15 +131,26 @@ replays ([DETERMINISM.md](DETERMINISM.md)).
 
 The server is one file, standard library only, speaking MCP over stdio.
 
-Claude Code, from the repository root (not run for this release, to leave the
-release machine's configuration alone; the server's stdio handshake itself is
-covered by `test_offline.py`):
+Claude Code, from the repository root. The server gets its settings from its
+own environment, so pass them with `--env`: a variable exported in your shell
+does not reach a server the client starts. Use the virtual environment's
+interpreter from section 3:
 
 ```sh
 claude mcp add pcsx2-agent \
   --env PCSX2_AGENT_BIOS_DIR=/path/to/your/bios-folder \
-  -- python3 "$PWD/agent/mcp-server/pcsx2_agent_mcp.py"
+  --env PCSX2_AGENT_LOCK=/path/to/one/shared/pcsx2-agent.lock \
+  -- "$PWD/agent/.venv/bin/python" "$PWD/agent/mcp-server/pcsx2_agent_mcp.py"
 ```
+
+`PCSX2_AGENT_LOCK` is the run lock: everything on the machine that starts an
+emulator (this server, your scripts, the tests, other agents) must name the
+same path, or two of them will run at once. Leave the line out only if nothing
+else sets it either (all then share the default, `<temp dir>/pcsx2-agent.lock`).
+
+(The `claude mcp add` command itself was not run for this page, to leave the
+build machine's configuration alone; the same server started with the virtual
+environment's interpreter passes the stdio handshake in `test_offline.py`.)
 
 Or a project `.mcp.json` (any MCP client that reads this format). Copy
 [`../mcp.example.json`](../mcp.example.json); its paths are relative to the
@@ -127,10 +162,11 @@ path to your checkout:
 {
   "mcpServers": {
     "pcsx2-agent": {
-      "command": "python3",
+      "command": "agent/.venv/bin/python",
       "args": ["agent/mcp-server/pcsx2_agent_mcp.py"],
       "env": {
         "PCSX2_AGENT_BIOS_DIR": "path/to/your/bios-folder",
+        "PCSX2_AGENT_LOCK": "path/to/one/shared/pcsx2-agent.lock",
         "PCSX2_AGENT_PROFILE": "path/to/your/game-profile.json"
       }
     }
@@ -145,15 +181,18 @@ other entry point. Tool reference: [MCP_TOOLS.md](MCP_TOOLS.md).
 ## 6. First-run check
 
 ```sh
+. agent/.venv/bin/activate                     # so that python3 is the environment's
+export PCSX2_AGENT_BIOS_DIR=/path/to/your/bios-folder
 python3 agent/tests/test_offline.py            # profile, symbols, launcher refusals, MCP handshake
-python3 agent/tests/test_sessions.py           # ownership rules, no emulator
+python3 agent/tests/test_sessions.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-sessions-test"   # ownership rules, no emulator
 python3 -m pcsx2dbg.sessions list              # nothing running, lock free
-python3 agent/tests/test_bios.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-test"   # boots your BIOS hidden
+python3 agent/tests/test_bios.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-test"   # boots your BIOS hidden, about 80 s
 ```
 
-All of these were run for this release on macOS (28/28, 35/35, and the BIOS
+All of these were run on the current base on macOS (28/28, 35/35, and the BIOS
 test 97/97). The BIOS test prints `SKIPPED: ...` when the emulator build or
-`PCSX2_AGENT_BIOS_DIR` is missing. A first BIOS-only session by hand:
+`PCSX2_AGENT_BIOS_DIR` is missing. Each `--scratch` folder must not exist yet;
+delete them afterwards (next section). A first BIOS-only session by hand:
 
 ```python
 from pcsx2dbg.launcher import Session, LaunchConfig
@@ -165,6 +204,34 @@ with Session() as s:
 ```
 
 Next: [PROFILES.md](PROFILES.md) for your game, then [AGENT_GUIDE.md](AGENT_GUIDE.md).
+
+## Disk use and cleaning up
+
+Besides the checkout and the builds ([BUILD.md](BUILD.md)), every session
+writes a folder under the scratch base (`PCSX2_AGENT_SCRATCH`, default
+`<temp dir>/pcsx2-agent`; the tests use their `--scratch`). Measured: 50 to
+100 MB for a short BIOS-only session, most of it the emulator's caches and a
+**copy of your BIOS**; a frame-store capture added about 240 KB per frame on
+the BIOS, and a game adds more. A disc image cloned into scratch is removed
+when the session closes; everything else stays, because it may hold recordings
+you want.
+
+Nothing removes these folders for you after a clean close, so remove them
+yourself, and never while something is running:
+
+```sh
+python3 -m pcsx2dbg.sessions list              # live sessions, the lock's holder, and "unowned folder" lines
+python3 -m pcsx2dbg.sessions reap --dry-run    # sessions whose owner died: what a reap would remove
+python3 -m pcsx2dbg.sessions reap              # removes those records and their scratch folders
+```
+
+`list` prints each folder left by a cleanly closed session as `unowned
+folder`. The tools never delete those: copy out what you want to keep
+(captures, tables, states), then delete that one folder by its exact path. Do
+not delete a scratch base wholesale while any session is listed as alive, and
+do not publish a scratch folder (it contains your BIOS and game data,
+[LEGAL.md](LEGAL.md)). A command that does this safely is on the
+[ROADMAP.md](ROADMAP.md).
 
 ## Linux and Windows (unverified)
 
@@ -183,5 +250,6 @@ The launcher has code paths for both; nobody has run them.
 - **Windows**: `pip install psutil` (process ownership checks have no `ps`
   there). The window is started hidden. PINE listens on TCP there, so
   `pine_socket` is reported as none.
-- Both: the "outside `~/Documents`" rule is macOS-only. Please report what
+- Both: the "outside `~/Documents`" rule is macOS-only. If you try either
+  system, open an issue on this fork's repository (not upstream's) saying what
   works and what does not.

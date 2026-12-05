@@ -29,7 +29,7 @@ Nothing about any game is built in.
 2. **Supply your own BIOS**, dumped from your console, as a folder path in
    `PCSX2_AGENT_BIOS_DIR`: [agent/docs/SETUP.md](agent/docs/SETUP.md).
 3. **Install the Python client** (Python 3.10+) and check it without an emulator:
-   `python3 -m venv .venv && .venv/bin/pip install -e agent/python && .venv/bin/python agent/tests/test_offline.py`
+   `python3 -m venv agent/.venv && agent/.venv/bin/pip install -e agent/python && agent/.venv/bin/python agent/tests/test_offline.py`
 4. **Register the MCP server** with that interpreter and your BIOS folder
    (command and `.mcp.json` form: [agent/docs/SETUP.md](agent/docs/SETUP.md#5-mcp-server)).
 5. **First calls**, BIOS only (the tested path): `pcsx2_launch {bios_only: true}`,

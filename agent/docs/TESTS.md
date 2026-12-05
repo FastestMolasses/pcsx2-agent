@@ -63,7 +63,10 @@ control.
 
 ## Running them
 
-From the repository root. Use a fresh scratch folder per run.
+From the repository root. Use a fresh scratch folder per run, and a Python of
+3.10 or newer: where this page writes `python3`, the client's virtual
+environment (`agent/.venv/bin/python`, [SETUP.md](SETUP.md)) is the safe
+choice.
 
 ```sh
 # no emulator needed

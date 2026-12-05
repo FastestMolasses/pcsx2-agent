@@ -76,7 +76,8 @@ message that names the key.
 
 Status of this section: it is written from the tool interfaces and from how the
 values were found for one game during development. The exact call sequences
-below were **not re-run for this release**; treat each as a procedure to adapt.
+below were **not re-run since the fork was made game-agnostic** (they need a
+game); treat each as a procedure to adapt.
 All addresses are placeholders. The outputs (disassembly, memory) are the
 game's own code and data: keep them out of repositories ([LEGAL.md](LEGAL.md)).
 
@@ -129,7 +130,38 @@ main loop's closing branch jumps back to. Otherwise find it with the debugger:
 
 A u32 that increases by 1 per tick proves the tick PC and makes a good first
 table column. With the tick set, dump EE RAM at three consecutive ticks and
-keep the words that went up by one each time:
+keep the words that went up by one each time.
+
+With the MCP tools, write the three dumps (32 MiB each; they land under the
+instance's root folder, the `root` path in the `pcsx2_launch` reply):
+
+```
+pcsx2_mem {action: "read", space: "ee", addr: 0, len: 33554432, path: "ram0.bin"}
+pcsx2_run {until: {ticks: 1}}
+pcsx2_mem {action: "read", space: "ee", addr: 0, len: 33554432, path: "ram1.bin"}
+pcsx2_run {until: {ticks: 1}}
+pcsx2_mem {action: "read", space: "ee", addr: 0, len: 33554432, path: "ram2.bin"}
+```
+
+and compare them with a few lines of Python (standard library only; save as
+`plus_one.py` outside the repository and run
+`python3 plus_one.py <root>/ram0.bin <root>/ram1.bin <root>/ram2.bin`):
+
+```python
+import array, sys
+d = []
+for path in sys.argv[1:4]:
+    words = array.array("I")                      # u32, little-endian on x86-64 and arm64 hosts
+    words.frombytes(open(path, "rb").read())
+    d.append(words)
+hits = [i * 4 for i in range(len(d[0])) if d[1][i] == d[0][i] + 1 and d[2][i] == d[1][i] + 1]
+print([hex(a) for a in hits[:50]])
+```
+
+The same in one Python session instead of the MCP tools, where `inst` and `c`
+come from the launcher as in [SETUP.md](SETUP.md#6-first-run-check)
+(`inst = s.launch("a", LaunchConfig(iso=...))`, `c = inst.client()`) and numpy
+is installed with `agent/.venv/bin/pip install numpy`:
 
 ```python
 import numpy as np
