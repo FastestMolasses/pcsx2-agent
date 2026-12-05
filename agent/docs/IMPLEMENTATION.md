@@ -6,8 +6,9 @@ engine or merge a new upstream PCSX2 into the fork
 read [API.md](API.md), [PROTOCOL_V1.md](PROTOCOL_V1.md), [FORMATS.md](FORMATS.md)
 and [DETERMINISM.md](DETERMINISM.md).
 
-Base: upstream PCSX2 commit `aa7ab4306e269075784c7ac3eb4b45e6e6c53445`
-(v2.9.114), branch `agent-debug`. Platform: built and run only on macOS on
+Base: upstream PCSX2 commit `ed0665a5cbd3166bd9b1b5a4a50d5f7722b7f880`
+(v2.9.217), branch `agent-debug`; earlier bases are listed in
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md). Platform: built and run only on macOS on
 Apple Silicon, as an x86_64 build under Rosetta 2. Linux, Windows and native
 arm64 builds are unverified (see "Breakpoint effectiveness by backend" for why
 arm64 loses most features).
@@ -30,7 +31,7 @@ New files (the engine; GPL-3.0+ like PCSX2):
 | `pcsx2/DebugTools/AgentSymbols.cpp` | Symbol sets, resolve/symbolize, import into the symbol database. |
 
 Upstream files the fork changes (15; the list is what
-`git diff --name-status aa7ab4306e269075784c7ac3eb4b45e6e6c53445 -- pcsx2 pcsx2-qt`
+`git diff --name-status ed0665a5cbd3166bd9b1b5a4a50d5f7722b7f880 -- pcsx2 pcsx2-qt`
 prints). Every edit carries the comment `agent-debug fork` (two one-line edits
 in the recompilers say `Fork:`):
 

@@ -15,12 +15,12 @@ actually built and run.
 | Native arm64 (any OS) | not attempted | not available | the probes, ticks and memory watches live in the x86-64 recompilers |
 
 "Run during development" means: the test suites in [TESTS.md](TESTS.md) passed
-on that platform before the fork was generalized for release. For the release
-itself the tree was rebuilt from scratch with the commands below, and the
-emulator-free tests, the BIOS-only suite and the MCP suite were run on that
-build ([TESTS.md](TESTS.md) has the counts); the tests that need a game were
-not re-run. If you verify another platform, add a
-row and say what you ran ([CONTRIBUTING.md](CONTRIBUTING.md)).
+on that platform before the fork was generalized for release. On the current
+base (PCSX2 v2.9.217) the dependencies and the tree were built from scratch
+with the commands below, and the emulator-free tests, the BIOS-only suite and
+the MCP suite were run on that build ([TESTS.md](TESTS.md) has the counts);
+the tests that need a game were not re-run. If you verify another platform,
+add a row and say what you ran ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 All build products go into git-ignored folders (`/build*` is in the root
 `.gitignore`): `build-deps-x64/`, `build-depswork/`, `build-x64/`. Nothing is
@@ -58,37 +58,47 @@ git clone <this repository's URL> pcsx2-agent
 cd pcsx2-agent
 ```
 
-### 3. Dependencies (about 20 minutes, once)
+### 3. Dependencies (about half an hour, once per base)
 
 ```sh
 mkdir -p build-depswork
 agent/scripts/build_deps_macos_x64.sh "$PWD/build-deps-x64" > build-depswork/deps.log 2>&1
+# to leave cores free: PCSX2_AGENT_DEPS_JOBS=4 nice agent/scripts/build_deps_macos_x64.sh ...
 ```
 
 The wrapper runs upstream's own
 `.github/workflows/scripts/macos/build-dependencies.sh` (the script upstream's
-CI uses for the x86_64 release) with two workarounds, and prints the exact diff
-against upstream's script:
+CI uses for the x86_64 release) with two adjustments, and prints the exact diff
+against upstream's script at the top of its output:
 
-1. A clean `PATH` (Homebrew and the system only), because a broken `xcpretty`
-   elsewhere on the path makes MoltenVK's dependency fetch fail.
-2. MoltenVK's `xcodebuild` calls get `MACOSX_DEPLOYMENT_TARGET=12.0`, because
-   Xcode 27 rejects the project's 11.0. Every other library keeps upstream's
-   setting.
+1. A clean `PATH` (Homebrew and the system only), so that stray tools elsewhere
+   on the path cannot change the build.
+2. Optional: `PCSX2_AGENT_DEPS_JOBS=<n>` sets the number of parallel compile
+   jobs (upstream's script uses every core).
 
-It downloads about 166 MiB of source archives from the projects' official
-hosts (checked against upstream's SHA-256 list) plus about 326 MB of MoltenVK
-git dependencies, and installs about 140 MB of x86_64 libraries (SDL3, FFmpeg,
-Qt 6, MoltenVK, shaderc and the rest of upstream's list) into
-`build-deps-x64/`. Measured during development on an Apple M1 Pro: about 21
-minutes. **Not re-run for this release**: the release build reused a prefix
-this script had produced earlier.
+It downloads about 170 MiB of source archives from the projects' official
+hosts (checked against upstream's SHA-256 list) and installs about 140 MB of
+x86_64 libraries into `build-deps-x64/`: Qt 6.12.1, SDL 3.4.22, FFmpeg 9.0.1,
+MoltenVK 1.4.1, shaderc and the rest of upstream's list. MoltenVK is built
+with CMake, which fetches MoltenVK's own dependencies through CPM and keeps a
+download cache in `~/.cache/CPM` (the one thing the script writes outside the
+checkout). The archives and build trees under `build-depswork/` are deleted at
+the end.
+
+Run for the current base on an Apple M1 Pro (Xcode 27.2, macOS 27.3): 27
+minutes with 4 jobs under `nice`, exit 0. With every core it is quicker
+(about 21 minutes was measured for the previous base's list).
+
+The prefix belongs to the base: upstream raises library versions now and then
+(v2.9.114 used Qt 6.11.2 and SDL 3.4.18), and the emulator's Qt code follows.
+After an upstream update, rebuild the prefix when upstream's script changed
+([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)).
 
 ### 4. Configure and build (a few minutes)
 
-These are the commands the release tree was built with (CMake 4.4.0, Ninja,
-Xcode 27.2 on macOS 27.3; 1053 build steps, about 3.5 minutes with 4 jobs on an
-Apple M1 Pro):
+These are the commands the current base was built with (CMake 4.4.0, Ninja
+1.11.1, Xcode 27.2 on macOS 27.3; 1055 build steps, 4.3 minutes with
+`nice ninja -C build-x64 -j4` on an Apple M1 Pro):
 
 ```sh
 cmake -G Ninja -B build-x64 \
@@ -121,7 +131,7 @@ ninja -C build-x64            # add -j4 to leave cores free
 The build signs the bundle right after `macdeployqt` with
 `agent/scripts/sign_app.sh` (CMake option `PCSX2_AGENT_SIGN_APP`, ON by
 default): **ad-hoc** unless you set `PCSX2_AGENT_SIGN_IDENTITY`. Seen in the
-release build: `sign_app: signed ad-hoc (attempt 1)`, and `codesign -dv` shows
+current base's build: `sign_app: signed ad-hoc (attempt 1)`, and `codesign -dv` shows
 `Signature=adhoc`. The script never fails the build.
 
 Every ad-hoc signature is a new code identity, so macOS asks again for folder
@@ -159,6 +169,25 @@ before the toolchain was installed; not re-run for this release.
   files under `build-x64` (`find build-x64 -name '*.pch'`) and build again.
 - While another agent's emulator runs from the bundle, do not relink: the last
   steps (link, `macdeployqt`, signing) write into `PCSX2.app`.
+
+## Building an earlier base
+
+A save state loads only in a build of the base that wrote it
+([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md), "Bases so far"), so each earlier base
+is kept as a branch, for example `base/v2.9.114`. To build one next to the
+current tree, use a second working tree and that branch's own copy of this
+page (its dependency list differs):
+
+```sh
+git worktree add ../pcsx2-agent-v2.9.114 base/v2.9.114
+cd ../pcsx2-agent-v2.9.114
+# then steps 3 and 4 as agent/docs/BUILD.md in that tree says
+```
+
+Point `PCSX2_AGENT_APP` at the resulting `PCSX2.app` when you need the old
+base. These commands were not run in this form: the build of `base/v2.9.114`
+that exists was made in the main tree before the update and its build folder
+was moved aside ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md), section 6).
 
 ## Linux and Windows (unverified)
 

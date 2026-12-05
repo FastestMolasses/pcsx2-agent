@@ -5,6 +5,58 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## Unreleased: upstream update to PCSX2 v2.9.217 (old save states do not load)
+
+The fork moved from upstream `aa7ab4306e` (PCSX2 v2.9.114, 2026-10-08) to
+upstream `ed0665a5cb` (PCSX2 v2.9.217, 2026-12-05): 206 upstream commits. The
+fork's commits were replayed on the new base without a conflict; the fifteen
+hooked files and every hook were checked against
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md). `server_version` stays 0.5.0: the
+DebugServer's commands and replies did not change. `version.pcsx2_rev` and
+`hello.emulator.rev` (`v2.9.217-<n>-g<hash>`) tell the two bases apart.
+
+- **Save-state version: changed, `0x9A590000` to `0x9A5D0000`** (four upstream
+  bumps: the pad type numbering, the PS1 CD-ROM struct, the VU registers, the
+  FPU registers; [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md) describes each). **Save
+  states, checkpoints on disk, state keyframes in frame stores and recordings
+  that start from a state, when made before this update, load only with a
+  build of branch `base/v2.9.114`**, which keeps the fork on the old base. The
+  new build refuses them with `save state version 0x... is not loadable by
+  this build`. Frame stores' page data, fields and inputs stay readable
+  offline. `AgentDebugExact.bin` is unchanged (its own version, still 3).
+- **Emulation changed upstream** in the same range (EE and VU flag and
+  rounding cases, an unaligned load in the EE recompiler, memory breakpoints
+  in the IOP recompiler, bounds checks in the CD-ROM, VIF and memory-card
+  code, a DualShock 1 pad type). The fork adds nothing to these, but an input
+  recording made on the old base is not guaranteed to replay tick for tick on
+  the new one. Re-record on the new base, or keep using a build of
+  `base/v2.9.114` for old material.
+- **Engine adaptation (one place).** Upstream replaced the 32-entry FPU
+  control-register array with the single `fcr31`. The EE register block
+  (`regs`, frame stores, tables) keeps its layout: the FCR0 slot at 0x330 now
+  comes from upstream's `FPU_REVISION` constant (the same value, 0x2E30) and
+  the FCR31 slot at 0x334 from `fpuRegs.fcr31`.
+- **v1 `read_registers`, category `FCR` (upstream's change, passed through):**
+  entries 1 to 15 now read as the revision and 16 to 30 as FCR31; they used to
+  read 0. Entries 0 and 31 are as before.
+- **Dependencies.** Upstream's macOS script now builds Qt 6.12.1 (was 6.11.2)
+  and SDL 3.4.22 (was 3.4.18), and builds MoltenVK with CMake instead of
+  `xcodebuild`. `agent/scripts/build_deps_macos_x64.sh` follows: its MoltenVK
+  deployment-target workaround is gone with the `xcodebuild` calls it patched,
+  and `PCSX2_AGENT_DEPS_JOBS=<n>` limits the compile jobs. A prefix built for
+  the old base cannot build the new one, and the other way round
+  ([BUILD.md](BUILD.md)).
+- **Verified on the new base** (macOS on Apple Silicon, x86_64 build under
+  Rosetta 2): the dependency prefix and the emulator built from scratch;
+  `test_offline.py` 28/28, `test_sessions.py` 35/35, `test_bios.py` 97/97,
+  `test_mcp.py` 22/22 (59 tools), the same counts as on the old base. Not run: the three game tests and `v1_smoke.py`
+  ([TESTS.md](TESTS.md)).
+- **Docs.** The root `README.md` is now the fork's own (upstream's text is no
+  longer carried). [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md) gained the list of
+  bases, the save-state file's layout, a pre-flight check and the "keep the
+  old state as a branch" step; [ROADMAP.md](ROADMAP.md) gained "States and
+  recordings across emulator versions".
+
 ## Unreleased: generalization for public release (breaking)
 
 The fork was written for one project on one machine. This change removes

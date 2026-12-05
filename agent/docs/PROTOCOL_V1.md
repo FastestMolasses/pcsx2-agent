@@ -120,7 +120,7 @@ unrelated to the v1 `step` (one instruction).
 ```
 {"cmd":"version"}
 {"ok":true,"server":"pcsx2-agentdebug","server_version":"0.5.0","protocol":1,
- "pcsx2_tag":"v2.9.114","pcsx2_rev":"...","pcsx2_hash":"...","pcsx2_date":"...",
+ "pcsx2_tag":"v2.9.217","pcsx2_rev":"...","pcsx2_hash":"...","pcsx2_date":"...",
  "arch":"x86_64","build_type":"Release"}
 ```
 

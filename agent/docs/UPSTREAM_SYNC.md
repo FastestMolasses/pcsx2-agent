@@ -6,14 +6,92 @@ each hook, rebuild, test. It names emulator files and functions;
 [IMPLEMENTATION.md](IMPLEMENTATION.md) explains what each one does.
 
 - Fork branch: `agent-debug`.
-- Current base: upstream commit `aa7ab4306e269075784c7ac3eb4b45e6e6c53445`
-  (PCSX2 v2.9.114).
+- Current base: upstream commit `ed0665a5cbd3166bd9b1b5a4a50d5f7722b7f880`
+  (PCSX2 v2.9.217, 2026-12-05), save-state version `0x9A5D0000`.
 - Upstream: `https://github.com/PCSX2/pcsx2.git`, branch `master`.
+- `README.md` at the root is the fork's own file, not upstream's: when a merge
+  or rebase conflicts in it, keep ours.
+
+## Bases so far
+
+A save state loads only in a build with the save-state version that wrote it
+(`g_SaveVersion`, section 5), so each earlier base stays reachable as a branch.
+
+| Base | Upstream commit | Save-state version | Branch that keeps the fork on it |
+|---|---|---|---|
+| PCSX2 v2.9.114 (2026-10-08) | `aa7ab4306e269075784c7ac3eb4b45e6e6c53445` | `0x9A590000` | `base/v2.9.114` |
+| PCSX2 v2.9.217 (2026-12-05) | `ed0665a5cbd3166bd9b1b5a4a50d5f7722b7f880` | `0x9A5D0000` | `agent-debug` |
+
+**The move from v2.9.114 to v2.9.217 changed the save-state version**
+(`0x9A590000` to `0x9A5D0000`, four upstream bumps). Save states, checkpoints
+written to disk, the state keyframes inside frame stores and recordings that
+start from a state, when made before this update, load only with a build of
+branch `base/v2.9.114`. The new build refuses them. Upstream also fixed
+emulation details in that range (EE and VU flag and rounding cases, an
+unaligned-load case in the EE recompiler, the IOP recompiler's memory
+breakpoints), so an input recording from a cold boot made on the old base is
+not guaranteed to replay tick for tick on the new one either. Make new
+recordings and states with the new build; keep the old ones with a build of
+`base/v2.9.114` ([BUILD.md](BUILD.md), "Building an earlier base").
 
 **Do not send anything upstream from an agent.** Upstream's `AGENTS.md`
 forbids automated posting on GitHub (pull requests, issues, comments) and
 publishing AI-generated descriptions there. Fetch from upstream; push only to
 your own fork.
+
+## The save-state file, and what the bumps from v2.9.114 to v2.9.217 changed
+
+How a state is organized (`pcsx2/SaveState.cpp`), so that the cost of loading
+an older one can be judged:
+
+- A state (`.p2s`, a checkpoint, a state keyframe in a frame store) is a zip
+  archive. Entry `PCSX2 Savestate Version.id` holds `g_SaveVersion` (a `u32`,
+  from `pcsx2/SaveState.h`) and the PCSX2 version string. `CheckVersion`
+  refuses the whole archive when the stored value is newer than the build's or
+  its upper 16 bits differ. Upstream only ever raises the upper 16 bits (the
+  commits are tagged `[SAVEVERSION+]`), so in practice every bump refuses every
+  older state. There is one version for the whole archive: no entry carries its
+  own, and upstream keeps no code that reads an older layout.
+- `PCSX2 Internal Structures.dat` is one unstructured byte stream written by
+  `SaveStateBase::FreezeInternals`: raw copies of C++ structs and variables in a
+  fixed order, with a few 32-byte text tags between groups (`BIOS`, `cpuRegs`,
+  `Cycles`, `EE-Subsystems`, `IOP-Subsystems`, and tags inside the subsystems)
+  that are checked on load. It holds the EE, IOP and FPU registers, the TLB,
+  the event cycles, then the counters, GS registers, VU registers, VIF, SIF,
+  IPU, GIF, scratchpad DMA and MTVU state, then the IOP counters, SIO and
+  multitap state, the PS1 CD-ROM, the DVD drive, DECI2, input recording and
+  file handles. A struct that grows or shrinks by one byte moves everything
+  after it; the stream has no lengths or offsets.
+- One entry per memory block, raw: `eeMemory.bin`, `iopMemory.bin`,
+  `eeHwRegs.bin`, `iopHwRegs.bin`, `Scratchpad.bin`, `vu0Memory.bin`,
+  `vu1Memory.bin`, `vu0MicroMem.bin`, `vu1MicroMem.bin`. Their layout is the
+  console's, not the emulator's.
+- One entry per plug-in style component, each its own serializer: `SPU2.bin`,
+  `USB.bin`, `PAD.bin`, `GS.bin`, `Achievements.bin`; plus `Screenshot.png`.
+- The fork adds one optional entry, `AgentDebugExact.bin`, listed right after
+  `SPU2.bin`: a magic number, its **own** version (1 to 3; older ones still
+  load), the SPU2 voices' decoded sample blocks, the input the pads held and
+  the memory cards' seat. Its presence makes a load exact
+  (`g_AgentDebugExactLoad`). The fork does not touch `g_SaveVersion` or the
+  version check, and upstream ignores the entry.
+
+The four bumps between the two bases, in order:
+
+| Version | Upstream commit | What changed in the saved data |
+|---|---|---|
+| `0x9A5A` | `d69c14fde` "Core: Bump savestate version" (with the DualShock 1 pad, `b04b04906`) | `PAD.bin`: a new pad type was inserted into the `ControllerType` enum before DualShock 2, and the entry stores that enum as one byte per port. Same size and field order; the **meaning of a value** changed (1 was DualShock 2 and is now DualShock 1, and every later type moved up by one). A new serializer exists for the new type; the DualShock 2 block itself did not change |
+| `0x9A5B` | `174fc2531` "CDVD: Address unchecked transfer accesses" | Internal Structures, PS1 CD-ROM struct (`cdr`): a new `u32 TransferRemaining` was carved out of the struct's reserved tail (`Unused` shrank by 4 bytes). Total size and every other offset are unchanged; an old state has zero there, and upstream's own load code already recomputes the field from the saved mode and transfer pointer |
+| `0x9A5C` | `222285122` "VU: Change back nextBlockCycles to 32bit" | Internal Structures, VU registers (written field by field in `vuMicroFreeze`): `nextBlockCycles` went from 8 bytes to 4, once for VU0 and once for VU1. Everything after each one moves up by 4 bytes. The value is a small offset, so the old 8-byte value converts without loss |
+| `0x9A5D` | `a8ef87f27` "Core: Remove FP control registers that don't exist" | Internal Structures, FPU register struct (`fpuRegs`, in the `cpuRegs` group): the 32-entry control-register array became the single `fcr31`. The struct is 124 bytes shorter and everything after it moves up. Only entry 31 was ever live (entry 0 was the constant revision), so nothing is lost |
+
+All four are mechanical: one changed meaning, one field in reserved space, one
+field narrowed, one array reduced to its live element. None needs information
+an old state does not have. What a version-tolerant loader costs is not these
+four rewrites but finding the byte offsets inside the unstructured stream (they
+depend on everything written before them) and proving the result
+([ROADMAP.md](ROADMAP.md), "States and recordings across emulator versions").
+The same range also changed emulation code without changing the layout, which
+no state conversion can undo; see "Bases so far".
 
 ## 1. Fetch
 
@@ -22,20 +100,40 @@ your own fork.
 git remote add upstream https://github.com/PCSX2/pcsx2.git
 git remote set-url --push upstream no-push://disabled      # fetch only
 
-git fetch upstream
+git fetch upstream master
+git fetch upstream --tags                                   # the version tags (v2.9.N)
 git merge-base agent-debug upstream/master                 # the current base
 git log --oneline agent-debug..upstream/master | wc -l     # how far behind
+git describe --tags upstream/master                        # the new version
 ```
 
 If your clone already has upstream under another remote name (for example
-`origin`), use that name instead.
+`origin`), use that name instead. If you keep a local `master` that mirrors
+upstream, fast-forward it (`git branch -f master upstream/master` while on
+`agent-debug`) and use `master` below.
+
+Before changing anything, look at what the update brings, because two answers
+decide how much work it is:
+
+```sh
+OLD=$(git merge-base agent-debug upstream/master)
+git diff $OLD upstream/master -- pcsx2/SaveState.h | grep g_SaveVersion      # save-state version changed?
+git diff --stat $OLD upstream/master -- .github/workflows/scripts/macos cmake/SearchForStuff.cmake   # dependencies changed?
+git diff --stat $OLD upstream/master -- pcsx2/VMManager.cpp pcsx2/R5900.cpp pcsx2/R3000A.cpp \
+    pcsx2/x86/ix86-32/iR5900.cpp pcsx2/x86/iR3000A.cpp pcsx2/SaveState.cpp pcsx2/SaveState.h \
+    pcsx2/Counters.cpp pcsx2/IopCounters.cpp pcsx2/SPU2/spu2.cpp \
+    pcsx2/GS/Renderers/Common/GSRenderer.cpp pcsx2/GS/GSUtil.cpp pcsx2/CMakeLists.txt \
+    pcsx2-qt/QtHost.cpp pcsx2-qt/MainWindow.cpp AGENTS.md README.md      # which hooked files upstream touched
+```
 
 ## 2. Merge or rebase
 
 Before you start, make sure the working tree is clean and no emulator from
-this checkout's build is running.
+this checkout's build is running. Then keep the current state reachable: it is
+the only source that can build an emulator for states made on the old base.
 
 ```sh
+git branch base/v<old version> agent-debug     # for example base/v2.9.114; add a row to "Bases so far"
 git switch agent-debug
 
 # either: keep history, one merge commit (best for a published branch)
@@ -91,8 +189,12 @@ named function and still means the same:
 The "marked edits" column is the number of lines the second command prints
 for that file at the current base; a different number after a merge means an
 edit was lost or duplicated. Outside the emulator tree the fork also adds a
-short note at the top of upstream's `AGENTS.md`; re-apply it if upstream
-rewrites that file.
+short note at the top of upstream's `AGENTS.md` (re-apply it if upstream
+rewrites that file) and replaces upstream's `README.md` with its own (keep
+ours; upstream's text is not carried). A rebase or merge that applies without
+a conflict proves nothing about the hooks: still run the three commands and
+read each hook in its function (`git grep -n -p` prints the enclosing function
+with each match).
 
 ## 4. Check the upstream APIs the engine calls
 
@@ -104,7 +206,14 @@ the same:
   ChangeMemCheckInstrumentation, GetBreakpoints, GetMemChecks, SetSkipFirst,
   Get/SetBreakpointTriggered, GetNumMemchecks), `MemCheck::totalHits`,
   `DebugInterface`, `MipsStackWalk::Walk`.
-- Input and cards: `PadBase::SetRawPressureButton` / `SetRawAnalogs` /
+- Register files copied into the register blocks (`FillEERegBlock` and its
+  IOP counterpart in `AgentCore.cpp`): `cpuRegs`, `fpuRegs`, `vuRegs`,
+  `psxRegs`. The block layout is part of the protocol; when upstream changes a
+  struct, change the copy, not the layout. (v2.9.217 replaced
+  `fpuRegs.fprc[32]` with `fpuRegs.fcr31`; the block's FCR0 slot now holds the
+  constant `FPU_REVISION`, the value the array held.)
+- Input and cards: `Pad::ControllerType::DualShock2` (the engine drives only
+  that pad type), `PadBase::SetRawPressureButton` / `SetRawAnalogs` /
   `GetRawInput` / `GetButtons`; `mcds[port][slot]` with `_mcd::term` and
   `autoEjectTicks`, `Terminator::READY` / `NOT_READY`, `FileMcd_IsPresent`,
   `FileMcd_GetCRC`, `sioConvertPortAndSlotToPad`, and the order of
@@ -165,9 +274,17 @@ the same:
 
 Follow [BUILD.md](BUILD.md).
 
-- Rebuild the dependencies only if upstream changed its dependency scripts
-  (`git diff ORIG_HEAD -- .github/workflows/scripts`); the fork's
-  `agent/scripts/build_deps_macos_x64.sh` wraps upstream's macOS script.
+- Rebuild the dependencies if upstream changed its dependency script (the
+  third command in section 1; library versions are the variables at the top of
+  `.github/workflows/scripts/macos/build-dependencies.sh`). The fork's
+  `agent/scripts/build_deps_macos_x64.sh` wraps that script by editing lines of
+  it, and prints the difference: read that output, because an edit whose line
+  upstream rewrote is dropped without an error. Build the new prefix into a
+  new folder or after moving the old one aside; an earlier base needs the
+  prefix it was built with.
+- Keep the old build: move `build-x64` aside (for example to
+  `build-x64-base-v2.9.114`) rather than building over it. The app inside
+  still runs from the new place and is the quickest way to load an old state.
 - Reconfigure and rebuild the emulator. After a compiler update, delete the
   precompiled headers in the build folder first.
 - Do not rebuild or re-sign the app while an emulator from that build folder
@@ -193,8 +310,11 @@ A test that prints `SKIPPED` has proved nothing: supply its inputs.
 ## 8. Record the result
 
 - Update the base commit and PCSX2 version wherever they are cited
-  (`git grep -n aa7ab4306 -- agent AGENTS.md`), including the top of this page
-  and [IMPLEMENTATION.md](IMPLEMENTATION.md).
+  (`git grep -n "ed0665a5c\|2\.9\.217" -- agent AGENTS.md README.md`),
+  including the top of this page, "Bases so far" and
+  [IMPLEMENTATION.md](IMPLEMENTATION.md).
+- Record what was built and which tests ran on the new base, with counts
+  ([BUILD.md](BUILD.md), [TESTS.md](TESTS.md), the root `README.md`).
 - Add a [CHANGELOG.md](CHANGELOG.md) entry: the new base, a save-version
   change if there was one, and anything whose behaviour changed. Raise
   `DebugServer::SERVER_VERSION` (`pcsx2/DebugTools/DebugServer.h`) when

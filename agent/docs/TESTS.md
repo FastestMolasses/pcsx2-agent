@@ -140,11 +140,26 @@ to 773 MB with the fix); and with the pad restore disabled, 4 of the 5
 pad-across-loads checks fail.
 
 These results predate the generalization for public release
-([CHANGELOG.md](CHANGELOG.md), "Unreleased"): the game tests now take their
-game knowledge from a profile, and `test_offline.py` is new. Re-run on the
-release tree (macOS on Apple Silicon, x86_64 build under Rosetta 2, no
-`PCSX2_AGENT_INI`, so the generated minimal ini): `test_bios.py` 97/97,
-`test_mcp.py` 22/22, `test_offline.py` 28/28, `test_sessions.py` 35/35. The game
-tests (`test_game.py`, `test_step.py`, `test_restore.py`) and `v1_smoke.py`
-were not re-run after the generalization. Rerun everything on your own setup
-rather than relying on this table.
+([CHANGELOG.md](CHANGELOG.md), "Unreleased"), and they were measured on the
+previous base (PCSX2 v2.9.114): the game tests now take their game knowledge
+from a profile, and `test_offline.py` is new.
+
+**On the current base (PCSX2 v2.9.217)**, with the dependencies and the
+emulator built from scratch (macOS on Apple Silicon, x86_64 build under
+Rosetta 2, no `PCSX2_AGENT_INI`, so the generated minimal ini):
+
+| Test | Result | Time |
+|---|---|---|
+| `test_offline.py` | 28/28 | under 1 s |
+| `test_sessions.py` | 35/35 | 3 s |
+| `test_bios.py` | 97/97 | 78 s |
+| `test_mcp.py` | 22/22 | 9 to 11 s |
+
+The same four gave the same counts on the previous base. **Not run on the
+current base**: `test_game.py`, `test_step.py`, `test_restore.py` (they need a
+game; they were last run before the generalization, on the previous base) and
+`v1_smoke.py`. The determinism properties those three prove are therefore
+unverified on v2.9.217, and upstream changed recompiler and VU code in
+between ([CHANGELOG.md](CHANGELOG.md)): run them with your own game before
+you rely on exact replay. Rerun everything on your own setup rather than
+relying on these tables.

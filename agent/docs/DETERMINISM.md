@@ -4,7 +4,9 @@ What you can rely on when you compare runs, rewind, or observe. Every statement
 here comes from a test in `agent/tests/` ([TESTS.md](TESTS.md)). The numbers
 were measured on one machine (Apple M1 Pro, macOS, the x86_64 build with its
 recompilers under Rosetta 2, base PCSX2 v2.9.114), with the software renderer
-unless noted, on the PS2 BIOS and on one commercial game. They are evidence,
+unless noted, on the PS2 BIOS and on one commercial game. The fork has since
+moved to PCSX2 v2.9.217; the BIOS tests were re-run there, the game tests were
+not ([TESTS.md](TESTS.md)). They are evidence,
 not a guarantee for every game: rerun the game tests with your own game and
 profile before you rely on a property.
 

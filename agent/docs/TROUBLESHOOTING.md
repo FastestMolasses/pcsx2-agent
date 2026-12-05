@@ -62,7 +62,7 @@ and the instance's own log: `emulator.log` in the instance's scratch folder
 | `path is outside the write root (...)`, `path escapes the write root through a link`, `path is an existing symbolic link` | an absolute path elsewhere, `..`, or a link | use paths relative to the instance root |
 | `dir exists and is not empty` on `capture_start` | a capture never writes into an existing recording | choose a new `dir` |
 | `slot-based saves are refused ...` | `pcsx2_state` was called with `slot` | save by `path` |
-| `save state version 0x... is not loadable by this build (0x...)` | the state was saved by another PCSX2 version | regenerate the state with this build; a state loads only in the version family that saved it |
+| `save state version 0x... is not loadable by this build (0x...)` | the state was saved by another PCSX2 version | regenerate the state with this build, or load it with a build of the base that saved it: states made before the move to PCSX2 v2.9.217 need branch `base/v2.9.114` ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md), "Bases so far") |
 | `state_load` reply has `warning` | the VM never booted the game (halted in the BIOS) | launch with `statefile`, or let the game start before loading |
 | A state load hangs on macOS | the state file is under `~/Documents` (only the launch-time `statefile` is copied into scratch) | copy the file outside `~/Documents` first |
 | `restore_frame` replies `verified: false` | the store was captured with an external write that the replay cannot repeat, by a different build or different launch options, or the instance loaded the keyframe without having booted the game | check `first_mismatch_frame` and `mismatch_regions`; capture and restore in instances launched the same way |
