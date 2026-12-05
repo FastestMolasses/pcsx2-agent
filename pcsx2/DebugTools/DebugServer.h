@@ -19,6 +19,7 @@
 #pragma once
 
 #include "AgentVersion.h" // generated at configure time from agent/python/pcsx2dbg/_version.py
+#include "common/Pcsx2Types.h" // u8, u32: this header must not rely on a precompiled header
 
 #include <string>
 

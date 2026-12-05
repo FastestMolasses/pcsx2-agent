@@ -24,6 +24,8 @@
 
 namespace AgentJson
 {
+	struct Member; // an object's key and value; defined after Value
+
 	struct Value
 	{
 		enum Type : u8
@@ -44,7 +46,7 @@ namespace AgentJson
 		double d = 0.0;
 		std::string s;
 		std::vector<Value> a;
-		std::vector<std::pair<std::string, Value>> o;
+		std::vector<Member> o;
 
 		bool isNull() const { return type == Null; }
 		bool isObject() const { return type == Object; }
@@ -53,17 +55,7 @@ namespace AgentJson
 		bool isNumber() const { return type == Number; }
 		bool isBool() const { return type == Bool; }
 
-		const Value* get(std::string_view key) const
-		{
-			if (type != Object)
-				return nullptr;
-			for (const auto& kv : o)
-			{
-				if (kv.first == key)
-					return &kv.second;
-			}
-			return nullptr;
-		}
+		const Value* get(std::string_view key) const; // defined after Member
 		bool has(std::string_view key) const { return get(key) != nullptr; }
 
 		// Numeric coercion: numbers, "0x.." hex strings and decimal strings.
@@ -126,6 +118,34 @@ namespace AgentJson
 			return false;
 		}
 	};
+
+	// Not std::pair<std::string, Value>: while libstdc++ instantiates that pair it
+	// asks whether Value is default-constructible, which needs Value's destructor,
+	// which needs the pair to be complete (an error with GCC's standard library;
+	// libc++ accepts it). A plain struct with the same member names has no such loop.
+	struct Member
+	{
+		std::string first;
+		Value second;
+
+		Member(std::string key, Value value)
+			: first(std::move(key))
+			, second(std::move(value))
+		{
+		}
+	};
+
+	inline const Value* Value::get(std::string_view key) const
+	{
+		if (type != Object)
+			return nullptr;
+		for (const Member& kv : o)
+		{
+			if (kv.first == key)
+				return &kv.second;
+		}
+		return nullptr;
+	}
 
 	class Parser
 	{
