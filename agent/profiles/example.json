@@ -2,6 +2,7 @@
   "schema": "pcsx2-agent-profile/1",
   "name": "Example Game (every value here is made up; copy this file and replace them)",
   "serial": "SLUS-00000",
+  "crc": "0x12345678",
   "tick": { "pc": "0x00100000", "cpu": "ee" },
   "memory": {
     "loop_counter":  { "addr": "0x00200000", "len": 4, "note": "u32 the game adds 1 to once per main-loop pass" },
@@ -14,5 +15,6 @@
     { "path": "symbols/main.sym", "tag": "main" },
     { "path": "symbols/module3.sym", "tag": "module3", "when": { "addr": "0x00200030", "value": 3, "size": 4 } }
   ],
+  "timing": { "probe_blocks": "whole" },
   "extra": { "state_prefix": "SLUS-00000", "note": "keys here belong to your project; the fork's tools ignore them" }
 }

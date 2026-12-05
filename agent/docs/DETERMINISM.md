@@ -6,15 +6,22 @@ it, its units and what is still untested is [EXACTNESS.md](EXACTNESS.md):
 where this page and the ledger differ, the ledger is right. Most statements
 here come from a test in `agent/tests/` ([TESTS.md](TESTS.md)); some figures
 (frame counts, the four-process replay, runs on older versions) were hand
-runs, and the ledger says which. The numbers
-were measured on one machine (Apple M1 Pro, macOS, the x86_64 build with its
-recompilers under Rosetta 2, base PCSX2 v2.9.114), with the software renderer
-unless noted, on the PS2 BIOS and on one commercial game. The fork has since
-moved to PCSX2 v2.9.217; the BIOS and game tests were re-run there
-([TESTS.md](TESTS.md)); the 0.8.0 statements were measured there, on the
-fork's test program and on one commercial game. They are evidence,
-not a guarantee for every game: rerun the game tests with your own game and
-profile before you rely on a property.
+runs, and the ledger says which. Everything
+was measured on one machine (Apple M1 Pro, macOS, the x86_64 build with its
+recompilers under Rosetta 2), with the software renderer unless noted, on the
+PS2 BIOS and on one commercial game (0.8.0 also on the fork's test program).
+The fork has had two upstream bases, so each section says where its numbers
+come from:
+
+| Section | Numbers measured on | Re-run since |
+|---|---|---|
+| Canonical block shapes | engine 0.4.0, base PCSX2 v2.9.114 | the tests behind it (`test_restore.py`, `test_game.py`) pass on v2.9.217 at every version since 0.6.0; the cycle figures were not re-measured |
+| Whole probe blocks | engine 0.8.0, base PCSX2 v2.9.217 | `test_observer.py` at each later version |
+| Exact / Perturbing tables | base PCSX2 v2.9.114 (engine 0.5.0 or earlier); a row that names a later version was measured with that version on v2.9.217 | the game and BIOS tests on v2.9.217 ([TESTS.md](TESTS.md#reference-results)); pass or fail, figures not re-measured |
+| Fork fixes that make save states exact | base PCSX2 v2.9.114 (engine 0.5.0 or earlier) | `test_game.py`, `test_restore.py`, `test_bios.py` on v2.9.217 |
+
+They are evidence, not a guarantee for every game: rerun the game tests with
+your own game and profile before you rely on a property.
 
 ## The model in one paragraph
 
@@ -171,9 +178,9 @@ as upstream compiles them and still split blocks while armed.
 | Halting at any stop probe (EE or IOP) against not halting, same probes armed | identical at every vsync, also at a PC a path runs through (`test_observer.py`) |
 | Inline probes (`count`, `log`, table triggers) | 1,200 armed on function entries: hash log identical to the free run over 600 frames, speed unchanged (237 vs 238 vsyncs/s); 0.8.0: 6 on the test program (59 million hits in 60 vsyncs) and one on a game: every vsync's ee_cycle, iop_cycle and hash equal the unarmed run |
 | Captures without state keyframes (`state_every: 0`), with contents and fields | identical to the free run over 600 frames |
-| Watch tables, audio tap, GS reads (software renderer), memory reads including the hardware-register arrays, status queries; at every stop and from a second client while running (0.9.0) | each on against off from one checkpoint: every vsync's ee_cycle, iop_cycle and all-region hash, and at the end every save-state entry and GS local memory (`test_exactness.py`) |
-| A run with no stop inside against the same run stopped and hashed at every vsync (0.9.0) | the end record and the whole end state are equal: the stepping in every other test is itself neutral (`test_exactness.py`) |
-| Captures, with state keyframes too; saves that are never restored; `restore_frame` then on; presentation on; symbols; a GS dump; `halt` at random host times (0.9.0) | as above (`test_exactness.py`) |
+| Watch tables, audio tap, GS reads (software renderer), memory reads including the hardware-register arrays, status queries; at every stop and from a second client while running (0.10.0) | each on against off from one checkpoint: every vsync's ee_cycle, iop_cycle and all-region hash, and at the end every save-state entry and GS local memory (`test_exactness.py`) |
+| A run with no stop inside against the same run stopped and hashed at every vsync (0.10.0) | the end record and the whole end state are equal: the stepping in every other test is itself neutral (`test_exactness.py`) |
+| Captures, with state keyframes too; saves that are never restored; `restore_frame` then on; presentation on; symbols; a GS dump; `halt` at random host times (0.10.0) | as above (`test_exactness.py`) |
 | Replay from a state saved by this fork (including the pad it was saved with) | live run vs loaded state: byte-identical over 120 frames (BIOS, MTVU on and off) and 240 frames (game); 4 separate processes replaying one state file: identical; `restore_frame` verified at 8 random frames |
 | Same checkpoint, same run, twice | identical over 600 frames |
 | Closed-loop pad stepping, `step_ticks` (0.3.0) or `pad_set` sent while paused + `run {ticks:1}` | 600 gameplay ticks with a pad script from one fork state: 6 `step_ticks` runs (3 idle, 3 under 10 `yes` processes, host load average up to 38) and 2 `pad_set` + `run` runs: every per-tick ee_cycle, iop_cycle, vsync and region hash identical (`test_step.py`). The pad set while paused reaches the controller at the next vsync start; `step_ticks` refuses a running VM, so it cannot land a vsync early or late |
@@ -186,7 +193,7 @@ as upstream compiles them and still split blocks while armed.
 | Stop probes (`kind: stop`, `run {until:{pc}}` targets, the tick) at a PC that some path **runs through** | that path ends a block there (different cycle rounding; on the EE an extra event test after more than 6 instructions). Nothing else: since 0.8.0 a stop probe at a PC reached only by branches has no effect (section above). The same in every run with the same probes, halting or not | pick branch targets (loop tops, function entries); otherwise arm the same stop probes in the runs you compare. Recordings say which were armed (`run.json` `stop_probes`) |
 | Split probe blocks (`probe_blocks: split`, every version before 0.8.0) | every armed EE stop probe splits the block at its PC, also at a branch target (test program: 4 cycles at the first vsync) | only to replay recordings made that way |
 | v1 breakpoints (`set_breakpoint`) | compiled as upstream does: the PC is a one-instruction block while the breakpoint exists | use probes; remove breakpoints before a run you compare |
-| Memwatches (and v1 memchecks) | while any is armed every memory instruction compiles as its own block, and every access is checked: slower, and event timing changes (measured, 0.9.0: a log-only watch on 16 bytes that are never written moved ee_cycle by 2 on the test program and by 5 on one game at the first vsync) | arm for short windows; `stop:false` keeps it running |
+| Memwatches (and v1 memchecks) | while any is armed every memory instruction compiles as its own block, and every access is checked: slower, and event timing changes (measured, 0.10.0: a log-only watch on 16 bytes that are never written moved ee_cycle by 2 on the test program and by 5 on one game at the first vsync) | arm for short windows; `stop:false` keeps it running |
 | Arming/disarming a stop probe or memwatch in the middle of a run | the block shapes around its PCs change from then on (the cache drop itself is timing-neutral since 0.4.0) | for exact A/B comparisons, arm the same probes at the same point in both runs, or start both from the same `checkpoint_restore`/`state_load` and arm right after it, as the tests do |
 | v1 `pause` from a client while running | lands at the next vsync boundary (exact) | fine |
 | A breakpoint halt in the middle of a block (v1 breakpoints are compiled as block starts, so this does not occur with v1/v2 tools) | n/a | n/a |
@@ -245,6 +252,58 @@ without it load exactly as upstream; the entry's layout is in
    `checkpoint_restore` restore a held UP after the pad was released; two runs
    from one state with different pads before the load are identical.
 
+## Recordings across emulator versions
+
+**A recording that starts from a save state cannot outlive the emulator
+version that made it.** The state is a dump of the emulator's own structures
+in the order that build writes them, with one version number for the whole
+file; upstream raises that number whenever a structure changes and keeps no
+reader for older layouts ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)). A newer build
+refuses the file, so there is no machine to apply the recorded inputs to: the
+inputs, the hashes and the frame stores remain readable, but nothing can be
+replayed or verified. The same holds for checkpoints written to disk and for
+the state keyframes inside a frame store.
+
+**A recording that starts at power-on can.** Power-on is not a file: every
+build constructs it from the same BIOS image, NVRAM, memory-card images, disc
+and settings. Given a fixed real-time clock, an instance that is created
+paused (`UI/StartPaused`: nothing has executed, the vsync counter is 0) is in
+the same machine state on every build, whenever the client connects. From
+there the inputs alone determine the run, as far as two builds emulate the
+same machine. So a boot-rooted recording (`pcsx2dbg.recording`,
+[FORMATS.md](FORMATS.md#9-boot-rooted-recording-pcsx2-agent-recording1-pcsx2dbgrecording))
+keeps the launch settings, the identity of the BIOS files and the disc, the
+card images, every pad slot's input from the first vsync, and what the program
+computed (the profile's words per tick, cycle counts and hashes per vsync);
+its states are accelerators, tagged with the save version that wrote them.
+`recording.regenerate` replays it from power-on on another build, saves every
+state again at the recorded instant, and compares.
+
+What decides whether the replay equals the recording is then only whether the
+two builds **emulate identically**, which a state could never tell you and
+this comparison measures. Two alignments, each proving something different:
+
+| Alignment | Inputs are applied | When the verdict is `identical` it proves | What it cannot do |
+|---|---|---|---|
+| `vsync` | at the vsync index they were recorded at | the build computed the same machine state at every vsync: all compared regions' hashes, both cycle counters, every tick's words. The regenerated states stand at exactly the recorded instants | survive any change in emulated timing: once a load or a frame takes one vsync more, every later input lands at another point of the game's logic. The report then gives the first vsync and tick that differ, which is the measurement, but the rest of the replay is another run |
+| `tick` | when the game's tick counter reaches the tick they were recorded on, however many vsyncs that takes, and inside a tick that lasts several vsyncs (a load, a movie) as many vsyncs after it began as recorded (the recording's own tick-to-vsync map) | with equal words at every tick (`timing-only` or better): the game's logic went through the same values of the profile's words, tick for tick, although emulated time passed differently | prove that memory the profile does not name is equal (hashes are not comparable once timing differs: counters and timer samples are in RAM); hold for a game whose main loop keeps ticking while it waits for the disc or for a vsync count, where a timing change adds or removes ticks; place a state saved at a vsync boundary exactly once timing differs (it lands as many boundaries after its tick began as recorded) |
+
+On unchanged emulation both alignments give the same run (measured: the test
+program, and one commercial game over 8,749 vsyncs with input during loads
+and movies, are `identical` either way).
+
+A recording made under an older timing model (blocks split at stop probes,
+before 0.8.0) is replayed under that model; the recording says which
+(`engine.timing_model`). Measured across the fork's two bases:
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured).
+
+What a boot-rooted recording does not carry: the BIOS and the disc themselves
+(named by hash and by serial and CRC; a replay with other files says so),
+host-side settings outside the launch options when a full base ini was used
+(the ini is named by hash), and writes made from outside during the recording
+(`mem_write`, register writes: the take is marked, and inputs alone do not
+reproduce it).
+
 ## Pitfalls that look like nondeterminism
 
 - **A game state loaded into a VM that never booted the game** (an instance
@@ -256,7 +315,7 @@ without it load exactly as upstream; the entry's layout is in
 - **Cold boots read the host clock** unless the RTC is fixed. The MCP bridge's
   `pcsx2_launch` fixes it to 2026-01-01 00:00:00 by default; from Python set
   `LaunchConfig.rtc` yourself (it has no default).
-- **Different settings are different machines.** Since 0.9.0 every recording
+- **Different settings are different machines.** Since 0.10.0 every recording
   carries the configuration it was made under and the tools name the keys
   that differ ([EXACTNESS.md](EXACTNESS.md#the-reference-configuration)).
   Compare runs only between

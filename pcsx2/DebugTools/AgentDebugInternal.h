@@ -147,7 +147,7 @@ namespace AgentDebug
 	void Run_OnCPUShutdown();
 	void Run_NoteHaltAt(u32 pc); // a breakpoint/probe halt landed on pc (skip-first bookkeeping)
 	bool Run_ProbeArmedAt(int cpu, u32 pc);
-	bool Run_PathMayRunThrough(int cpu, u32 pc); // 0.9.0: a stop probe there changes a block's shape while armed
+	bool Run_PathMayRunThrough(int cpu, u32 pc); // 0.10.0: a stop probe there changes a block's shape while armed
 	bool Run_IsDelaySlotPC(int cpu, u32 pc); // the instruction before pc is a branch/jump (inline probes never fire there)
 	void Run_OnExecuteReturned();
 
@@ -271,7 +271,7 @@ namespace AgentDebug
 	bool WriteWholeFile(const std::string& path, const void* data, size_t n, std::string* err);
 	bool ReadWholeFile(const std::string& path, std::vector<u8>* out, std::string* err);
 
-	// ---------------------------------------------------------------- configuration provenance (AgentConfig.cpp, 0.9.0)
+	// ---------------------------------------------------------------- configuration provenance (AgentConfig.cpp, 0.10.0)
 	// The emulation-affecting configuration in force (after the game database
 	// and per-game settings), as flat keys with one XXH3 fingerprint. CPU thread
 	// (or a parked VM).

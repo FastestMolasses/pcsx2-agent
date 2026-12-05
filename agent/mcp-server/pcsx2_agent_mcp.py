@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "python"))
 
-from pcsx2dbg import __version__, inputs as input_logs, pxfs, states, symbols  # noqa: E402
+from pcsx2dbg import __version__, discover as profile_discover, inputs as input_logs, pxfs, recording, states, symbols  # noqa: E402
 from pcsx2dbg.audio import AudioTap  # noqa: E402
 from pcsx2dbg.client import AgentDebugError, Client, EmulatorBusy, EmulatorGone, compatibility  # noqa: E402
 from pcsx2dbg.launcher import DEFAULT_LOCK, DEFAULT_SCRATCH, LaunchConfig, LaunchError, Session  # noqa: E402
@@ -53,7 +53,8 @@ INSTRUCTIONS = """\
 PCSX2 agent debugger: a PCSX2 fork with a DebugServer inside the emulator, for driving any PS2 game
 deterministically (exact stepping, per-tick tables, probes, frame stores, GS and audio taps, exact replays).
 No game is built in: the human supplies a BIOS folder (PCSX2_AGENT_BIOS_DIR), a disc image and a per-game
-PROFILE (JSON: the tick PC = main-loop top, named memory, symbols; pcsx2_help {topic:"profiles"}).
+PROFILE (JSON: the tick PC = main-loop top, named memory, symbols; pcsx2_help {topic:"profiles"}). A new game
+has none: run it to a menu or to gameplay, then pcsx2_profile {action:"discover"} proposes a draft with evidence.
 Instances: every tool acts on an instance (parameter `instance`; default: the current one) unless its
 description says otherwise, so call pcsx2_launch or pcsx2_attach first.
 Rules: start emulators only with pcsx2_launch (hidden, scratch data, run lock, lease); one emulator user at a
@@ -86,6 +87,7 @@ class Bridge:
         self.attached_roots: dict[str, Path | None] = {}
         self.current: str | None = None
         self.profile: Profile | None = None
+        self.recorders: dict[str, "recording.Recorder"] = {}   # instance name -> the boot-rooted recording in progress
         self.lock = threading.Lock()
 
     # instances --------------------------------------------------------
@@ -157,6 +159,10 @@ class Bridge:
                 setattr(cfg, k, Path(args[k]))
         if not cfg.bios_only and not cfg.iso:
             raise LaunchError("give iso (a disc image) or bios_only:true")
+        boot_rec = bool(args.get("boot_recording"))
+        if boot_rec:
+            # Paused at power-on with a fixed clock: where a boot-rooted recording starts.
+            cfg = recording.boot_config(cfg)
         inst = self.session.launch(name, cfg)
         self.current = name
         c = inst.client()
@@ -167,6 +173,12 @@ class Bridge:
                "game": hello.get("game"), "versions": compatibility(hello.get("server_version")),
                "note": "instance root (write folder): " + str(inst.root)}
         use = prof or self.profile
+        if boot_rec:
+            out["boot_recording"] = ("paused at power-on (vsync 0); next: pcsx2_capture {action:'record_start', dir} "
+                                     "(it applies the profile), then drive, then record_stop")
+            if prof is not None:
+                self.profile = prof
+            return out
         if use is not None and not cfg.bios_only and args.get("wait_vm", True):
             try:
                 applied = use.apply(c, inst.root, allow_mismatch=bool(args.get("allow_profile_mismatch")))
@@ -385,7 +397,18 @@ def t_profile(a):
     if act == "unload":
         BRIDGE.profile = None
         return {"profile": None}
-    raise ValueError("action: load | show | check | apply | read | unload")
+    if act == "discover":
+        name, c = BRIDGE.client(a.get("instance"))
+        root = BRIDGE.root(name)
+        if root is None:
+            raise ValueError("discover writes its draft and evidence under the instance root, and this instance "
+                             "reports none: launch the game with pcsx2_launch")
+        kw = {k: v for k, v in _pick(a, "states", "verify_ticks", "buttons", "hold_ticks", "skip", "wide",
+                                     "restore").items() if v is not None}
+        if a.get("port") is not None:
+            kw["port"] = int(a["port"])
+        return profile_discover.discover(c, root, out=str(a.get("out") or "discover"), **kw)
+    raise ValueError("action: load | show | check | apply | read | unload | discover")
 
 
 def t_run_wait(a):
@@ -426,8 +449,8 @@ def t_state(a):
          "checkpoint_restore": "checkpoint_restore", "checkpoint_list": "checkpoint_list",
          "checkpoint_drop": "checkpoint_drop"}
     if act == "info":
-        # The file's save-state version, read without loading it; with an
-        # instance, also whether this build can load it.
+        # The file's save-state version and game, read without loading it; with
+        # an instance, also whether this build can load it and runs that game.
         info = states.state_info(BRIDGE.local_path(a))
         info["entries"] = len(info["entries"])
         try:
@@ -436,12 +459,29 @@ def t_state(a):
             info["loads_here"] = None
             info["why"] = "no instance runs: compare save_version with emulator.save_version of a launch reply"
         else:
-            info.update(states.loads_in(info, c.call("hello")))
+            hello = c.call("hello")
+            info.update(states.loads_in(info, hello))
+            sg = states.same_game(info, hello)
+            info.update(same_game=sg["same_game"], running=sg["running"])
+            if sg["why"]:
+                info["same_game_why"] = sg["why"]
         return info
     if act not in m:
         raise ValueError("action: info | " + " | ".join(m))
     if "slot" in a:
         raise ValueError("slot-based saves are refused (they would touch the user's save slots); use path")
+    if act == "load" and a.get("path") and not a.get("allow_other_game"):
+        # A state of another game loads without complaint and leaves that game's
+        # memory under this disc: read the file's game first and refuse.
+        try:
+            f = BRIDGE.local_path(a)
+            info = states.state_info(f) if f.is_file() else None
+        except (ValueError, states.StateFileError):
+            info = None             # the engine's own message is the better one
+        if info:
+            sg = states.same_game(info, BRIDGE.client(a.get("instance"))[1].call("hello"))
+            if sg["same_game"] is False:
+                raise ValueError(f"not loaded: {sg['why']}; or pass allow_other_game:true")
     return _call(a, m[act], **_pick(a, "path", "name", "compression", "exact", "tick"), _timeout=300)
 
 
@@ -502,7 +542,70 @@ def t_capture(a):
         return {"ok": True, "finish_s": r.get("finish_s"), "manifest": keep}
     if act == "status":
         return _call(a, "capture_status")
-    raise ValueError("action: start | stop | status")
+    if act.startswith("record") or act == "regenerate":
+        return _recording(a, act)
+    raise ValueError("action: start | stop | status | record_start | record_state | record_take | record_stop | "
+                     "record_info | record_compare | regenerate")
+
+
+def _recording(a: dict, act: str):
+    """Boot-rooted recordings (pcsx2dbg.recording; FORMATS.md section 9)."""
+    if act == "record_info":
+        return _small(recording.Recording(BRIDGE.local_path(a, "recording")).summary())
+    if act == "record_compare":
+        return _small(recording.compare(BRIDGE.local_path(a, "recording"), BRIDGE.local_path(a, "other"),
+                                        a.get("alignment", "vsync")))
+    if act == "regenerate":
+        # Launches its own instance (paused at power-on) on `app`, in this bridge's session.
+        if BRIDGE.session is None:
+            BRIDGE.session = Session(scratch_base=Path(a.get("scratch") or DEFAULT_SCRATCH),
+                                     lock=Path(a["lock"]) if a.get("lock") else DEFAULT_LOCK, label="pcsx2_agent_mcp")
+            BRIDGE.session.open()
+        src = Path(os.path.expanduser(str(a.get("recording") or "")))
+        out = Path(os.path.expanduser(str(a.get("out") or "")))
+        if not src.is_absolute() or not out.is_absolute():
+            raise ValueError("recording and out: absolute paths (out: a new folder for the regenerated recording "
+                             "and its report)")
+        try:
+            rep = recording.regenerate(src, out, app=a.get("app"), session=BRIDGE.session,
+                                       alignment=a.get("alignment", "vsync"), bios_dir=a.get("bios_dir"),
+                                       iso=a.get("iso"), elf=a.get("elf"), strict=bool(a.get("strict")),
+                                       page_hashes=bool(a.get("page_hashes")), timing_model=a.get("timing_model"),
+                                       name=a.get("name") or "regen")
+        finally:
+            if BRIDGE.session is not None and not BRIDGE.session.instances:
+                BRIDGE.session.close()
+                BRIDGE.session = None
+        return {"ok": True, "verdict": rep["verdict"], "meaning": rep["meaning"], "alignment": rep["alignment"],
+                "warnings": rep["warnings"], "states": len(rep["states"]), "seconds": rep["seconds"],
+                "report": str(out / "regeneration.json"), "summary": str(out / "REPORT.txt"),
+                "regenerated": rep["regenerated"], "text": recording.report_text(rep)[:INLINE_LIMIT]}
+    name, c = BRIDGE.client(a.get("instance"))
+    if act == "record_start":
+        if name in BRIDGE.recorders:
+            raise ValueError(f"instance {name} is already recording into {BRIDGE.recorders[name].dest}")
+        inst = BRIDGE.session.instances.get(name) if BRIDGE.session else None
+        rec = recording.Recorder.begin((c, BRIDGE.root(name)), a.get("dir") or "recording",
+                                       cfg=inst.cfg if inst is not None else None, profile=BRIDGE.profile,
+                                       words=a.get("words"), page_hashes=bool(a.get("page_hashes")))
+        BRIDGE.recorders[name] = rec
+        return {"ok": True, "recording": str(rec.dest), "take": rec.take["name"], "tick_pc": rec.m.get("profile"),
+                "timing_model": rec.m["engine"]["timing_model"],
+                "next": "drive with pcsx2_input / pcsx2_run / pcsx2_step_ticks; record_state {name} saves an "
+                        "accelerator at a tick stop or a vsync boundary; record_take starts the next take; record_stop"}
+    rec = BRIDGE.recorders.get(name)
+    if rec is None:
+        raise ValueError(f"instance {name} records nothing: pcsx2_launch {{boot_recording:true}}, then record_start")
+    if act == "record_state":
+        return {"ok": True, "state": rec.state(a.get("name") or f"s{len(rec.take['states'])}")}
+    if act == "record_take":
+        return {"ok": True, "take": rec.next_take(a.get("name"))}
+    if act == "record_stop":
+        path = rec.finish(end_state=a.get("end_state", True))
+        del BRIDGE.recorders[name]
+        return _small({"ok": True, **recording.Recording(path).summary()})
+    raise ValueError("action: record_start | record_state | record_take | record_stop | record_info | "
+                     "record_compare | regenerate")
 
 
 def t_restore_frame(a):
@@ -819,6 +922,7 @@ TOOLS = [
           "present": B, "mtvu": B,
           "pads": d("1 or 2 controllers", **I),
           "upstream_blocks": d("A/B tests only", **B),
+          "boot_recording": d("paused at power-on, fixed clock: for pcsx2_capture record_start", type="boolean"),
           "split_probe_blocks": d("the 0.4.0-0.7.x timing (an armed tick PC splits its block): to replay "
                                   "recordings made then", **B),
           "rtc": d("fixed clock 'YYYY-MM-DD HH:MM:SS' (default 2026-01-01 00:00:00)", **S),
@@ -860,10 +964,16 @@ TOOLS = [
      "the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that "
      "comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 "
      "bytes); show; unload. load, show and unload work without an instance. With a profile loaded, "
-     "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'.",
-     obj({"action": enum("load", "show", "check", "apply", "read", "unload"),
+     "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover (game in a "
+     "menu or in gameplay; about a minute) proposes tick PC, counters, pad word and latency (it presses two "
+     "buttons) and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root "
+     "and applies nothing; review the draft, then load it.",
+     obj({"action": enum("load", "show", "check", "apply", "read", "unload", "discover"),
           "path": d("default PCSX2_AGENT_PROFILE", **S), "apply": B, "symbols": B, "reset": B, "names": ARR,
-          "allow_profile_mismatch": B})),
+          "allow_profile_mismatch": B,
+          "states": d("discover: other .p2s of the game to verify the tick in", **ARR),
+          "buttons": d("discover: two buttons (default l2, r2)", **ARR), "port": N, "verify_ticks": N,
+          "skip": d("discover: counters, pad, rng", **ARR), "wide": B, "out": S})),
     # ---------------------------------------------------------------- run control
     ("pcsx2_run", t_run,
      "Run until a condition, in one request. until {vsyncs:N} stops exactly at the Nth vsync; {ticks:N} at the Nth "
@@ -916,15 +1026,15 @@ TOOLS = [
     # ---------------------------------------------------------------- states
     ("pcsx2_state", t_state,
      "Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that "
-     "replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's "
-     "save_version; info {path} reads a file's save_version without loading it and says whether it loads here "
-     "(works without an instance); checkpoint_save / checkpoint_restore / checkpoint_list / "
-     "checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size." + NEEDS
+     "replays exactly; load {path} needs a paused VM that booted the same game (another game's state is refused) "
+     "and a file with this build's save_version; info {path} reads a file's save_version and game without "
+     "loading it and says whether it loads here (no instance needed); checkpoint_save / checkpoint_restore / "
+     "checkpoint_list / checkpoint_drop {name} keep states in memory." + NEEDS
      + " Next: pcsx2_run or pcsx2_step_ticks.",
      obj({"action": enum("save", "load", "info", "checkpoint_save", "checkpoint_restore", "checkpoint_list",
                          "checkpoint_drop"),
           "path": S, "name": S, "compression": d("zstd1 (default) | zstd3 | deflate | store", **S), "exact": B,
-          "tick": I}, ["action"])),
+          "tick": I, "allow_other_game": B}, ["action"])),
     # ---------------------------------------------------------------- input
     ("pcsx2_input", t_input,
      "Controller input scheduled inside the emulator. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] "
@@ -954,10 +1064,18 @@ TOOLS = [
      "max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop "
      "finalises the store; status. A start that names max_frames is refused when its estimated size does not fit "
      "on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, "
-     "room_frames}; stop returns frames and bytes." + NEEDS + " Next: pcsx2_store, pcsx2_restore_frame.",
-     obj({"action": enum("start", "stop", "status"), "dir": S, "keyframe_every": I, "state_every": I,
+     "room_frames}; stop returns frames and bytes. Recordings that outlive the emulator version (after pcsx2_launch "
+     "{boot_recording:true}): record_start {dir}, record_state {name}, record_take, record_stop; record_info, "
+     "record_compare {recording, other}; regenerate {recording, out, app, alignment vsync|tick} replays one from "
+     "power-on on another build, re-saves its states, reports the first differing tick."
+     + NEEDS + " Next: pcsx2_store, pcsx2_restore_frame.",
+     obj({"action": enum("start", "stop", "status", "record_start", "record_state", "record_take", "record_stop",
+                         "record_info", "record_compare", "regenerate"),
+          "dir": S, "keyframe_every": I, "state_every": I,
           "contents": B, "fields": B, "regions": d("'default' | 'all' | [names]"), "max_frames": I, "max_bytes": I,
-          "min_free_gb": N, "dry_run": B, "codec": S, "hash_threads": I})),
+          "min_free_gb": N, "dry_run": B, "codec": S, "hash_threads": I, "name": S, "page_hashes": B,
+          "recording": S, "other": S, "out": S, "app": S, "alignment": S, "iso": S, "bios_dir": S, "strict": B,
+          "timing_model": I})),
     ("pcsx2_restore_frame", t_restore_frame,
      "Rewind the emulator to frame F of a store: loads the nearest state keyframe, replays the recorded inputs and "
      "checks every replayed frame's hashes. Returns verified true/false (with the first mismatch); the VM ends "
@@ -1018,8 +1136,8 @@ TOOLS = [
           "align": I, "max": I, "page": I})),
     ("pcsx2_hash_regions", t_hash_regions,
      "XXH3 hashes of the machine's regions now: a root hash and one per region (pages:true adds page vectors). "
-     "Equal roots mean equal contents of the hashed regions; the cycle counters, GS local memory and device internals are "
-     "not hashed, so compare ee_cycle and iop_cycle too (docs: exactness)." + NEEDS,
+     "Equal roots mean equal hashed regions; cycle counters, GS memory and device internals are not hashed: "
+     "compare ee_cycle and iop_cycle too (docs: exactness)." + NEEDS,
      obj({"regions": ARR, "pages": B})),
     ("pcsx2_symbols", t_symbols,
      "Symbols (names and addresses only). build {sources: [paths], tag, out?, load (true)} merges symbol lists "

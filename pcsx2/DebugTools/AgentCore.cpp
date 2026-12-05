@@ -1017,7 +1017,7 @@ namespace AgentDebug
 		w.kv("probe_blocks", ProbeBlocksName()); // 0.8.0
 		w.kv("timing_model", TimingModel());
 		w.kv("renderer", static_cast<int>(EmuConfig.GS.Renderer));
-		// 0.9.0: one hash of the emulation-affecting configuration in force (the
+		// 0.10.0: one hash of the emulation-affecting configuration in force (the
 		// `config` command lists the keys), and whether it is the reference
 		// configuration for ground-truth captures.
 		{
@@ -1555,7 +1555,7 @@ namespace AgentDebug
 		{"shutdown", Cmd_Shutdown},
 		{"state", Cmd_State},
 		{"regions", Cmd_Regions},
-		{"config", Cmd_Config}, // 0.9.0
+		{"config", Cmd_Config}, // 0.10.0
 		{"display", Cmd_Display},
 		{"help_v2", Cmd_HelpV2},
 		// run control

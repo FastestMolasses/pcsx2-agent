@@ -3,13 +3,13 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 32341 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 33968 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
 Start a hidden emulator on fresh scratch data and make it the current instance. Boots iso (the human's own disc image) or the BIOS (bios_only). profile: its tick PC and symbols are applied once the VM runs; a profile for another game fails the launch. statefile: start from a .p2s made by this build. Takes the run lock (the error 'run lock held' means another agent runs emulators: wait, never remove it); the emulator exits by itself after lease_s without a request. Returns instance {port, pid, root, log}, emulator {pcsx2_version, save_version}, game {serial, crc, title} and versions. root is the only folder the emulator writes to: give file paths relative to it; no tool deletes it. Next: pcsx2_run.
 
-Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `allow_incompatible_engine`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `split_probe_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
+Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `allow_incompatible_engine`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `boot_recording`, `split_probe_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `keep`, `lock`, `wait_vm`
 
 ## `pcsx2_attach`
 
@@ -45,9 +45,9 @@ Parameters: `topic`
 
 ## `pcsx2_profile`
 
-The per-game profile (JSON: tick PC, named memory, symbols; pcsx2_help {topic:'profiles'} explains how to make one). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 bytes); show; unload. load, show and unload work without an instance. With a profile loaded, pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'.
+The per-game profile (JSON: tick PC, named memory, symbols; pcsx2_help {topic:'profiles'} explains how to make one). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 bytes); show; unload. load, show and unload work without an instance. With a profile loaded, pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover (game in a menu or in gameplay; about a minute) proposes tick PC, counters, pad word and latency (it presses two buttons) and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root and applies nothing; review the draft, then load it.
 
-Parameters: `action`, `path`, `apply`, `symbols`, `reset`, `names`, `allow_profile_mismatch`
+Parameters: `action`, `path`, `apply`, `symbols`, `reset`, `names`, `allow_profile_mismatch`, `states`, `buttons`, `port`, `verify_ticks`, `skip`, `wide`, `out`
 
 ## `pcsx2_run`
 
@@ -95,9 +95,9 @@ Parameters: `cpu`, `probe_blocks`
 
 ## `pcsx2_state`
 
-Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's save_version; info {path} reads a file's save_version without loading it and says whether it loads here (works without an instance); checkpoint_save / checkpoint_restore / checkpoint_list / checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size. Needs an instance. Next: pcsx2_run or pcsx2_step_ticks.
+Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that replays exactly; load {path} needs a paused VM that booted the same game (another game's state is refused) and a file with this build's save_version; info {path} reads a file's save_version and game without loading it and says whether it loads here (no instance needed); checkpoint_save / checkpoint_restore / checkpoint_list / checkpoint_drop {name} keep states in memory. Needs an instance. Next: pcsx2_run or pcsx2_step_ticks.
 
-Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`
+Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`, `allow_other_game`
 
 ## `pcsx2_input`
 
@@ -113,9 +113,9 @@ Parameters: `action`, `port`, `slot`, `frames`, `at_vsync`, `after_vsyncs`
 
 ## `pcsx2_capture`
 
-Frame store: every frame's memory, stored compactly for rewind and offline queries. start {dir (new, under the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind and no observer effect), contents (false = hashes only), fields (the displayed picture of every frame), regions, max_frames, max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop finalises the store; status. A start that names max_frames is refused when its estimated size does not fit on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, room_frames}; stop returns frames and bytes. Needs an instance. Next: pcsx2_store, pcsx2_restore_frame.
+Frame store: every frame's memory, stored compactly for rewind and offline queries. start {dir (new, under the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind and no observer effect), contents (false = hashes only), fields (the displayed picture of every frame), regions, max_frames, max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop finalises the store; status. A start that names max_frames is refused when its estimated size does not fit on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, room_frames}; stop returns frames and bytes. Recordings that outlive the emulator version (after pcsx2_launch {boot_recording:true}): record_start {dir}, record_state {name}, record_take, record_stop; record_info, record_compare {recording, other}; regenerate {recording, out, app, alignment vsync|tick} replays one from power-on on another build, re-saves its states, reports the first differing tick. Needs an instance. Next: pcsx2_store, pcsx2_restore_frame.
 
-Parameters: `action`, `dir`, `keyframe_every`, `state_every`, `contents`, `fields`, `regions`, `max_frames`, `max_bytes`, `min_free_gb`, `dry_run`, `codec`, `hash_threads`
+Parameters: `action`, `dir`, `keyframe_every`, `state_every`, `contents`, `fields`, `regions`, `max_frames`, `max_bytes`, `min_free_gb`, `dry_run`, `codec`, `hash_threads`, `name`, `page_hashes`, `recording`, `other`, `out`, `app`, `alignment`, `iso`, `bios_dir`, `strict`, `timing_model`
 
 ## `pcsx2_restore_frame`
 
@@ -167,7 +167,7 @@ Parameters: `action`, `space`, `addr`, `len`, `path`, `hex`, `start`, `end`, `pa
 
 ## `pcsx2_hash_regions`
 
-XXH3 hashes of the machine's regions now: a root hash and one per region (pages:true adds page vectors). Equal roots mean equal contents of the hashed regions; the cycle counters, GS local memory and device internals are not hashed, so compare ee_cycle and iop_cycle too (docs: exactness). Needs an instance.
+XXH3 hashes of the machine's regions now: a root hash and one per region (pages:true adds page vectors). Equal roots mean equal hashed regions; cycle counters, GS memory and device internals are not hashed: compare ee_cycle and iop_cycle too (docs: exactness). Needs an instance.
 
 Parameters: `regions`, `pages`
 

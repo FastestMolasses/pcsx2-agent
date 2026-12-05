@@ -41,8 +41,8 @@ blocks with whole probe blocks; 0.8.0+: a manifest without it was written
 before 0.8.0, which means model 2 unless the instance ran upstream blocks)},
 `stop_probes` [{cpu, pc}] (0.8.0+: the stop probes armed when the capture
 started, the tick PC among them; `restore_frame` warns when the armed set differs),
-`config` (0.9.0+: {`fingerprint`, `keys` {name: value as a string}, `reference` {name, conforms, deviations}}: the
-emulation-affecting configuration in force when the capture started, section 9), `game` (0.9.0+: {serial, crc,
+`config` (0.10.0+: {`fingerprint`, `keys` {name: value as a string}, `reference` {name, conforms, deviations}}: the
+emulation-affecting configuration in force when the capture started, section 9), `game` (0.10.0+: {serial, crc,
 external_writes}), `inputs` {format, file, record_bytes, ports_file,
 ports_record_bytes} (0.6.0+; a manifest without it means input format 1),
 `trigger`
@@ -170,7 +170,12 @@ enabled circuit.
 
 ### Input records: `inputs.bin` and `inputs_ports.bin` (also the `input_log` files)
 
-The pad state actually applied at each vsync, whatever set it. Two formats:
+The pad state actually applied at each vsync, whatever set it: record k
+(from 0) is what the controller held from the (k+1)-th vsync start after the
+log or the capture began, so it is stamped with the instant the input was
+applied, not with the tick on which a client sent it or the tick at which the
+game read it. A replay puts record k back at the (k+1)-th vsync start after
+it is installed ([RECIPES.md](RECIPES.md#6-exact-replay)). Two formats:
 
 | Format | Files | Written by |
 |---|---|---|
@@ -354,7 +359,122 @@ for a game are in [PROFILES.md](PROFILES.md); an example with made-up values is
 
 Addresses are JSON numbers or `"0x..."` strings.
 
-## 9. Provenance: the configuration of a recording (0.9.0)
+## 9. Boot-rooted recording `pcsx2-agent-recording/1` (`pcsx2dbg.recording`)
+
+A recording that starts at **power-on** and carries what a replay on another
+emulator build needs: how the instance was launched, every pad slot's input
+from the first vsync, the memory-card images it started with, and what the
+program computed (the profile's words at every tick, cycle counts and hashes
+at every vsync). Save states inside it are accelerators, never its root: a
+state loads only in the emulator version that saved it, the rest of the
+recording does not depend on one ([DETERMINISM.md](DETERMINISM.md#recordings-across-emulator-versions)).
+Written by `pcsx2dbg.recording.Recorder` (MCP: `pcsx2_capture {action:
+"record_start"}` after `pcsx2_launch {boot_recording: true}`), read by
+`recording.Recording`, replayed by `recording.regenerate`
+([RECIPES.md](RECIPES.md#15-a-recording-that-outlives-the-emulator-version)).
+
+```
+<rec>/recording.json              manifest
+<rec>/profile.json                the per-game profile that was used (a copy)
+<rec>/cards/slot1.ps2, slot2.ps2  the memory-card images the instance started with (when given)
+<rec>/<take>/take.json            one folder per take, in the manifest's order
+<rec>/<take>/inputs.bin           the applied pad at every vsync of the take (section 1, "Input records")
+<rec>/<take>/inputs.bin.ports     every pad slot (engine 0.6.0+)
+<rec>/<take>/ticks.tbl (+ .json)  a watch table (section 2), one row per tick: vsync, tick, EE cycle, the profile's words
+<rec>/<take>/vsyncs.bin           one record per vsync: tick, EE and IOP cycle, root hash, every region's hash
+<rec>/<take>/vsyncs.store/        the hash-only frame store it was condensed from (page hashes; only with page_hashes)
+<rec>/<take>/states/<name>.p2s    save states of the build that recorded (accelerators)
+```
+
+A recording is a **chain of takes**: the first starts at power-on, each later
+one at the instant the previous one ended (in the same process, or in another
+one launched from the previous take's end state). A recording of one take is
+the common case.
+
+**recording.json**: `format` (`"pcsx2-agent-recording/1"`), `final`,
+`client_version`, `created_unix`; `root` {`kind`: `boot` (a `state` root is
+representable and cannot be regenerated), `vsync` 0, `ee_cycle`, `iop_cycle`};
+`engine` {`server_version`, `protocol`, `emulator` (the `hello.emulator` object
+as given: PCSX2 version, base, architecture, recompilers, renderer, MTVU,
+block models, save version), `timing_model`, `fingerprint` (whatever `hello`
+reports under `fingerprint` or `config`, stored as given and compared key by
+key at regeneration: room for a fuller configuration fingerprint)}; `launch`
+{`renderer`, `bios_only`, `fastboot`, `rtc`, `mtvu`, `pads`,
+`upstream_blocks`, `split_probe_blocks`, `ini` {`base` minimal\|file,
+`sha256`, `overrides`}, `bios` {file name: SHA-256 of every file in the BIOS
+folder: the ROM and its NVRAM; identity only, never content}, `cards` {slot:
+{bytes, sha256}}, `iso` / `elf` {bytes, sha256 (a file over 64 MiB is named by
+its size and by `game`)}}; `game` (`hello.game` at the end: kind, serial, CRC);
+`profile` {`file`, `sha256`, `tick_pc`, `tick_cpu`, `game_check`}; `cards`
+{slot: {file, bytes, sha256}}; `takes` [names]. No path of the recording
+machine is stored.
+
+**take.json**: `name`; `root` {`kind`: `boot` \| `take`, `previous`}; `start`
+and `end`, each an instant {`kind` (`vsync`: a vsync boundary, or power-on;
+`tick`: a tick stop), `vsync`, `tick`, `pc`, `ee_cycle`, `iop_cycle`,
+`root_hash`, `regions` {name: hash}, `words` {name: hex}}; `states` [{`name`,
+`file`, `kind`, `vsync`, `tick`, `ee_cycle`, `iop_cycle`, `save_version`,
+`bytes`, `sha256`}] (the take's end state is named `end`); `inputs` {`file`,
+`every_slot` (false: an engine before 0.6.0 logged one slot per vsync, and a
+replay releases the others), `records`}; `ticks` {`file`, `words` [names],
+`rows`} or null without a tick PC; `vsyncs` {`file`, `rows`, `regions`
+[names, in the order of the record's hashes], `store`?}; `warning` when
+memory or registers were written from outside during the take (inputs alone
+then do not reproduce it). The `vsync` and `tick` counters belong to a
+process: readers compare them relative to the take's `start`.
+
+**vsyncs.bin**: header, 64 bytes: `PXRVS001`, u32 version (1), u32 header size
+(64), u32 record size (32 + 8 per region), u32 regions; zeros. Record, one per
+vsync, taken at the start of that vsync's processing like a frame-store record:
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | u32 | vsync |
+| 4 | u32 | tick |
+| 8 | u64 | EE cycle |
+| 16 | u64 | IOP cycle |
+| 24 | u64 | root hash (as in a frame store) |
+| 32 | u64[n] | each region's hash, in `vsyncs.regions` order |
+
+With the fourteen default regions a record is 144 bytes: 31 MiB per hour of
+emulated time; the every-slot input log adds 112 bytes per vsync and the tick
+table 24 bytes plus the words per tick. States dominate a short recording (a
+BIOS state is about 3.5 MiB, a game state 10 to 20 MiB).
+
+**A regeneration** (`recording.regenerate(recording, out, app=...)`) writes
+into a new folder and only reads the original:
+
+```
+<out>/recording/         the regenerated recording: the same format, made by the build that replayed,
+                         with every state saved again at its recorded instant
+<out>/regeneration.json  the report (`pcsx2-agent-regeneration/1`)
+<out>/REPORT.txt         the same in a few lines
+```
+
+`regeneration.json`: `alignment` (`vsync` \| `tick`), `original` and `build`
+{engine, PCSX2 version, timing model, save versions}, `input_differences`
+(BIOS files, ini, disc or ELF that are not the recording's),
+`fingerprint_differences`, `warnings`, `verdict` and `meaning`, `states`
+[{take, name, file, save_version, recorded_save_version, kind, tick_in_take
+and vsync_in_take as [recorded, replayed], cycles_equal}], `comparison`
+{`takes` [{`per_vsync` {compared, equal, `first_difference` {row, differs,
+regions, recorded and replayed {vsync, tick, ee_cycle, iop_cycle, root_hash},
+last_equal_row, first_cycle_difference_row, first_hash_difference_row,
+cycle_delta, pages_at_first_hash_difference?}}, `per_tick` {compared,
+words_equal, timing_equal, `first_timing_difference`, `first_word_difference`
+{tick_in_take, last_equal_tick_in_take, words {name: {recorded, replayed}},
+recorded and replayed {vsync_in_take, ee_cycle, iop_cycle_at_vsync_start}}},
+`inputs`, `end`, `verdict`}], `boundaries` [{after, next, equal, differs}]}.
+
+| Verdict | Meaning |
+|---|---|
+| `identical` | every vsync's cycle counts and hashes, every tick's words and timing, and each take's end equal the recording |
+| `identical-words` | the same for a recording without hashes: every tick's words and timing |
+| `timing-only` | every tick computed the recording's words, but emulated time passed differently (cycle counts, or the vsync a tick ran in) |
+| `game-visible` | a tick's words differ |
+| `differs` | cycle counts or hashes differ and the recording has no per-tick words (no profile) to tell timing from values |
+
+## 10. Provenance: the configuration of a recording (0.10.0)
 
 The same object in three places: a frame store's `run.json` (`config`,
 `game`), `<path>.json` next to a state written by `state_save`, and
@@ -363,7 +483,7 @@ files are `pcsx2-agent-provenance/1`:
 
 ```json
 {"format": "pcsx2-agent-provenance/1", "kind": "state",
- "server_version": "0.9.0", "pcsx2_rev": "v2.9.217-...", "save_version": "0x9a5d0000",
+ "server_version": "0.10.0", "pcsx2_rev": "v2.9.217-...", "save_version": "0x9a5d0000",
  "game": {"serial": "...", "crc": "0x........", "external_writes": 0},
  "config": {"fingerprint": "0x................",
             "keys": {"speedhack.wait_loop": "true", "clamp.fpu_overflow": "true", "gamefixes": "", "...": "..."},
@@ -386,5 +506,5 @@ zone of the BIOS, and an XXH3 of the ROM image: identity only, no content).
 `external_writes` counts the agent's writes to the machine since the process
 started (`mem_write`, v1 writes, state loads, restores): 0 means the machine
 was never altered from outside. Read them with `pcsx2dbg.provenance`
-([API.md](API.md#configuration-provenance-090)). A recording made before
-0.9.0 has none of this.
+([API.md](API.md#configuration-provenance-0100)). A recording made before
+0.10.0 has none of this.

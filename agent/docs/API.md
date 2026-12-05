@@ -146,7 +146,13 @@ compatible, note}` for the connected engine; `pcsx2_launch` and `pcsx2_attach`
 include it as `versions`, and refuse a pair that is not supported unless
 `allow_incompatible_engine` is given. A state file is tied to
 `emulator.save_version`, not to this number: `pcsx2dbg.states.state_info(path)`
-(MCP `pcsx2_state {action:"info"}`) reads a file's version without loading it.
+(MCP `pcsx2_state {action:"info"}`) reads a file's version without loading it,
+and (0.9.0) the game it belongs to: `game` {`crc` of the executable that ran,
+`elf` (its name on the disc), `serial` (the one that name spells),
+`elf_executed`, `bios`}. `states.same_game(info, hello)` compares that with
+what an instance runs; the MCP tool `pcsx2_state {action:"load"}` refuses a
+state of another game before it reaches the engine (`allow_other_game`
+overrides), because the engine's `state_load` loads it without complaint.
 
 The agent `vsync` counter counts from the emulator's start. It is not part of a
 save state and is not rewound by a load.
@@ -534,7 +540,7 @@ is loaded at run time over shared addresses. Loaded names work as address
 parameters everywhere and appear as `symbol` in stops, probe lists and
 memwatch records.
 
-## Configuration provenance (0.9.0)
+## Configuration provenance (0.10.0)
 
 PCSX2 changes emulation per setting and per game (the game database's fixes,
 clamp and rounding overrides). A capture is reproducible, and comparable with
@@ -542,7 +548,7 @@ one made on another machine, only when all of that is known.
 
 | Command | Params | Result |
 |---|---|---|
-| `config` | `against` (a recorded `config` object, optional) | `config` {`fingerprint`, `keys` {name: value}, `reference` {`name`, `conforms`, `deviations` [{key, value, reference, why}]}}, `external_writes`; with `against`: `config_fingerprint`, `config_recorded`, `config_differing` [{key, recorded, now}], `config_warning`. Read-only; the keys are the effective configuration, after the game database was applied ([FORMATS.md](FORMATS.md#9-provenance-the-configuration-of-a-recording-090)) |
+| `config` | `against` (a recorded `config` object, optional) | `config` {`fingerprint`, `keys` {name: value}, `reference` {`name`, `conforms`, `deviations` [{key, value, reference, why}]}}, `external_writes`; with `against`: `config_fingerprint`, `config_recorded`, `config_differing` [{key, recorded, now}], `config_warning`. Read-only; the keys are the effective configuration, after the game database was applied ([FORMATS.md](FORMATS.md#10-provenance-the-configuration-of-a-recording-0100)) |
 
 `hello.emulator` carries `config_fingerprint` and `reference_config` (the
 configuration in force is the reference configuration:

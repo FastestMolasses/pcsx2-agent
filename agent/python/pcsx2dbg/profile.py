@@ -141,7 +141,9 @@ class Profile:
         # 0.8.0: recordings made by 0.4.0-0.7.x with the tick armed replay exactly
         # only with split probe blocks (DETERMINISM.md); a project that keeps such
         # recordings pins the shape here and apply() selects it.
-        timing = data.get("timing") or {}
+        timing = data.get("timing", {})
+        if timing is None:
+            timing = {}
         if not isinstance(timing, dict) or timing.get("probe_blocks") not in (None, "split", "whole"):
             raise ProfileError('timing: an object; timing.probe_blocks: "split" | "whole"')
         self.probe_blocks: str | None = timing.get("probe_blocks")
@@ -193,7 +195,9 @@ class Profile:
                            for n, m in self.memory.items()},
                 "pad": self.pad, "symbols": [{**e, "path": str(e["path"])} for e in self.symbols],
                 "timing": {"probe_blocks": self.probe_blocks} if self.probe_blocks else None,
-                "extra_keys": sorted(self.extra)}
+                "extra_keys": sorted(self.extra),
+                # Written by `profile discover` and not yet reviewed (PROFILES.md): remove extra.draft once it is.
+                **({"draft": True} if self.extra.get("draft") is True else {})}
 
     # ---------------------------------------------------------------- the running game
     def check_game(self, hello: dict) -> dict:

@@ -64,7 +64,8 @@ environment (`. agent/.venv/bin/activate`) so that `python3` is that one.
 
 Dependencies: none on Python 3.14+. Older Pythons get `zstandard` (frame stores
 are zstd-compressed). Optional extras: `pip install -e 'agent/python[numpy]'`
-(watch tables as arrays), `[verify]` (`xxhash`, re-checking stored page hashes; the system's libxxhash is used when the package is absent),
+(watch tables as arrays) and `[verify]` (`xxhash`, for re-checking stored page
+hashes; the system's libxxhash is used when the package is absent).
 On Windows the package also pulls `psutil` (the process ownership checks have
 no `ps` there); the `[windows]` extra of earlier instructions still works.
 
@@ -119,7 +120,7 @@ audio output, PINE on its own slot).
 Without `PCSX2_AGENT_INI` the base is one line (`[UI] SettingsVersion = 1`) and
 every other key takes PCSX2's built-in default. The BIOS-only suite and the
 MCP suite pass on that path on the current base (macOS, 131/131 and 22/22),
-and so do the three game tests with one commercial game. If a game misbehaves
+and so do the game tests with one commercial game. If a game misbehaves
 on it, the other path is a full ini: run the built emulator once by hand on a throw-away data
 folder, finish the first-run wizard, and use the ini it wrote:
 

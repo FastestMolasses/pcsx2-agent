@@ -46,27 +46,32 @@ Nothing about any game is built in.
   load only with a build of that base (branch `base/v2.9.114`;
   [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
 - **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
-  build under Rosetta 2. On this base (version 0.9.0): `test_offline.py`
-  74/74, `test_sessions.py` 35/35, `test_cleanup.py` 82/82, `test_client.py`
-  40/40, `v1_smoke.py --full` 70/70, `test_bios.py` 144/144, `test_mcp.py`
-  31/31 (BIOS boot, no game), and with one commercial
-  game `test_game.py` 41/41, `test_step.py` 8/8, `test_restore.py` 11/11,
-  `test_observer.py` 25/25, `test_exactness.py` 78/78: tick
+  build under Rosetta 2. On this base (version 0.10.0): `test_offline.py`
+  91/91, `test_sessions.py` 35/35, `test_cleanup.py --emulator` 82/82 (66/66
+  without `--emulator`), `test_client.py` 40/40, `v1_smoke.py --full` 70/70,
+  `test_bios.py` 144/144, `test_mcp.py` 32/32 (BIOS boot, no game); the five
+  game tests on the fork's test program (`test_game.py` 43/43, `test_step.py`
+  8/8, `test_restore.py` 11/11, `test_observer.py` 27/27, `test_discover.py`
+  20/20); and four of them with one commercial game (41/41, 8/8, 11/11,
+  25/25), and `test_exactness.py` 78/78 on both: tick
   stepping, exact save/load, replay and observation without observer effect
   hold on this base, feature by feature in cycles and whole-machine state
-  ([agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md): 93 claims, 12 proven,
-  45 proven with limits, 17 disproved and fixed or documented, 19 untested) ([agent/docs/TESTS.md](agent/docs/TESTS.md)).
+  ([agent/docs/TESTS.md](agent/docs/TESTS.md);
+  [agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md): 93 claims, 12 proven,
+  45 proven with limits, 17 disproved and fixed or documented, 19 untested).
 - **Platform risk**: that configuration depends on Rosetta 2, which Apple plans
   to phase out, and the layer lives in the x86-64 recompilers, so there is no
   native arm64 path yet ([agent/docs/ROADMAP.md](agent/docs/ROADMAP.md)).
 - **CI** (GitHub Actions, no emulator, no BIOS, no game): the emulator-free
   tests pass on Linux, macOS and Windows with Python 3.10 and 3.15; the
-  whole emulator with the engine builds on Linux (clang) and its sources are
-  also parsed by GCC; the Windows build job has not completed a run yet
+  whole emulator with the engine builds on Linux (clang) and on Windows
+  (MSVC 19.52 through CMake), and its sources are also parsed by GCC; the
+  emulator itself was never started on Linux or Windows
   ([agent/docs/TESTS.md](agent/docs/TESTS.md#continuous-integration)).
 - **The game tests need no game**: they run on a small test program the
-  repository generates (a BIOS is still required), 41/41, 8/8 and 11/11 on
-  macOS; with your own game they test far more of the emulator.
+  repository generates (a BIOS is still required): five tests, 43/43, 8/8,
+  11/11, 27/27 and 20/20 on macOS; with your own game they test far more of
+  the emulator.
 - **Never run**: the emulator with this layer on Linux, Windows or an Intel
   Mac. The game tests were run with one commercial game only; run them with
   yours before you rely on exact replay.

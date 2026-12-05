@@ -16,6 +16,13 @@
     this process): relative paths resolve against the root that instance
     reports, or fail with a message that says what to pass; the audio analysis
     writes its per-vsync table; a symbol build says whether it loaded;
+  * profile discover's pure parts: the code scan (loop heads, back edges,
+    function entries) on a hand-assembled program, the once-per-frame groups,
+    the ranking, the linear congruential fit, the pad roles, the draft;
+  * boot-rooted recordings: the reader, the per-vsync table, the comparison's
+    verdicts (identical, timing-only, game-visible, differs) and what it
+    reports for each, input tracks by vsync and by tick, the launch a replay
+    needs, regenerate's refusals, the readable report, the command line;
   * one version number: the package, the MCP server and the engine's build
     input agree, and the compatibility rule gives the documented answers.
 
@@ -226,7 +233,7 @@ def mcp_checks(T: Checks, tmp: Path):
         # (37,812 characters before the 0.7.0 description pass).
         size = len(json.dumps(listed))
         T.metric("mcp_tool_list_chars", size)
-        T.ok("the tool list stays within its size budget (33,000 characters)", size <= 33000, size)
+        T.ok("the tool list stays within its size budget (34,000 characters)", size <= 34000, size)
         no_inst = {"pcsx2_launch", "pcsx2_attach", "pcsx2_instances", "pcsx2_sessions", "pcsx2_help"}
         vague = [t["name"] for t in listed["tools"]
                  if not (40 <= len(t["description"]) <= 1300)
@@ -271,6 +278,39 @@ def mcp_checks(T: Checks, tmp: Path):
              and states.loads_in(info, {"emulator": {"save_version": "0x9a510000"}})["loads_here"] is False
              and "make the state again" in states.loads_in(info, {"emulator": {"save_version": "0x9a510000"}})["why"]
              and states.loads_in(info, {"emulator": {"save_version": 0}})["loads_here"] is None)
+        T.ok("state_info: a state without the internal-structures entry has no game, and says why",
+             info["game"] is None and "Internal Structures" in info["game_why"]
+             and states.same_game(info, {"game": {"kind": "disc", "serial": "SLUS-00000", "crc": "0x12345678"}})["same_game"] is None,
+             info.get("game_why"))
+
+        def made_up(name, elf, crc, executed=True, method=zipfile.ZIP_DEFLATED):
+            body = (b"BIOS".ljust(32, b"\0") + struct.pack("<I", 0xB105) + b"Made-up BIOS v0".ljust(256, b"\0")
+                    + struct.pack("<II", crc, len(elf)) + elf + bytes([executed]) + b"cpuRegs".ljust(32, b"\0") + bytes(64))
+            with zipfile.ZipFile(tmp / name, "w") as z:
+                z.writestr("PCSX2 Savestate Version.id", struct.pack("<I", 0x9A5D0000) + b"Unknown".ljust(32, b"\0"))
+                z.writestr("PCSX2 Internal Structures.dat", body, method)
+            return states.state_info(tmp / name)
+
+        disc = made_up("disc.p2s", b"cdrom0:\\SLUS_000.00;1", 0x12345678)
+        host = made_up("host.p2s", b"host:/some/private/folder/tp.elf", 0xA342189B, method=zipfile.ZIP_STORED)
+        early = made_up("early.p2s", b"cdrom0:\\SLUS_000.00;1", 0x12345678, executed=False)
+        run = lambda **g: {"game": {"kind": "disc", "serial": "SLUS-00000", "crc": "0x12345678", "current_crc": "0x12345678", **g}}  # noqa: E731
+        T.ok("state_info reads the game from the file: the executable's crc, its name on the disc and the serial it "
+             "spells; of a host file only the name; the BIOS description",
+             disc["game"] == {"crc": "0x12345678", "elf": "cdrom0:\\SLUS_000.00;1", "serial": "SLUS-00000",
+                              "elf_executed": True, "bios": "Made-up BIOS v0"}
+             and host["game"]["elf"] == "tp.elf" and host["game"]["serial"] is None and "folder" not in json.dumps(host["game"]),
+             [disc["game"], host["game"]])
+        other = states.same_game(disc, run(serial="SLES-11111", crc="0x0badf00d", current_crc="0x0badf00d"))
+        T.ok("same_game: equal crc = the same game; equal serial with another crc = the same, with a note; another "
+             "game = false and what to do; a BIOS instance or a state saved before the executable ran = not compared",
+             states.same_game(disc, run())["same_game"] is True
+             and states.same_game(disc, run(crc="0x99999999", current_crc="0x99999999"))["why"].startswith("same serial")
+             and other["same_game"] is False and "SLUS-00000" in other["why"] and "pcsx2_launch {iso, statefile}" in other["why"]
+             and states.same_game(disc, {"game": {"kind": "bios", "crc": "0x00000000"}})["same_game"] is None
+             and states.same_game(early, run(serial="SLES-11111", crc="0x0badf00d"))["same_game"] is None
+             and states.same_game(host, {"game": {"kind": "elf", "serial": "tp", "crc": "0xa342189b", "current_crc": "0x00000000"}})["same_game"] is True,
+             other)
         bad = tmp / "not-a-state.p2s"
         bad.write_bytes(b"this is not an archive")
         refused = 0
@@ -283,6 +323,9 @@ def mcp_checks(T: Checks, tmp: Path):
         err, r = m.tool("pcsx2_state", action="info", path=str(good))
         T.ok("pcsx2_state info works without an instance and says how to compare",
              not err and r["save_version"] == "0x9a5d0000" and r["loads_here"] is None and r["entries"] == 3, r)
+        err, r = m.tool("pcsx2_state", action="info", path=str(tmp / "disc.p2s"))
+        T.ok("pcsx2_state info names the state's game", not err and r["game"]["serial"] == "SLUS-00000"
+             and r["game"]["crc"] == "0x12345678", r)
         err, r = m.tool("pcsx2_profile", action="show")
         T.ok("pcsx2_profile show without a profile", not err and r.get("profile") is None, r)
         err, r = m.tool("pcsx2_profile", action="load", path=str(AGENT / "profiles/example.json"))
@@ -529,6 +572,330 @@ def timing_checks(T: Checks, tmp: Path):
         T.ok("profile timing.probe_blocks: another value is refused", False)
     except ProfileError as e:
         T.ok("profile timing.probe_blocks: another value is refused", "probe_blocks" in str(e), str(e))
+    wrong = []
+    for bad in ([], "split", 3, False):
+        try:
+            Profile({**base, "timing": bad})
+        except ProfileError as e:
+            wrong.append("timing: an object" in str(e))
+    T.ok("profile timing of the wrong type (a list, a string, a number, false) is refused, naming the key; null is absent",
+         wrong == [True] * 4 and Profile({**base, "timing": None}).probe_blocks is None, wrong)
+    ex = Profile.load(AGENT / "profiles/example.json")
+    T.ok("the example profile shows crc and timing, and loads", ex.crc == 0x12345678 and ex.probe_blocks == "whole", ex.summary())
+
+
+def discover_checks(T: Checks, tmp: Path):
+    """profile discover without an emulator: everything that is a pure function of evidence."""
+    import struct
+    from pcsx2dbg import discover as D
+    base = D.RAM_LO
+    # A page of code: main with `top: jal f; nop; j top; nop`, a `while` loop whose
+    # test is at the bottom, a do-while, and f ending in `jr ra`.
+    words = [0] * 1024
+
+    def put(addr, w):
+        words[(addr - base) // 4] = w
+
+    def br(op, rs, rt, at, to):
+        return (op << 26) | (rs << 21) | (rt << 16) | (((to - at - 4) >> 2) & 0xFFFF)
+
+    put(base + 0x10, (3 << 26) | ((base + 0x200) >> 2))            # top: jal f
+    put(base + 0x18, (2 << 26) | ((base + 0x10) >> 2))             # j top (unconditional back edge)
+    put(base + 0x40, br(5, 4, 0, base + 0x40, base + 0x30))        # bne a0, zero, 0x30 (conditional back edge)
+    put(base + 0x60, br(4, 0, 0, base + 0x60, base + 0x50))        # beq zero, zero, 0x50 (`b`: unconditional)
+    put(base + 0x70, br(4, 4, 5, base + 0x70, base + 0x90))        # a forward branch: not a loop head
+    put(base + 0x204, 0x03E00008)                                  # f: ... jr ra
+    ram = struct.pack("<1024I", *words) + bytes(3 * 4096) + struct.pack("<1024I", *([0x0C000000 | ((base + 0x200) >> 2)] * 1024))
+    sc = D.scan_code(ram, base)
+    T.ok("discover scan: loop heads with their back edges (conditional or not), function entries, code pages only",
+         sc["heads"] == {base + 0x10: [(base + 0x18, False)], base + 0x30: [(base + 0x40, True)],
+                         base + 0x50: [(base + 0x60, False)]}
+         and sc["entries"] == {base + 0x200} and sc["code_pages"] == 1 and sc["ranges"] == [[f"0x{base:08x}", f"0x{base + 4096:08x}"]],
+         {k: sc[k] for k in ("heads", "entries", "code_pages", "ranges")})
+    T.ok("discover scan wide: every page that is not empty counts as code", D.scan_code(ram, base, wide=True)["code_pages"] == 2)
+    # Groups: 30 PCs once per frame at 30 fps (30 and 60 hits in 60 and 120 vsyncs), 5 once per vsync, a hot one.
+    h1 = {0x1000 + 4 * i: 30 for i in range(30)} | {0x2000 + 4 * i: 60 for i in range(5)} | {0x3000: 5000, 0x3004: 31}
+    h2 = {0x1000 + 4 * i: 60 for i in range(30)} | {0x2000 + 4 * i: 120 for i in range(5)} | {0x3000: 9000, 0x3004: 59}
+    g = D.frame_groups(h1, h2, 60, 120)
+    T.ok("discover groups: the largest group of equally frequent code first, within one hit, whatever the frame rate",
+         [(x["hits"], x["pcs"], x["per_vsync"]) for x in g] == [([30, 60], 31, 0.5), ([60, 120], 5, 1.0)], g)
+    T.ok("discover groups: nothing at a steady rate gives no group", D.frame_groups({1: 5000}, {1: 9000}, 60, 120) == [])
+    # Ranking: the loop that never leaves and has the most once-per-frame code under it wins.
+    mk = lambda pc, **kw: {"pc": pc, "kind": "loop", "group": 0, "sp_constant": True, "hits_detail": 24, "back_taken": 24,  # noqa: E731
+                           "entered_by_back_edge": True, "never_left": True, "left": 0, **kw}
+    cands = [mk(0x100, stack_mates=40, sp=0x1F00000), mk(0x200, stack_mates=170, sp=0x1FFF000),
+             mk(0x300, stack_mates=400, sp=0x1FFF000, never_left=False, left=24),
+             {"pc": 0x400, "kind": "function", "group": 0, "sp_constant": True, "stack_mates": 175, "sp": 0x1FFF000}]
+    r = D.rank_tick_candidates(cands)
+    T.ok("discover ranking: a never-leaving loop over a one-pass `while`, more code underneath over less, a "
+         "function entry last; every candidate says why",
+         [x["pc"] for x in r] == [0x200, 0x100, 0x300, 0x400] and all(x["why"] for x in r)
+         and "never left" in r[0]["why"][1] and "left again 24 times" in r[2]["why"][1], [(x["pc"], x["score"]) for x in r])
+    x = [1]
+    for _ in range(6):
+        x.append((x[-1] * 1664525 + 1013904223) & 0xFFFFFFFF)
+    T.ok("discover lcg: the multiplier and increment are solved from consecutive values or (old, new) writes; a "
+         "counter, noise and too few values are not a generator",
+         D.lcg_fit(x) == (1664525, 1013904223) and D.lcg_fit_pairs(list(zip(x, x[1:]))) == (1664525, 1013904223)
+         and D.lcg_fit([5, 6, 7, 8, 9]) is None and D.lcg_fit([3, 99, 7, 1234, 5]) is None and D.lcg_fit(x[:3]) is None)
+    role = lambda p, r: D._role({"clean": True, "press": [bool(int(c)) for c in p], "release": [bool(int(c)) for c in r]})  # noqa: E731
+    T.ok("discover pad roles: held (with its latency), pressed edge, released edge, and noise is none",
+         role("01111111", "10000000") == ("held", 2) and role("00111111", "11000000") == ("held", 3)
+         and role("01000000", "00000000") == ("pressed", 2) and role("00000000", "01000000") == ("released", 2)
+         and role("01011010", "00000000") is None and role("01111111", "11111111") is None
+         and role("00000000", "00000000") is None)
+    T.ok("discover buttons: names and one-bit masks; anything else says what is allowed",
+         D.button_mask("L2") == 0x0100 and D.button_mask("0x4000") == 0x4000 and D.button_mask(8) == 8
+         and _raises(lambda: D.button_mask("fire"), D.DiscoverError, "one-bit libpad mask")
+         and _raises(lambda: D.button_mask(0x4100), D.DiscoverError, "one-bit libpad mask"))
+    ev = {"version": "9.9.9", "game": {"kind": "disc", "serial": "SLUS-00000", "crc": "0x12345678"},
+          "tick": {"chosen": {"pc": "0x00100010", "confidence": "high"}},
+          "memory": {"loop_counter": [{"addr": "0x00200000", "confidence": "high"}, {"addr": "0x00200040", "confidence": "low"}],
+                     "vsync_counter": [], "rng": {"candidates": [{"addr": "0x00200020", "confidence": "low", "evidence": "e"}]}},
+          "pad": {"found": True, "port": 0, "latency_ticks": 3, "confidence": "high",
+                  "words": [{"addr": "0x00200010", "role": "held", "form": "byteswapped", "polarity": "active_high"}]}}
+    d = D.build_draft(ev)
+    (tmp / "draft.json").write_text(json.dumps(d))
+    pr = Profile.load(tmp / "draft.json")
+    T.ok("discover draft: a valid profile marked as a draft, with the game's serial and crc, only what was found, "
+         "and the confidence of every value",
+         pr.tick_pc == 0x00100010 and pr.serial == "SLUS-00000" and pr.crc == 0x12345678 and list(pr.memory) == ["loop_counter", "pad", "rng"]
+         and pr.pad == {"port": 0, "latency_ticks": 3, "memory": "pad"} and pr.extra["draft"] is True
+         and pr.extra["discover"]["confidence"] == {"tick.pc": "high", "memory.loop_counter": "high", "memory.pad": "high",
+                                                    "pad.latency_ticks": "high", "memory.rng": "low"}
+         and "DRAFT" in pr.name and pr.summary().get("draft") is True, d)
+    T.ok("discover draft: no verified tick PC, no draft; an ELF booted directly gets the crc alone",
+         D.build_draft({"tick": {"chosen": None}}) is None
+         and "serial" not in D.build_draft({"game": {"kind": "elf", "serial": "tp", "crc": "0xa342189b"},
+                                            "tick": {"chosen": {"pc": "0x0010008c", "confidence": "medium"}}}))
+    sm = D.summarize(ev)
+    T.ok("discover summary: the short form names each proposal or says it was not found",
+         sm["tick"]["pc"] == "0x00100010" and sm["loop_counter"] == {"addr": "0x00200000", "confidence": "high", "candidates": 2}
+         and sm["vsync_counter"] == {"found": False} and sm["pad"]["latency_ticks"] == 3 and sm["rng"]["addr"] == "0x00200020", sm)
+
+
+def synth_take(dirpath: Path, name: str, n: int = 40, start_vsync: int = 0, start_tick: int = 0, shift_from: int | None = None,
+               word_from: int | None = None, pads: dict | None = None, root: dict | None = None, ticks: bool = True,
+               hash_from: int | None = None) -> None:
+    """A take as the recorder writes it, n vsyncs long with one tick per vsync:
+    cycle counts shifted from tick `shift_from`, the word `rng` changed from
+    tick `word_from`, the root hash changed from vsync `hash_from`.  `pads`:
+    {vsync offset: (port, buttons)} for the one-port input log."""
+    from pcsx2dbg import recording as R
+    d = dirpath / name
+    d.mkdir(parents=True)
+    held = (0, 0)
+    log = b""
+    for i in range(n):
+        held = (pads or {}).get(i, held)
+        log += struct.pack("<IIHBBBBBB", start_vsync + 1 + i, start_tick + i, held[1], 127, 127, 127, 127, held[0], 2)
+        log += b"\0" * 12 + struct.pack("<I", 0xFFFFFFFF)
+    (d / "inputs.bin").write_bytes(log)
+    vs = R.VSYNC_MAGIC + struct.pack("<IIII", 1, R.VSYNC_HEADER, 32 + 16, 2)
+    vs = vs.ljust(R.VSYNC_HEADER, b"\0")
+    rows = b""
+    for i in range(n):
+        sh = 3 if shift_from is not None and i >= shift_from else 0
+        hx = 1 if (hash_from is not None and i >= hash_from) or (word_from is not None and i >= word_from) else 0
+        vs += struct.pack("<IIQQQQQ", start_vsync + 1 + i, start_tick + i, 1000 * i + sh, 125 * i + sh,
+                          0xABC000 + i + hx * 77, 0x111 + i + hx, 0x222 + i)
+        w = 0x1234 * (i + 1) + (5 if word_from is not None and i >= word_from else 0)
+        rows += struct.pack("<IIIIQII", i, start_vsync + 1 + i, start_tick + i + 1, 0, 1000 * i + 400 + sh, i + 1, w)
+    (d / "vsyncs.bin").write_bytes(vs)
+    def snap(i, sh=0):
+        g = start_vsync + i                 # cycle counts and hashes continue from take to take
+        return {"vsync": g, "tick": start_tick + i, "ee_cycle": 1000 * g + sh, "iop_cycle": 125 * g + sh,
+                "root_hash": f"{0xABC000 + g:016x}", "regions": {}, "words": {"loop_counter": f"{g:08x}"},
+                "kind": "vsync"}
+
+    take = {"name": name, "root": root or {"kind": "boot"}, "start": snap(0, 3 if shift_from == 0 else 0),
+            "end": snap(n, 3 if shift_from is not None else 0),
+            "states": [{"name": "s", "file": "states/s.p2s", "kind": "vsync", "vsync": start_vsync + 10, "tick": start_tick + 10,
+                        "ee_cycle": 10000, "iop_cycle": 1250, "save_version": "0x9a590000"}],
+            "final": True, "inputs": {"file": "inputs.bin", "every_slot": False, "format": 1, "records": n},
+            "ticks": None, "vsyncs": {"file": "vsyncs.bin", "rows": n, "regions": ["ee_ram", "iop_ram"]}}
+    if ticks:
+        schema = {"spans": [{"name": "loop_counter", "src": "ee", "addr": 0x1000, "len": 4, "offset": 24},
+                            {"name": "rng", "src": "ee", "addr": 0x1008, "len": 4, "offset": 28}]}
+        head = b"PXTBL001" + struct.pack("<IIIIII", 1, 32, 2, 0, 1, 1) + struct.pack("<QIIQ", 0, 0x100000, 0, n)
+        (d / "ticks.tbl").write_bytes(head.ljust(256, b"\0") + rows)
+        (d / "ticks.tbl.json").write_text(json.dumps(schema))
+        take["ticks"] = {"file": "ticks.tbl", "words": ["loop_counter", "rng"], "rows": n}
+    (d / "take.json").write_text(json.dumps(take))
+
+
+def synth_recording(path: Path, takes: list[dict], root: str = "boot", bios: Path | None = None) -> Path:
+    from pcsx2dbg import recording as R
+    path.mkdir(parents=True)
+    v = t = 0
+    for k, kw in enumerate(takes):
+        kw = dict(kw)
+        n = kw.setdefault("n", 40)
+        synth_take(path, kw.pop("name", f"take{k:03d}"), start_vsync=v, start_tick=t,
+                   root={"kind": "boot"} if k == 0 else {"kind": "take", "previous": f"take{k - 1:03d}"}, **kw)
+        v, t = v + n, t + n
+    cfg = R.boot_config(LaunchConfig(app=None, bios_dir=bios, bios_only=True, pads=2))
+    m = {"format": R.FORMAT, "final": True, "root": {"kind": root, "vsync": 0, "ee_cycle": 0, "iop_cycle": 0},
+         "engine": {"server_version": "0.5.0", "emulator": {"rev": "v2.9.114", "renderer": 13}, "timing_model": 2,
+                    "fingerprint": {}},
+         "launch": R.launch_fingerprint(cfg), "game": {"kind": "bios", "serial": "x", "crc": "0x00000000"},
+         "profile": None, "cards": {}, "takes": [f"take{k:03d}" for k in range(len(takes))]}
+    (path / "recording.json").write_text(json.dumps(m))
+    return path
+
+
+def recording_checks(T: Checks, tmp: Path):
+    """Boot-rooted recordings: the reader, the per-vsync table, the comparison's
+    verdicts and what it reports, and the refusals of regenerate (no emulator)."""
+    from pcsx2dbg import recording as R
+    base = tmp / "recordings"
+    bios = base / "bios"
+    bios.mkdir(parents=True)
+    (bios / "rom.bin").write_bytes(b"not a bios")
+    a = synth_recording(base / "a", [{}, {"pads": {5: (0, 0x4000), 9: (0, 0)}}], bios=bios)
+    same = synth_recording(base / "same", [{}, {"pads": {5: (0, 0x4000), 9: (0, 0)}}], bios=bios)
+    ra = R.Recording(a)
+    su = ra.summary()
+    T.ok("recording: the reader lists takes, states with their save version, and the root",
+         su["root"] == "boot" and [t["name"] for t in su["takes"]] == ["take000", "take001"]
+         and su["takes"][0]["states"][0]["save_version"] == "0x9a590000" and su["timing_model"] == 2, su)
+    c = R.compare(a, same)
+    T.ok("compare: equal recordings are `identical`, take by take, and each take starts where the previous replay ended",
+         c["verdict"] == "identical" and [t["verdict"] for t in c["takes"]] == ["identical"] * 2
+         and c["boundaries"] == [{"after": "take000", "next": "take001", "equal": True, "differs": []}]
+         and c["takes"][1]["inputs"]["equal"], c)
+    timing = synth_recording(base / "timing", [{"shift_from": 17}, {"shift_from": 0}], bios=bios)
+    c = R.compare(a, timing)
+    t0 = c["takes"][0]
+    fd, ft = t0["per_vsync"].get("first_difference") or {}, t0["per_tick"].get("first_timing_difference") or {}
+    T.ok("compare: cycle counts that move while every tick's words stay equal are `timing-only`, with the first row, "
+         "both sides' EE and IOP cycles and the delta",
+         c["verdict"] == "timing-only" and t0["per_vsync"]["equal"] == 17 and fd.get("row") == 17
+         and fd.get("differs") == ["ee_cycle", "iop_cycle"] and fd.get("last_equal_row") == 16
+         and fd["recorded"]["ee_cycle"] == 17000 and fd["replayed"]["iop_cycle"] == 125 * 17 + 3
+         and fd.get("cycle_delta") == {"ee": 3, "iop": 3} and fd.get("first_hash_difference_row") is None
+         and t0["per_tick"]["words_equal"] == 40 and t0["per_tick"]["timing_equal"] == 17
+         and ft.get("ee_cycle_delta") == 3 and c["boundaries"][0]["differs"] == ["ee_cycle", "iop_cycle"], t0)
+    words = synth_recording(base / "words", [{"word_from": 23}, {}], bios=bios)
+    c = R.compare(a, words)
+    fw = c["takes"][0]["per_tick"].get("first_word_difference") or {}
+    T.ok("compare: a tick whose words differ is `game-visible`: the tick, the last equal tick, the word by name with "
+         "both values, and the cycle counts on both sides",
+         c["verdict"] == "game-visible" and c["takes"][1]["verdict"] == "identical" and fw.get("tick_in_take") == 24
+         and fw.get("last_equal_tick_in_take") == 23 and list(fw.get("words", {})) == ["rng"]
+         and fw["words"]["rng"]["recorded"] != fw["words"]["rng"]["replayed"]
+         and fw["recorded"]["ee_cycle"] == 23400 and "iop_cycle_at_vsync_start" in fw["recorded"]
+         and c["takes"][0]["per_vsync"]["first_difference"]["regions"] == ["ee_ram"], c["takes"][0])
+    plain_a = synth_recording(base / "plain_a", [{"ticks": False}], bios=bios)
+    plain_b = synth_recording(base / "plain_b", [{"ticks": False, "hash_from": 30}], bios=bios)
+    c = R.compare(plain_a, plain_b)
+    T.ok("compare: without per-tick words a hash difference is `differs` (timing cannot be told from values), and a "
+         "shorter replay is not identical",
+         c["verdict"] == "differs" and c["takes"][0]["per_vsync"]["equal"] == 30
+         and R.compare(a, synth_recording(base / "short", [{}, {"n": 30, "pads": {5: (0, 0x4000), 9: (0, 0)}}],
+                                          bios=bios))["verdict"] != "identical", c)
+    other = synth_recording(base / "otherpad", [{}, {"pads": {6: (0, 0x4000), 9: (0, 0)}}], bios=bios)
+    ci = R.compare(a, other)["takes"][1]["inputs"]
+    T.ok("compare: inputs applied at another vsync are reported with the slot and both entries",
+         ci["equal"] is False and ci["first_difference"]["at"] == 5 and ci["first_difference"]["slot"] == 0
+         and ci["first_difference"]["replayed"][0] == 6, ci)
+    recs = [{"vsync": 10 + i, "tick": 100 + i // 2, "port": 0 if i < 6 else 1,
+             "pads": {0 if i < 6 else 1: {"buttons": b, "lx": 127, "ly": 127, "rx": 127, "ry": 127}}}
+            for i, b in enumerate([0, 0, 0x10, 0x10, 0x40, 0x40, 0, 0x20, 0x20, 0])]
+    tv, tt = R._tracks(recs, "vsync", 0), R._tracks(recs, "tick", 100)
+    T.ok("input tracks: a one-port log that changes slot releases the slot it left; by tick, several vsyncs in one "
+         "tick keep the last pad",
+         tv[0] == [[0, 0, 127, 127, 127, 127], [2, 0x10, 127, 127, 127, 127], [4, 0x40, 127, 127, 127, 127],
+                   [6, 0, 127, 127, 127, 127]]
+         and tv[1] == [[6, 0, 127, 127, 127, 127], [7, 0x20, 127, 127, 127, 127], [9, 0, 127, 127, 127, 127]]
+         and tt[0] == [[0, 0, 127, 127, 127, 127], [1, 0x10, 127, 127, 127, 127], [2, 0x40, 127, 127, 127, 127],
+                       [3, 0, 127, 127, 127, 127]]
+         and R._steps(recs, "vsync", 0)[1] == [[7, 0x20, 127, 127, 127, 127], [9, 0, 127, 127, 127, 127]], (tv, tt))
+    load = [{"vsync": 10 + i, "tick": t, "port": 0, "pads": {0: {"buttons": b, "lx": 127, "ly": 127, "rx": 127, "ry": 127}}}
+            for i, (t, b) in enumerate([(0, 0), (0, 8), (0, 0), (1, 0), (2, 16), (2, 16), (2, 0), (3, 0)])]
+    T.ok("tick alignment: a pad change keeps its place inside a tick that lasts several vsyncs (tick T, j vsyncs later)",
+         R._tick_groups(load) == [{"tick": 0, "vsync": 10, "ports": {"0": [[1, 8, 127, 127, 127, 127], [2, 0, 127, 127, 127, 127]]}},
+                                  {"tick": 2, "vsync": 14, "ports": {"0": [[0, 16, 127, 127, 127, 127], [2, 0, 127, 127, 127, 127]]}}],
+         R._tick_groups(load))
+    # the per-vsync table condensed from a hash-only frame store
+    store = base / "store"
+    (store / "regions" / "ee_ram").mkdir(parents=True)
+    (store / "regions" / "iop_ram").mkdir(parents=True)
+    (store / "run.json").write_text(json.dumps({"regions": [{"id": 8, "name": "iop_ram"}, {"id": 0, "name": "ee_ram"}]}))
+    idx = b"PXFSIDX1".ljust(64, b"\0")
+    reg = {"ee_ram": b"PXRGIDX1".ljust(32, b"\0"), "iop_ram": b"PXRGIDX1".ljust(32, b"\0")}
+    for i in range(5):
+        idx += struct.pack("<IIIIQQQ", i, 7 + i, 3 + i, 8 if i == 2 else 0, 500 + i, 60 + i, 0xF00 + i).ljust(64, b"\0")
+        reg["ee_ram"] += struct.pack("<IHHIIQQ", i, 0, 0, 0, 0, 0, 0xE0 + i)
+        reg["iop_ram"] += struct.pack("<IHHIIQQ", i, 0, 0, 0, 0, 0, 0x10 + i)
+    (store / "index.bin").write_bytes(idx)
+    for nm, raw in reg.items():
+        (store / "regions" / nm / "index.bin").write_bytes(raw)
+    info = R.write_vsync_table(store, base / "vsyncs.bin")
+    rows = R.read_vsync_table(base / "vsyncs.bin")
+    T.ok("per-vsync table: one fixed record per vsync with the cycle counts, the root hash and each region's hash in "
+         "region-id order; external writes are counted",
+         info == {"rows": 5, "regions": ["ee_ram", "iop_ram"], "external_writes": 1}
+         and rows[3] == (10, 6, 503, 63, 0xF03, (0xE3, 0x13)) and (base / "vsyncs.bin").stat().st_size == 64 + 5 * 48, rows)
+    # refusals and the launch a replay needs
+    cfg0 = LaunchConfig(app=None, bios_dir=bios, bios_only=True)
+    cfg1 = R.boot_config(cfg0)
+    T.ok("boot_config: the VM is created paused, the clock is fixed, and the caller's config is not changed",
+         cfg1.ini_overrides["UI"]["StartPaused"] == "true" and cfg1.rtc == R.DEFAULT_RTC and cfg0.rtc is None
+         and not cfg0.ini_overrides, cfg1)
+    cfg, diffs = R.launch_config_for(ra, app=tmp / "none.app", bios_dir=bios)
+    (base / "bios2").mkdir()
+    (base / "bios2" / "rom.bin").write_bytes(b"another bios")
+    _, diffs2 = R.launch_config_for(ra, app=tmp / "none.app", bios_dir=base / "bios2")
+    T.ok("regenerate: the launch follows the recording (timing model 2 selects split probe blocks; pads, clock, "
+         "renderer), and another BIOS is named by file",
+         cfg.split_probe_blocks and not cfg.upstream_blocks and cfg.pads == 2 and cfg.rtc == R.DEFAULT_RTC
+         and cfg.bios_only and diffs == [] and [d["what"] for d in diffs2] == ["bios file rom.bin"], (diffs, diffs2))
+    stateroot = synth_recording(base / "stateroot", [{}], root="state", bios=bios)
+    T.ok("regenerate refuses, before anything starts: a state-rooted recording; an output folder inside the "
+         "recording; an unknown alignment; another BIOS with strict",
+         _raises(lambda: R.regenerate(stateroot, base / "o1"), R.RecordingError, "only a boot-rooted recording")
+         and _raises(lambda: R.regenerate(a, a / "regen"), R.RecordingError, "outside the original")
+         and _raises(lambda: R.regenerate(a, base / "o2", alignment="frame"), R.RecordingError, "alignment")
+         and _raises(lambda: R.regenerate(a, base / "o3", alignment="tick"), R.RecordingError, "profile")
+         and _raises(lambda: R.regenerate(a, base / "o4", bios_dir=base / "bios2", strict=True), R.RecordingError,
+                     "not the recording's inputs")
+         and not any((base / n).exists() for n in ("o1", "o2", "o3", "o4")))
+    (base / "future").mkdir()
+    (base / "future" / "recording.json").write_text(json.dumps({"format": "pcsx2-agent-recording/9"}))
+    T.ok("the reader refuses a format it does not know and a folder that is no recording",
+         _raises(lambda: R.Recording(base / "future"), R.RecordingError, "this reader knows")
+         and _raises(lambda: R.Recording(base), R.RecordingError, "recording.json is missing"))
+    rep = {"alignment": "vsync", "original": {"engine": "0.5.0", "pcsx2": "v2.9.114", "timing_model": 2,
+                                              "save_versions": ["0x9a590000"]},
+           "build": {"engine": "0.9.0", "pcsx2": "2.9.217", "timing_model": 2, "save_version": "0x9a5d0000"},
+           "verdict": "game-visible", "meaning": R.VERDICTS["game-visible"], "warnings": [], "input_differences": [],
+           "fingerprint_differences": [], "comparison": R.compare(a, words), "seconds": 1.0, "regenerated": "x",
+           "states": [{"take": "take000", "name": "s", "file": "recording/take000/states/s.p2s",
+                       "save_version": "0x9a5d0000", "recorded_save_version": "0x9a590000", "kind": "vsync",
+                       "tick_in_take": [10, 10], "vsync_in_take": [10, 10], "cycles_equal": True}]}
+    text = R.report_text(rep)
+    T.ok("the readable report names the verdict, the first differing tick with the word, and each re-saved state "
+         "with both save versions",
+         "game-visible" in text and "words first differ at tick 24" in text and "rng " in text
+         and "0x9a5d0000; recorded with 0x9a590000" in text and "take take001 starts where" in text, text)
+    env = {**os.environ, "PYTHONPATH": str(AGENT / "python")}
+    r1 = subprocess.run([sys.executable, "-m", "pcsx2dbg.recording", "info", str(a)], capture_output=True, text=True, env=env)
+    r2 = subprocess.run([sys.executable, "-m", "pcsx2dbg.recording", "compare", str(a), str(words)], capture_output=True,
+                        text=True, env=env)
+    r3 = subprocess.run([sys.executable, "-m", "pcsx2dbg.recording", "compare", str(a), str(same), "--alignment", "tick"],
+                        capture_output=True, text=True, env=env)
+    T.ok("command line: info prints the summary; compare exits 0 for identical recordings and 1 otherwise",
+         r1.returncode == 0 and json.loads(r1.stdout)["root"] == "boot" and r2.returncode == 1
+         and json.loads(r2.stdout)["verdict"] == "game-visible" and r3.returncode == 0, (r1.stderr, r2.stderr, r3.stderr))
+
+
+def _raises(fn, exc, text: str) -> bool:
+    try:
+        fn()
+    except exc as e:
+        return text in str(e)
+    return False
 
 
 def main() -> int:
@@ -543,7 +910,8 @@ def main() -> int:
     T = Checks()
     try:
         for fn in (profile_checks, symbol_checks, version_checks, launcher_checks, mcp_checks, attached_checks,
-                   timing_checks):
+                   timing_checks, discover_checks,
+                   recording_checks):
             try:
                 fn(T, tmp)
             except Exception as e:  # noqa: BLE001

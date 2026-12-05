@@ -272,7 +272,7 @@ namespace AgentDebug
 		}
 	}
 
-	// 0.9.0: whether code can fall into pc from the instruction before it. A stop
+	// 0.10.0: whether code can fall into pc from the instruction before it. A stop
 	// probe makes its PC a block start; where a block would otherwise run through
 	// that PC, arming the probe changes that block's shape (DETERMINISM.md, "Whole
 	// probe blocks"). A static test of the two instructions before pc: it says
@@ -1275,7 +1275,7 @@ namespace AgentDebug
 		w.kvh32("tick_pc", pc);
 		w.kv("cpu", cpu == 1 ? "iop" : "ee");
 		w.kv("tick", static_cast<unsigned long long>(g_tick.load()));
-		// 0.9.0: the one case in which arming the tick PC is not timing-neutral.
+		// 0.10.0: the one case in which arming the tick PC is not timing-neutral.
 		bool through = false;
 		if (pc)
 			RunOnCPU([&]() { through = Run_PathMayRunThrough(cpu, pc); });
@@ -1346,7 +1346,7 @@ namespace AgentDebug
 
 		std::vector<u32> ids;
 		std::vector<u32> delaySlots;
-		std::vector<u32> throughPcs; // 0.9.0: stop probes at PCs a path may run through
+		std::vector<u32> throughPcs; // 0.10.0: stop probes at PCs a path may run through
 		size_t armed = 0;
 		double tArm = 0;
 		RunOnCPU([&]() {
@@ -1861,7 +1861,7 @@ namespace AgentDebug
 		if (!FileSystem::RenamePath(tmp.c_str(), path.c_str()))
 			return ReplyError("cannot rename " + tmp);
 		const double tZip = NowSeconds() - t1;
-		// 0.9.0: `<path>.json` says what the state was saved under (configuration
+		// 0.10.0: `<path>.json` says what the state was saved under (configuration
 		// keys and fingerprint, the game, the build). state_load compares it.
 		std::string side;
 		RunOnCPU([&]() { side = Config_SidecarJson("state"); });
@@ -1928,7 +1928,7 @@ namespace AgentDebug
 							"from the saving session; launch with the state as -statefile instead");
 		w.kv("paused", VMPaused());
 		{
-			// 0.9.0: a state saved by 0.9.0 or later has `<path>.json` next to it.
+			// 0.10.0: a state saved by 0.10.0 or later has `<path>.json` next to it.
 			std::vector<u8> sj;
 			JV j;
 			std::string e;

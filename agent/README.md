@@ -34,15 +34,17 @@ image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md
 Base: PCSX2 v2.9.217 ([docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md); states
 made on an earlier base load only with a build of that base). Built and run on
 **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**; on this base
-(version 0.9.0) `test_offline.py` 74/74, `test_sessions.py` 35/35,
-`test_cleanup.py` 82/82, `test_client.py` 40/40, `v1_smoke.py --full` 70/70,
-`test_bios.py` 144/144 and `test_mcp.py` 31/31
-pass, and with one commercial game `test_game.py` 41/41, `test_step.py` 8/8,
-`test_restore.py` 11/11, `test_observer.py` 25/25 and `test_exactness.py` 78/78 ([docs/TESTS.md](docs/TESTS.md)). The five game tests
-also run on the fork's own test program, with no game (43/43, 8/8, 11/11, 27/27, 78/78). What they prove and
-what they do not, claim by claim: [docs/EXACTNESS.md](docs/EXACTNESS.md). CI
+(version 0.10.0) `test_offline.py` 91/91, `test_sessions.py` 35/35,
+`test_cleanup.py --emulator` 82/82 (66/66 without `--emulator`),
+`test_client.py` 40/40, `v1_smoke.py --full` 70/70, `test_bios.py` 144/144
+and `test_mcp.py` 32/32 pass; the five game tests pass on the fork's own test
+program, with no game (`test_game.py` 43/43, `test_step.py` 8/8,
+`test_restore.py` 11/11, `test_observer.py` 27/27, `test_discover.py` 20/20),
+and the first four with one commercial game (41/41, 8/8, 11/11, 25/25;
+[docs/TESTS.md](docs/TESTS.md)); `test_exactness.py` 78/78 on both. What they
+prove and what they do not, claim by claim: [docs/EXACTNESS.md](docs/EXACTNESS.md). CI
 runs the emulator-free tests on Linux, macOS and Windows and builds the
-emulator on Linux (the Windows build job has not completed a run yet); it
+emulator on Linux (clang) and on Windows (MSVC through CMake); it
 starts no emulator, so the launcher's Linux and Windows paths remain
 unverified. A native arm64 build is not available.
 Details: [docs/BUILD.md](docs/BUILD.md).
@@ -109,10 +111,10 @@ with Session() as s:                                   # takes the run lock
 | Path | What |
 |---|---|
 | `mcp-server/pcsx2_agent_mcp.py` | MCP server (stdio, standard library only): 59 tools, server instructions, the docs as resources `pcsx2://docs/...` |
-| `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap / clean), `cleanup` (what a session leaves on disk and the only code that deletes it), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `tables`, `audio` |
+| `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap / clean), `cleanup` (what a session leaves on disk and the only code that deletes it), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `recording` (boot-rooted recordings; regeneration on another emulator build), `tables`, `audio` |
 | `profiles/example.json` | an example profile with made-up values |
 | `mcp.example.json` | an example `.mcp.json` |
-| `tests/` | `test_offline.py`, `test_sessions.py`, `check_mcp_stdio.py`, `check_docs.py`, `test_cleanup.py`, `test_client.py` (no emulator; the first four run in CI on Linux, macOS and Windows); `test_bios.py`, `test_mcp.py`, `v1_smoke.py` (your BIOS); `test_game.py`, `test_step.py`, `test_restore.py` (your BIOS and the fork's own test program in `tests/testprog/`, or your game + profile) |
+| `tests/` | `test_offline.py`, `test_sessions.py`, `check_mcp_stdio.py`, `check_docs.py`, `test_cleanup.py`, `test_client.py` (no emulator; all six run in CI on Linux, macOS and Windows); `test_bios.py`, `test_mcp.py`, `v1_smoke.py` (your BIOS); `test_game.py`, `test_step.py`, `test_restore.py`, `test_observer.py`, `test_discover.py` (your BIOS and the fork's own test program in `tests/testprog/`, or your game + profile) |
 | `scripts/` | `build_deps_macos_x64.sh`, `sign_app.sh` |
 | `../pcsx2/DebugTools/Agent*.cpp`, `DebugServer.*` | the in-emulator engine (GPL-3.0+) |
 

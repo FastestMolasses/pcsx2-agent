@@ -113,8 +113,11 @@ pcsx2_shutdown {all: true}
 
 Notes on each step:
 
-- **Launch.** Without a profile, call `pcsx2_tick {pc: "0x00100000"}` yourself
-  (a placeholder: use your game's main-loop top). `bios_only: true` boots the
+- **Launch.** Without a profile, bring the game to a menu or to gameplay
+  (`pcsx2_run {until:{vsyncs:N}}`, `pcsx2_pad_press`) and call `pcsx2_profile
+  {action:"discover"}`: it proposes the tick PC and the rest as a draft
+  profile, which you review and load. Or set a tick PC you already know with
+  `pcsx2_tick {pc: "0x00100000"}` (a placeholder). `bios_only: true` boots the
   BIOS with no disc. To start from a save state, pass
   `statefile: "/path/to/state.p2s"` at launch.
 - **Run by ticks** only once the game is in its main loop. During a movie or
@@ -161,6 +164,7 @@ with Session() as s:                                     # takes the run lock
 | I want to... | Use | Notes |
 |---|---|---|
 | Start an emulator | `pcsx2_launch` | hidden, scratch data, run lock, lease |
+| Start on a game that has no profile | `pcsx2_profile {action:"discover"}` | proposes the tick PC, counters, pad word and latency, RNG as a draft with evidence; applies nothing ([PROFILES.md](PROFILES.md#the-automated-way-profile-discover)) |
 | Load the game-specific values | `pcsx2_profile {action:"load", path}` or `pcsx2_launch {profile}` | `read` returns the named memory now |
 | Run N vsyncs, N ticks, or to the Nth hit of a PC | `pcsx2_run {until}` | one request, exact stop |
 | Play tick by tick: pad in, values out | `pcsx2_step_ticks` | one request per tick; refuses a running VM |
@@ -173,6 +177,7 @@ with Session() as s:                                     # takes the run lock
 | Know which functions run, how often, with which arguments | `pcsx2_probe {kind:"count"}`, `{kind:"log"}` | inline: no observer effect |
 | Halt at a PC | `pcsx2_run {until:{pc}}` or `pcsx2_probe {kind:"stop"}` | the PC becomes a block start |
 | Record every frame and rewind | `pcsx2_capture`, `pcsx2_restore_frame` | rewind needs state keyframes (`state_every` > 0, the default) |
+| Make a recording that survives an emulator update, and replay it on another build | `pcsx2_launch {boot_recording:true}`, `pcsx2_capture {action:"record_start" ... "record_stop"}`, `pcsx2_capture {action:"regenerate"}` | rooted at power-on; states are accelerators ([RECIPES.md](RECIPES.md#15-a-recording-that-outlives-the-emulator-version)) |
 | Query a recording without an emulator | `pcsx2_store` | info, read, diff, history, first_where, field_png, inputs, verify |
 | Find where two runs first differ | `pcsx2_store {action:"diverge"}` | frame, then regions, pages, bytes |
 | Check that two machine states are equal | `pcsx2_hash_regions` | equal root hashes |

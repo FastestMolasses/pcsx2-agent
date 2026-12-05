@@ -8,7 +8,7 @@ not evidence. A sentence in a doc or a comment is a claim; only a check that
 would fail if the claim were false counts as proof, and a claim that cannot
 be made true is rewritten until it says exactly what holds.
 
-State of this page: engine 0.9.0, after the exactness audit of 2026-12-05
+State of this page: engine 0.10.0, after the exactness audit of 2026-12-05
 (branch `exactness-audit`). Measured on one machine (Apple M1 Pro, macOS, the
 x86_64 build under Rosetta 2, base PCSX2 v2.9.217), on the fork's test
 program and on one commercial game from a gameplay state. Nothing here was
@@ -43,7 +43,7 @@ Statuses:
 |---|---|
 | **proven** | a repository test compares the property directly, in cycles and state, on the test program and on one commercial game |
 | **proven with limits** | as above, under a limit the row states (one PC, one renderer, a short horizon, the test program only) |
-| **disproved, fixed** | the claim was false or its check could not see a violation; the engine or the tools were changed in 0.9.0 and a test with a failing control now holds it |
+| **disproved, fixed** | the claim was false or its check could not see a violation; the engine or the tools were changed in 0.10.0 and a test with a failing control now holds it |
 | **disproved, documented** | the claim was false and cannot be made true; the docs now say what holds |
 | **untested** | asserted, or supported only by reading the code; the row says what experiment would decide it |
 
@@ -167,7 +167,7 @@ named).
 
 | # | Defect | Severity for a decompilation project | What was done | Held by |
 |---|---|---|---|---|
-| 1 | **Recordings did not say which machine they were made on.** Speed hacks, clamp and round modes, the game database's fixes, patches, the BIOS: none was recorded with a store, a state or an input log (only renderer, MTVU and the timing model, and only in a store). Measured: four of PCSX2's default-on or optional speed settings change the machine history of one game (table below), and nothing warned when a replay or a comparison crossed them | high: two people's captures of "the same" run can differ, and a replay can fail, with no way to see why | `config`, the fingerprint, provenance in every recording, warnings naming the differing keys, the reference configuration and the launcher preset (0.9.0) | `test_exactness.py`: provenance checks and the control with altered keys |
+| 1 | **Recordings did not say which machine they were made on.** Speed hacks, clamp and round modes, the game database's fixes, patches, the BIOS: none was recorded with a store, a state or an input log (only renderer, MTVU and the timing model, and only in a store). Measured: four of PCSX2's default-on or optional speed settings change the machine history of one game (table below), and nothing warned when a replay or a comparison crossed them | high: two people's captures of "the same" run can differ, and a replay can fail, with no way to see why | `config`, the fingerprint, provenance in every recording, warnings naming the differing keys, the reference configuration and the launcher preset (0.10.0) | `test_exactness.py`: provenance checks and the control with altered keys |
 | 2 | **`restore_frame`'s `verified` ignored the cycle counters.** It compared root hashes; the cycle counters are in no hashed region | high: "verified" was the tool's strongest word and could be true for a replay standing at another emulated instant | every replayed frame's ee_cycle and iop_cycle must equal the recorded ones (`cycles_verified`) | control: a store with one cycle count off by one does not verify |
 | 3 | **The divergence finder ignored `iop_cycle` and the stores' lengths** | medium: an IOP-side timing difference with equal memory at the vsync was reported as "no divergence"; so was a store that simply ended early | compares iop_cycle; reports `frames_a`, `frames_b`, `same_length` | `test_offline.py` still passes; exercised by `test_game.py` |
 | 4 | **"Equal root hashes mean equal machine state"** (three docs and a tool text). The hash covers RAM, register arrays and CPU registers, not cycles, GS memory, the event schedule or device internals | high as a habit: comparing roots alone is how the 0.7.x probe defect stayed hidden | wording corrected everywhere; the END instrument compares what the hash cannot see | the instruments section; END in every `test_exactness.py` variant |
@@ -183,12 +183,12 @@ named).
 A capture is comparable with another capture, on this machine or another,
 only if both ran the same emulated machine. PCSX2's machine depends on its
 settings and on the game (the game database turns on per-game fixes and
-overrides clamp and round modes when the game starts). Since 0.9.0 the engine
+overrides clamp and round modes when the game starts). Since 0.10.0 the engine
 reports the effective configuration (`config`: flat keys, one fingerprint),
 writes it into every recording, and the tools warn, naming the keys, when a
 replay or a comparison crosses two configurations
-([API.md](API.md#configuration-provenance-090),
-[FORMATS.md](FORMATS.md#9-provenance-the-configuration-of-a-recording-090)).
+([API.md](API.md#configuration-provenance-0100),
+[FORMATS.md](FORMATS.md#10-provenance-the-configuration-of-a-recording-0100)).
 
 `reference-1` is the configuration a ground-truth capture is expected to
 run with. `config.reference.deviations` lists every key that differs, with
@@ -220,7 +220,7 @@ the keys say so, the reference does not pick one).
 the launcher writes the reference values into the ini explicitly
 (`LaunchConfig.preset`, default `"auto"`; `REFERENCE_INI` in
 `agent/python/pcsx2dbg/launcher.py`) and fixes the clock at 2026-01-01
-00:00:00 unless `rtc` is given. Before 0.9.0 the generated ini wrote none of
+00:00:00 unless `rtc` is given. Before 0.10.0 the generated ini wrote none of
 it: speed hacks, game fixes, clamping and rounding were whatever PCSX2's
 built-in defaults were (on this base the same values, so no recording's
 timing changed), nothing recorded them, and a cold boot from the Python
@@ -278,7 +278,7 @@ is stated and how it stood at 0.8.0.
 | OBS-03 | inline probes on the IOP have no observer effect | **proven with limits** | `test_exactness.py`: count probes on up to 12 sampled hot IOP block PCs and the two instructions after each, in the same variant as OBS-01. The test program gives the IOP little to do: the game run is the evidence |
 | OBS-04 | arming the tick PC at a branch target changes nothing | **proven with limits** | `test_observer.py` (one PC per program); `test_exactness.py`: armed at one third of the run and disarmed at two thirds, REC and END equal |
 | OBS-05 | the same for an IOP stop probe at the exception vector | **proven with limits** | `test_observer.py`: one address |
-| OBS-06 | a stop probe at a PC a path runs through: bounded, and the same in every armed run | **proven with limits** | `test_exactness.py`: two armed runs agree; the difference against the unarmed run is reported as a metric (test program: no difference, +0 EE and +0 IOP cycles at the last vsync; one game: no difference, +0 EE and +0 IOP cycles at the last vsync). No bound is proven. Since 0.9.0 `set_tick_pc` and `probe_add` flag such a PC (`path_may_run_through`, `run_through_pcs`) |
+| OBS-06 | a stop probe at a PC a path runs through: bounded, and the same in every armed run | **proven with limits** | `test_exactness.py`: two armed runs agree; the difference against the unarmed run is reported as a metric (test program: no difference, +0 EE and +0 IOP cycles at the last vsync; one game: no difference, +0 EE and +0 IOP cycles at the last vsync). No bound is proven. Since 0.10.0 `set_tick_pc` and `probe_add` flag such a PC (`path_may_run_through`, `run_through_pcs`) |
 | OBS-07 | a capture with contents and fields equals the free run | **proven** | `test_exactness.py`: hash-only and contents+fields captures, stepped and free running: REC and END equal; the store's per-frame cycles are the stops' own |
 | OBS-08 | state keyframes in a capture do not perturb | **proven** | `test_exactness.py`: state keyframes every 8 frames, stepped and free running: REC and END equal (END after the two non-machine fields above; before that neutralisation this row looked false) |
 | OBS-09 | tables, the audio tap, GS reads and memory reads are read-only | **proven** | `test_exactness.py`: each on against off, REC and END; GS field and VRAM reads and hardware-register reads at every stop; the same reads, hashes and status queries from a second client while the VM runs. GS reads: software renderer only (GS-03) |
@@ -296,25 +296,25 @@ is stated and how it stood at 0.8.0.
 | SAVE-05 | a state restores the pad it was saved with | **proven with limits** | `test_game.py`: the emulator's pad object, not a guest read; DualShock 2 only; pressure reduced to pressed or not |
 | SAVE-06 | `checkpoint_restore` restores the v1 pad hold | **proven with limits** | `test_restore.py`: a reply field |
 | SAVE-07 | exact loads restore SPU2 voice decoding | **proven with limits** | `test_exactness.py` on the game: the SPU2 state entry is in END for every restore variant (SAVE-03, OBS-08). No sample-by-sample audio comparison across a load |
-| SAVE-08 | exact loads keep the saved event scheduling; vsync timing is rescaled when frame-rate settings differ | **untested** | the rescale path has no test; since 0.9.0 a state's side file and `state_load` name a differing `gs.framerate_*` |
+| SAVE-08 | exact loads keep the saved event scheduling; vsync timing is rescaled when frame-rate settings differ | **untested** | the rescale path has no test; since 0.10.0 a state's side file and `state_load` name a differing `gs.framerate_*` |
 | SAVE-09 | a game state loaded into a VM that never booted the game diverges, and `state_load` warns | **proven with limits** | `test_game.py` checks only the good case |
-| SAVE-10 | `restore_frame` is verified on every replayed frame | **disproved, fixed** | `verified` compared root hashes only; the cycle counters are in no hash. 0.9.0: every replayed frame's ee_cycle and iop_cycle must equal the recorded ones (`cycles_verified`); `test_exactness.py` control: a store with one cycle count off by one does not verify |
+| SAVE-10 | `restore_frame` is verified on every replayed frame | **disproved, fixed** | `verified` compared root hashes only; the cycle counters are in no hash. 0.10.0: every replayed frame's ee_cycle and iop_cycle must equal the recorded ones (`cycles_verified`); `test_exactness.py` control: a store with one cycle count off by one does not verify |
 | SAVE-11 | a state carries no block shapes | **proven with limits** | `test_observer.py` |
-| REPLAY-01 | a start state plus the applied pad per vsync replays a run exactly | **proven with limits** | `test_bios.py` (BIOS menus, replay against replay, no iop_cycle before 0.9.0's `diverge`). No input-log replay test on a game: the open item with the highest value |
+| REPLAY-01 | a start state plus the applied pad per vsync replays a run exactly | **proven with limits** | `test_bios.py` (BIOS menus, replay against replay, no iop_cycle before 0.10.0's `diverge`). No input-log replay test on a game: the open item with the highest value |
 | REPLAY-02 | recordings made before 0.8.0 replay exactly with split probe blocks | **untested** | hand runs only; no fixture in the repository |
 | REPLAY-03 | `restore_frame` and `inputs.replay()` select the recording's timing model | **proven with limits** | `test_observer.py`, `test_offline.py`; the switch is not undone afterwards |
 | REPLAY-04 | a replay arms the store's stop probes | **disproved, documented** | it does not: `restore_frame` compares and warns, `inputs.replay()` warns on a tick-PC mismatch. FORMATS.md now says `restore_frame` warns |
 | REPLAY-05 | same checkpoint, same run, twice: identical | **proven** | `test_exactness.py` baseline: REC and END, twice; `test_game.py`, `test_observer.py` |
 | REPLAY-06 | instances launched the same way from one state replay identically in parallel | **proven with limits** | `test_game.py`: two instances, per-vsync root and ee_cycle |
-| REPLAY-07 | a fixed RTC makes cold boots repeat | **untested** | no test compares two cold boots. 0.9.0 fixes the clock by default with the generated ini and records it (`rtc.*`) |
+| REPLAY-07 | a fixed RTC makes cold boots repeat | **untested** | no test compares two cold boots. 0.10.0 fixes the clock by default with the generated ini and records it (`rtc.*`) |
 | REPLAY-08 | the input log holds the pad actually applied, whatever set it | **proven with limits** | `test_bios.py` for timeline, v1 and replay sources. Host input: by reading, the record is written before that vsync's host poll, so a host-played take may replay one vsync late; untested (the launcher turns host input off) |
-| REPLAY-09 | engine versions moved no timing | **proven with limits** | 0.8.0 to 0.9.0: `test_exactness.py`'s baseline digest on the test program and on the game is the same on both engines. Earlier versions: hand runs |
+| REPLAY-09 | engine versions moved no timing | **proven with limits** | 0.8.0 to 0.10.0: `test_exactness.py`'s baseline digest on the test program and on the game is the same on both engines. Earlier versions: hand runs |
 | PAD-01 | input applies at a vsync start | **proven with limits** | `test_bios.py`: the emulator's pad object; when the game sees it is game-specific |
 | PAD-02 | injected frames are deterministic regardless of host input | **untested** | holds only because the launcher disables host input; untested with host input on |
 | MEM-01 | v2 reads have no side effects | **proven** | `test_exactness.py`: 64 KiB reads of both hardware-register arrays, SPU2 registers, GS privileged registers, the scratchpad and VU memory, at every stop and from a second client while running: REC and END equal |
 | MEM-02 | segment spellings fold; unmapped bytes read as 0 and clear `all_mapped` | **proven with limits** | `test_exactness.py`: one RAM word through the 0x2, 0x3, 0x8 and 0xA spellings; unaligned and partial reads; a read across the end of RAM; unmapped memory. Addresses are folded by fixed rules, not through the guest's TLB |
 | MEM-03 | `mem_write` drops stale compiled code | **untested** | never tested on code. By reading: an IOP write while the IOP's cache-isolation bit is set is dropped yet counted; EE writes through the 0x2/0x3 spellings bypass the checked path; register-array and VU writes are raw stores |
-| MEM-04 | writes count as external mutations and flag the frame | **proven with limits** | `test_exactness.py`: the count (`external_writes`) rises by one per `mem_write` and is recorded with every recording since 0.9.0. The frame flag and its position are untested |
+| MEM-04 | writes count as external mutations and flag the frame | **proven with limits** | `test_exactness.py`: the count (`external_writes`) rises by one per `mem_write` and is recorded with every recording since 0.10.0. The frame flag and its position are untested |
 | MEM-05 | `step_ticks` hash equals `hash_regions` | **proven** | `test_bios.py` |
 | MEM-06 | a frame store reconstructs offline to the recorded pages | **proven with limits** | `test_bios.py`, `test_game.py`: the store against itself |
 | MEM-07 | v1 `read_memory` semantics | **proven with limits** | `test_bios.py`: 16 bytes. v1 IOP reads call hardware handlers, and the v1 `watch_change` poller does so on host time: do not use v1 IOP reads or `watch_change` in compared runs |
@@ -332,9 +332,9 @@ is stated and how it stood at 0.8.0.
 | CARD-02 | states carry each card's seat | **untested** | no repository test |
 | CARD-03 | `card_status` and the unused card change nothing | **proven with limits** | `card_status` at every stop and while running: REC and END equal (`test_exactness.py`). A state does not carry the card image: a replay across a save to the card starts from a different card |
 | CFG-01 | MTVU did not cause divergence | **proven with limits** | one game, one state, 120 vsyncs: the machine history with MTVU on equals MTVU off, VU1 memory hashed (table above). Not a guarantee: the reference keeps it off |
-| CFG-02 | the game tests pass on the generated minimal ini | **proven with limits** | one game. 0.9.0: that ini is now the reference configuration, written out and recorded |
+| CFG-02 | the game tests pass on the generated minimal ini | **proven with limits** | one game. 0.10.0: that ini is now the reference configuration, written out and recorded |
 | CFG-03 | applying a profile sets the tick PC and loads symbols | **disproved, documented** | it can also select the probe block shape and zeroes the tick counter (PROFILES.md is the profile lane's) |
-| CFG-04 | settings that change emulation are part of "the same machine" | **disproved, fixed** | nothing recorded or enforced them. 0.9.0: `config`, the fingerprint, provenance in every recording, warnings that name the differing keys; `test_exactness.py` control |
+| CFG-04 | settings that change emulation are part of "the same machine" | **disproved, fixed** | nothing recorded or enforced them. 0.10.0: `config`, the fingerprint, provenance in every recording, warnings that name the differing keys; `test_exactness.py` control |
 | CFG-05 | only the x86-64 recompilers under Rosetta 2 on one machine were run | **disproved, documented** | an admitted limit every row inherits |
 | NUM-01 | `ee_cycle` and `iop_cycle` are 64-bit | **proven with limits** | by reading; `test_exactness.py`: stop, `state` and `hash_regions` report the same values at a stop, and a store's per-frame cycles equal the stops' |
 | NUM-02 | v1 `status.cycles` is the low 32 bits | **untested** | by reading |
@@ -352,7 +352,7 @@ is stated and how it stood at 0.8.0.
 | FMT-04 | frame flag bits | **untested** | FORMATS.md and `pxfs.py` disagree about bit 7 |
 | NEW-01 | a frame record equals a stop at the same vsync | **disproved, documented** | it does not, in `ee_hw`, `iop_hw` and `cpu_ee` (the vsync's interrupt bits); RAM regions equal. Found by `test_exactness.py`, which now holds exactly that; FORMATS.md says it |
 | NEW-02 | two state files of one machine are byte-identical | **disproved, documented** | not in two fields that are not machine state (`readAmount`, `cpuRegs.code`): see the instruments section |
-| NEW-03 | the divergence finder reports any difference between two stores | **disproved, fixed** | it ignored iop_cycle and the stores' lengths; 0.9.0 compares the first and reports the second (`same_length`) |
+| NEW-03 | the divergence finder reports any difference between two stores | **disproved, fixed** | it ignored iop_cycle and the stores' lengths; 0.10.0 compares the first and reports the second (`same_length`) |
 | NEW-04 | a recording says which configuration it was made under | **disproved, fixed** | CFG-04 |
 | NEW-05 | host speed and host load do not change the machine | **proven with limits** | one game, 120 vsyncs: under 10 CPU hogs and with the frame limiter on, the baseline's history equals the idle unlimited run (table above); `test_step.py`, `test_restore.py` under load |
 | NEW-06 | a second client can observe a running VM | **proven with limits** | yes for `async` runs (`test_exactness.py`: hundreds of `state` polls per run). While a blocking `run` is in progress the server did not answer the second connection's `state` in this audit's first attempt (0 polls); not investigated further: use `async` + `run_wait` when another client must observe |
@@ -399,7 +399,7 @@ and the assessment then (PROVEN, PROVEN-WITH-LIMITS, WEAK, UNTESTED,
 CONTRADICTED). Line numbers refer to that commit. It is kept because it says
 where each claim lives; the status table above says where each stands now.
 "Configuration recorded today" and "Launcher ini settings" describe 0.8.0:
-since 0.9.0 the configuration is recorded and the generated ini writes the
+since 0.10.0 the configuration is recorded and the generated ini writes the
 reference values ([The reference configuration](#the-reference-configuration)).
 
 ### Limits of the tests as they stood at 0.8.0

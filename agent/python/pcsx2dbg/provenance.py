@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 PCSX2 agent-debug fork contributors
 # SPDX-License-Identifier: MIT
-"""Configuration provenance (0.9.0): what a recording was made under, and
+"""Configuration provenance (0.10.0): what a recording was made under, and
 whether an instance (or another recording) is the same machine.
 
 PCSX2 changes emulation per setting (speed hacks, clamp and rounding modes,
@@ -17,7 +17,7 @@ writes it into every recording:
     chk = provenance.check(client, rec)             # {same, differing:[{key, recorded, now}], warning?}
     provenance.diff(rec_a, rec_b)                    # two recordings
 
-Offline apart from `check`.  A recording made before 0.9.0 has no provenance:
+Offline apart from `check`.  A recording made before 0.10.0 has no provenance:
 `recorded()` returns None and `check()` says so (`recorded: False`).
 """
 from __future__ import annotations
@@ -57,7 +57,7 @@ def diff(rec_a: dict | None, rec_b: dict | None) -> dict:
     """Two recordings: {comparable, same, differing: [{key, a, b}], game_same}."""
     if not rec_a or not rec_b:
         return {"comparable": False, "same": None, "differing": [],
-                "note": "a recording made before 0.9.0 carries no configuration: nothing to compare"}
+                "note": "a recording made before 0.10.0 carries no configuration: nothing to compare"}
     d = diff_keys(rec_a["config"]["keys"], rec_b["config"]["keys"])
     ga, gb = rec_a.get("game") or {}, rec_b.get("game") or {}
     return {"comparable": True, "same": not d, "differing": d,
@@ -74,17 +74,17 @@ def live(client) -> dict:
 
 def check(client, rec: dict | None) -> dict:
     """A recording against the running instance: {recorded, same, differing:
-    [{key, recorded, now}], game_same, warning?}.  An engine before 0.9.0 has
+    [{key, recorded, now}], game_same, warning?}.  An engine before 0.10.0 has
     no `config` command: {recorded, same: None, warning}."""
     if rec is None:
         return {"recorded": False, "same": None, "differing": [],
-                "warning": "the recording carries no configuration (made before 0.9.0): it cannot be checked "
+                "warning": "the recording carries no configuration (made before 0.10.0): it cannot be checked "
                            "against this instance"}
     try:
         now = live(client)
     except Exception as e:      # noqa: BLE001  (an older engine answers "unknown command")
         return {"recorded": True, "same": None, "differing": [],
-                "warning": f"this engine does not report its configuration ({e}): update it to 0.9.0"}
+                "warning": f"this engine does not report its configuration ({e}): update it to 0.10.0"}
     d = [{"key": x["key"], "recorded": x["a"], "now": x["b"]}
          for x in diff_keys(rec["config"]["keys"], now["config"]["keys"])]
     g, n = rec.get("game") or {}, now["game"]

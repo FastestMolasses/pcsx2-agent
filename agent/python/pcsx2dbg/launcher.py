@@ -167,7 +167,7 @@ class LaunchConfig:
     present: bool = False                    # copy frames to the hidden window (off: no 120 Hz cap)
     audio_backend: str = "Null"              # host audio output (emulation is unaffected)
     rtc: str | None = None                   # "YYYY-MM-DD HH:MM:SS" fixed RTC for cold boots
-    preset: str = "auto"                     # 0.9.0: "reference" writes the reference configuration for ground-truth
+    preset: str = "auto"                     # 0.10.0: "reference" writes the reference configuration for ground-truth
                                              # captures into the ini (REFERENCE_INI below, agent/docs/EXACTNESS.md);
                                              # "none" writes none of it; "auto" = "reference" with the generated
                                              # minimal ini, "none" with a base ini of your own
@@ -178,6 +178,9 @@ class LaunchConfig:
     split_probe_blocks: bool = False         # the 0.4.0-0.7.x timing: an armed stop probe (the tick PC) splits its block;
                                              # needed to replay recordings made by those versions with a stop probe armed
     allow_incompatible_engine: bool = False  # keep an emulator build this client cannot drive (compatibility())
+    cards: dict[int, Path] = dataclasses.field(default_factory=dict)  # {1 | 2: memory-card image}: copied into the
+                                             # scratch as that slot's card (never opened in place); a slot without
+                                             # one starts with a fresh, unformatted 8 MiB card
     extra_args: list[str] = dataclasses.field(default_factory=list)
     ini_overrides: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
     boot_timeout_s: float = 120.0
@@ -210,7 +213,7 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
-# The reference configuration for ground-truth captures (0.9.0), as ini keys.  Every value except the
+# The reference configuration for ground-truth captures (0.10.0), as ini keys.  Every value except the
 # fixed clock is PCSX2's own default on the current base, written out so that the configuration does
 # not move when a base ini or a later PCSX2 changes a default.  The engine reports the configuration in
 # force (`config`), its fingerprint and every deviation from the reference; agent/docs/EXACTNESS.md
@@ -850,6 +853,10 @@ class Session:
         for f in sorted(bios_src.iterdir()):
             if f.is_file():
                 shutil.copy2(f, root / "bios" / f.name)  # .nvm/.mec copies: the BIOS writes them
+        for slot, card in sorted((cfg.cards or {}).items()):
+            if int(slot) not in (1, 2) or not Path(card).expanduser().is_file():
+                raise LaunchError(f"cards: {{1 | 2: an existing memory-card image}}, not {slot!r}: {card}")
+            shutil.copy2(Path(card).expanduser(), root / "memcards" / f"Mcd{int(slot):03d}.ps2")  # PCSX2's default names
         k = len(self.instances)
         pine_slot = cfg.pine_slot if cfg.pine_slot is not None else (28011 if k == 0 else 28100 + k)
         (root / "inis" / "PCSX2.ini").write_text(

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 PCSX2 agent-debug fork contributors
 // SPDX-License-Identifier: GPL-3.0+
 
-// Configuration provenance (0.9.0): the emulation-affecting configuration that
+// Configuration provenance (0.10.0): the emulation-affecting configuration that
 // is in force right now, as flat "key": "value" strings, with one fingerprint.
 //
 // PCSX2 changes emulation per setting (speed hacks, clamp and rounding modes,
@@ -268,7 +268,7 @@ namespace AgentDebug
 		const JV* rk = recorded ? recorded->get("keys") : nullptr;
 		if (!rk || !rk->isObject())
 		{
-			w.kv("config_recorded", false); // made before 0.9.0: nothing to compare
+			w.kv("config_recorded", false); // made before 0.10.0: nothing to compare
 			return 0;
 		}
 		w.kv("config_recorded", true);

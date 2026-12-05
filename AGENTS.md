@@ -46,7 +46,9 @@ give a full base ini, [agent/docs/SETUP.md](agent/docs/SETUP.md#the-base-ini)):
 4. `pcsx2_gs {action: "field", path: "now.png"}`
 5. `pcsx2_shutdown {all: true}`
 
-No profile for the game yet: [agent/docs/PROFILES.md](agent/docs/PROFILES.md).
+No profile for the game yet: run it to a menu or to gameplay, then
+`pcsx2_profile {action: "discover"}` proposes one (a draft with evidence;
+[agent/docs/PROFILES.md](agent/docs/PROFILES.md)).
 No emulator needed to check the toolkit: `python3 agent/tests/test_offline.py`.
 
 **Docs** (all under `agent/`)

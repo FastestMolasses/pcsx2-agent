@@ -594,7 +594,7 @@ def main() -> int:
                     T.ok("a stop probe at a PC a path runs through: two armed runs agree with each other",
                          recs == recs2, first_diff(recs, recs2))
 
-            # ---------------------------------------------------------------- configuration provenance (0.9.0)
+            # ---------------------------------------------------------------- configuration provenance (0.10.0)
             from pcsx2dbg import provenance
             reset()
             cf = c.call("config")

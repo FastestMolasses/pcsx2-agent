@@ -5,7 +5,12 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
-## 0.9.0 (2026-12-05): the exactness audit: configuration provenance, cycle-verified restores, a ledger
+## 0.10.0 (2026-12-05): the exactness audit: configuration provenance, cycle-verified restores, a ledger
+
+0.10.0 is the engine after two lanes that both worked as 0.9.0 were merged:
+the exactness audit (this entry) and profile discovery with the recordings
+that outlive the emulator version (the next two entries). Where this entry's
+changes are named elsewhere in the docs they carry 0.10.0.
 
 The audit's ledger is [EXACTNESS.md](EXACTNESS.md): every exactness claim the
 fork makes, the test behind it and its units, what was disproved and what is
@@ -25,7 +30,7 @@ a `state_save`, `<log>.json` next to an input log. `restore_frame` replies
 `config_warning`, `pcsx2dbg.inputs.replay()` returns `config`, and the new
 module `pcsx2dbg.provenance` (`recorded`, `check`, `diff`, `live`) compares
 recordings with an instance or with each other, naming the differing keys.
-Before 0.9.0 a recording said nothing about speed hacks, clamping, rounding,
+Before 0.10.0 a recording said nothing about speed hacks, clamping, rounding,
 game fixes, patches or the BIOS, and nothing warned when a replay ran on a
 different machine.
 
@@ -65,6 +70,89 @@ the fork runs its own timing model, not upstream's.
 
 - New test `agent/tests/test_exactness.py`; new engine file
   `pcsx2/DebugTools/AgentConfig.cpp`; new module `pcsx2dbg/provenance.py`.
+## Recordings that outlive the emulator version (2026-12-05; Python side, engine unchanged)
+
+**Boot-rooted recordings and regeneration by replay** (`pcsx2dbg.recording`,
+command line `python3 -m pcsx2dbg.recording`, MCP `pcsx2_launch
+{boot_recording}` and `pcsx2_capture {action: record_start | record_state |
+record_take | record_stop | record_info | record_compare | regenerate}`). A
+save state loads only in the emulator version that saved it, so every
+recording rooted at a state is lost at an upstream update that raises the
+save-state version. A recording rooted at power-on is not: the instance is
+created paused with a fixed clock, and the recording keeps the launch
+settings, the BIOS files' and the disc's identity, the memory-card images,
+every pad slot's input from the first vsync, the profile's words at every
+tick and cycle counts and hashes at every vsync; its states are accelerators
+tagged with their save version. `recording.regenerate(recording, out,
+app=...)` replays it from power-on on any build, saves every state again at
+its instant and reports, take by take, the first vsync and the first tick
+that differ (which words, both sides' cycle counts, the last equal tick), with
+inputs applied on the recorded vsync timeline or keyed by game tick. Format
+`pcsx2-agent-recording/1` ([FORMATS.md](FORMATS.md)); why and what each
+alignment proves: [DETERMINISM.md](DETERMINISM.md#recordings-across-emulator-versions);
+measured between PCSX2 v2.9.114 and v2.9.217:
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured).
+
+- A recording is a chain of takes; a later take can be recorded in another
+  process from the previous take's end state (`Recorder.resume`), and the
+  whole chain regenerates from the first take's power-on in one pass.
+- `LaunchConfig.cards` {1 | 2: image}: a memory-card image is copied into the
+  instance's scratch as that slot's card. Without it a slot starts with a
+  fresh, unformatted card, as before.
+- `agent/tests/test_regen.py`: the same-build round trip (regular suite), and
+  with `--record-app` the check across two builds; `--refs` keeps reference
+  recordings for the upstream-update procedure
+  ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)).
+- The MCP tool list's size budget went from 33,000 to 34,000 characters for
+  the new actions (33,887 now).
+
+## 0.9.0 (2026-12-05): profile discover
+
+**`profile discover`: a draft profile for a new game.** `pcsx2_profile
+{action:"discover"}` (Python `pcsx2dbg.discover.discover(client, root)`,
+command line `python3 -m pcsx2dbg.discover`) runs the procedure of
+[PROFILES.md](PROFILES.md) against a game that is in a menu or in gameplay
+and proposes, each with evidence and a confidence: the tick PC (count probes
+on every loop head and function entry, the once-per-frame group, each loop's
+back edge and stack pointer, then verification by stepping 300 ticks in the
+current state and in every state given); `loop_counter` and `vsync_counter`
+(+1 per tick, told apart by the writer's stack and the place in the frame);
+the pad word, its role (held or edge-triggered), bit order and
+`pad.latency_ticks` (two buttons pressed, held and released from a
+checkpoint); and a linear congruential generator. It writes
+`profile.draft.json` and `evidence.json` under the instance root and applies
+nothing: the machine state, the tick PC, probes and write watches are put
+back. The engine is unchanged by this; it uses probes, write watches,
+`step_ticks` and checkpoints as they were. Results on the test program and on
+one commercial game: [PROFILES.md](PROFILES.md#the-automated-way-profile-discover).
+
+- **A state file says which game it belongs to.** `states.state_info(path)`
+  and `pcsx2_state {action:"info"}` report `game` {crc, elf, serial,
+  elf_executed, bios}, read from the state's (zstd) internal-structures entry
+  with the decompressor the frame-store reader already uses.
+  `states.same_game(info, hello)` compares it with the running game, and
+  `pcsx2_state {action:"load"}` refuses a state of another game before the
+  load (`allow_other_game: true` overrides); `info` adds `same_game`.
+- `Profile.summary()` and `pcsx2_profile {action:"load"}` show `draft: true`
+  for a profile with `extra.draft`.
+- Fixed: a profile with `timing` of the wrong type (`[]`, a string) was
+  accepted as if absent; it is refused, naming the key. The example profile
+  shows `crc` and `timing`.
+- **Windows build.** The whole emulator with the engine compiles and links
+  with MSVC 19.52 through CMake in CI (two runs, before 0.8.0 and on the
+  0.8.0 engine; upstream's unit tests pass). The emulator was never started
+  there.
+- Docs: which instant an input-log record belongs to (the vsync at which the
+  input was applied; a replay needs no offset), measured on a BIOS boot
+  ([RECIPES.md](RECIPES.md#6-exact-replay), [FORMATS.md](FORMATS.md));
+  TESTS.md leads with the current results and keeps history below;
+  DETERMINISM.md says per section which base and version its numbers come
+  from; ROADMAP.md lists only what is open, with what each item would take.
+- New test `agent/tests/test_discover.py`; `test_offline.py` checks the pure
+  parts (code scan, groups, ranking, generator fit, pad roles, the draft).
+- Fixed: reading a watch table that is still armed said "not a watch table";
+  it now says to remove the table first. PROFILES.md's step 6 showed that
+  order and is corrected.
 
 ## 0.8.0 (2026-12-05): arming the tick PC no longer changes timing
 

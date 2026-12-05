@@ -251,7 +251,7 @@ def replay(client, log: InputLog, reseats: bool = True, timing: str = "recording
     """Install `log` on a PAUSED instance that stands at the recording's start
     state: schedule its memory-card re-seats and upload its timeline (offset 0
     = the next vsync).  Then run len(log.records) vsyncs.  Returns {vsyncs,
-    ports, entries, reseats, timeline, timing, config}.  `config` (0.9.0) is
+    ports, entries, reseats, timeline, timing, config}.  `config` (0.10.0) is
     provenance.check(): whether this instance has the configuration the log
     was recorded under, with the differing keys and a `warning` when not.  Raises when the recording holds more
     than one slot and the engine is older than 0.6.0.
@@ -286,7 +286,7 @@ def replay(client, log: InputLog, reseats: bool = True, timing: str = "recording
         client.call("card_reseat", at_vsync=now + 1 + rs["offset"], port=rs["port"], slot=rs["slot"], frames=rs["frames"])
         scheduled.append(rs)
     r = client.call("input_timeline", hold_last=True, **tl)
-    # 0.9.0: the configuration the log was recorded under (`<log>.json`) against this instance's.
+    # 0.10.0: the configuration the log was recorded under (`<log>.json`) against this instance's.
     from . import provenance
     return {"vsyncs": len(log.records), "ports": log.ports, "entries": r.get("entries"), "reseats": scheduled,
             "timeline": {k: r.get(k) for k in ("index", "base_vsync", "base_tick", "ports")}, "timing": timing_out,
