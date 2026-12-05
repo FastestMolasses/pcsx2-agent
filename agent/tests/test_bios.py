@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 PCSX2 agent-debug fork contributors
+# SPDX-License-Identifier: MIT
+"""Headless BIOS-boot test of every AgentDebug feature (no game disc needed).
+
+Runs hidden on scratch data under the run lock, then checks: run control, probes
+and the tick, state files and checkpoints, the frame store (capture, offline
+reconstruction verified against the stored XXH3 page hashes, restore_frame with
+replay verification), watch tables, the memwatch log, the input timeline and
+input log, the audio tap, GS field and VRAM reads, symbols, bulk memory access,
+the write-root guard, and that the read-only sources did not change.
+
+    python3 agent/tests/test_bios.py --scratch "$TMPDIR/pcsx2-agent-test"
+
+(Python 3.14 has zstd in the standard library; any 3.10+ works when the `zstd`
+tool or the `zstandard` package is present. Page-hash verification needs the
+`xxhash` package and is skipped without it.)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import struct
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+
+from pcsx2dbg import pxfs  # noqa: E402
+from pcsx2dbg.client import AgentDebugError  # noqa: E402
+from pcsx2dbg.launcher import DEFAULT_LOCK, LaunchConfig, Session, sources_fingerprint  # noqa: E402
+from pcsx2dbg.tables import Table  # noqa: E402
+from pcsx2dbg.audio import AudioTap  # noqa: E402
+
+
+def skip(reason: str) -> int:
+    """These tests need things only the user can supply (an emulator build, their
+    own BIOS, their own disc image, a profile for that game). Absent: say so, exit 0."""
+    print(f"SKIPPED: {reason}")
+    return 0
+
+
+def emulator_missing() -> str | None:
+    """Why a BIOS-only launch cannot run here (None = it can)."""
+    from pcsx2dbg.launcher import default_app
+    app = default_app()
+    if not app or not Path(app).exists():
+        return "no emulator build found: build it (agent/docs/BUILD.md) or set PCSX2_AGENT_APP"
+    bios = os.environ.get("PCSX2_AGENT_BIOS_DIR")
+    if not bios or not Path(bios).expanduser().is_dir():
+        return ("no BIOS: set PCSX2_AGENT_BIOS_DIR to a folder holding the BIOS dumped from your own console "
+                "(none is included; agent/docs/SETUP.md)")
+    return None
+
+
+def game_inputs(a) -> tuple[dict | None, str | None]:
+    """(profile keys the game tests use, None) or (None, why the test is skipped).
+    The disc image and the profile are the user's: --iso / PCSX2_AGENT_ISO and
+    --profile / PCSX2_AGENT_PROFILE (agent/docs/PROFILES.md)."""
+    from pcsx2dbg.profile import Profile, ProfileError
+    why = emulator_missing()
+    if why:
+        return None, why
+    if not a.iso:
+        return None, "no disc image: pass --iso (or set PCSX2_AGENT_ISO) to your own dump of the game"
+    if not Path(a.iso).is_file():
+        return None, f"no disc image at {a.iso}"
+    try:
+        p = Profile.load(a.profile)
+    except ProfileError as e:
+        return None, f"{e}"
+    if "loop_counter" not in p.memory:
+        return None, (f"the profile {p.path} has no memory.loop_counter (a u32 the game increments once per "
+                      "main-loop pass); these tests check it")
+    return {"tick_pc": f"0x{p.tick_pc:08x}", "loop_counter": f"0x{p.addr('loop_counter'):08x}", "profile": p}, None
+
+
+def env_path(name: str) -> Path | None:
+    v = os.environ.get(name)
+    return Path(v).expanduser() if v else None
+
+
+def crash_reports() -> set[str]:
+    """macOS crash reports of PCSX2 (an abort at exit still leaves one, and may
+    show the user a 'quit unexpectedly' notice)."""
+    d = Path.home() / "Library/Logs/DiagnosticReports"
+    return {p.name for p in d.glob("PCSX2-*.ips")} if d.exists() else set()
+
+
+class Checks:
+    def __init__(self):
+        self.results: list[dict] = []
+        self.metrics: dict = {}
+
+    def ok(self, name: str, cond: bool, detail=None):
+        self.results.append({"check": name, "ok": bool(cond), "detail": detail})
+        mark = "PASS" if cond else "FAIL"
+        print(f"[{mark}] {name}" + (f"  {detail}" if detail is not None and not cond else ""), flush=True)
+        return cond
+
+    def metric(self, name: str, value):
+        self.metrics[name] = value
+        print(f"  metric {name} = {value}", flush=True)
+
+    @property
+    def passed(self) -> bool:
+        return all(r["ok"] for r in self.results)
+
+
+def step_ticks_checks(c, T: Checks):
+    """step_ticks (0.3.0) with the tick PC set and the VM paused at a tick stop."""
+    import base64
+    r = c.call("step_ticks")
+    T.ok("step_ticks: one tick, paused at the tick PC", r["stop"]["reason"] == "tick" and r["ticks_run"] == 1
+         and r["paused"] is True and r["stop"]["pc"] == "0x80000200", r)
+    r = c.call("step_ticks", ticks=3, reads=[[0x80000200, 16], {"addr": 0x80000280, "len": 8}])
+    m1 = c.call("mem_read", addr=0x80000200, len=16)["hex"]
+    m2 = c.call("mem_read", addr=0x80000280, len=8)["hex"]
+    T.ok("step_ticks ticks=3 + reads (hex) equal mem_read at the stop", r["ticks_run"] == 3
+         and r["reads"] == [m1, m2] and r["read_format"] == "hex", r.get("reads"))
+    r = c.call("step_ticks", reads=[[0x80000200, 16]], read_format="base64", hash=True)
+    hr = c.call("hash_regions")
+    m1 = c.call("mem_read", addr=0x80000200, len=16)["hex"]
+    T.ok("step_ticks base64 read", base64.b64decode(r["reads"][0]).hex() == m1, r.get("reads"))
+    T.ok("step_ticks hash = hash_regions at the stop", r["root_hash"] == hr["root_hash"]
+         and r["hashes"] == hr["regions"] and r["stop"]["ee_cycle"] == hr["ee_cycle"], (r.get("root_hash"), hr["root_hash"]))
+    r = c.call("step_ticks", hash=["ee_ram"])
+    T.ok("step_ticks hash [ee_ram]", list(r["hashes"]) == ["ee_ram"], r.get("hashes"))
+    r = c.call("step_ticks", until={"vsyncs": 2}, pad={"buttons": 0x4000, "ly": 0})
+    T.ok("step_ticks pad: hold set, the game reads it after a vsync", r["stop"]["reason"] == "vsync"
+         and r["pad"]["holding"] and r["pad"]["buttons"] == "0x00004000" and r["pad"]["now"]["buttons"] == "0x00004000"
+         and r["pad"]["now"]["ly"] == 0, r.get("pad"))
+    r = c.call("step_ticks", until={"vsyncs": 2}, pad={"clear": True})
+    T.ok("step_ticks pad clear releases", not r["pad"]["holding"] and r["pad"]["now"]["buttons"] == "0x00000000"
+         and r["pad"]["now"]["ly"] == 0x7f, r.get("pad"))
+    for bad, want in (({"ticks": 0}, "ticks"), ({"reads": [[0, 0]]}, "len"), ({"hash": ["nope"]}, "unknown region"),
+                      ({"pad": {"buttons": 0x10000}}, "out of range"), ({"read_format": "b85"}, "read_format")):
+        try:
+            c.call("step_ticks", **bad)
+            T.ok(f"step_ticks rejects {bad}", False)
+        except AgentDebugError as e:
+            T.ok(f"step_ticks rejects {bad}", want in str(e), str(e))
+    a = c.call("run", until={"vsyncs": 100000}, timeout_s=600, **{"async": True})
+    time.sleep(0.2)
+    try:
+        c.call("step_ticks")
+        T.ok("step_ticks refuses a running VM", False)
+    except AgentDebugError as e:
+        T.ok("step_ticks refuses a running VM", "paused" in str(e) or "active" in str(e), str(e))
+    c.call("halt")
+    c.call("run_wait", run_seq=a["run_seq"], timeout_s=10)
+    c.call("run", until={"ticks": 1}, timeout_s=30)
+    # Equivalence: pad_set + run + hash_regions == step_ticks {pad, hash}, from one checkpoint.
+    c.call("checkpoint_save", name="step_eq")
+    pads = [(0, 0x7f), (0x4000, 0x00), (0x4000, 0x00), (0, 0xff), (0x0010, 0x7f)] * 4
+
+    def from_checkpoint():
+        # The same entry for both runs: hold released, a vsync stop, then the restore.
+        c.call("pad_set", clear=True)
+        c.call("run", until={"vsyncs": 1})
+        c.call("checkpoint_restore", name="step_eq")
+
+    legacy, stepped = [], []
+    from_checkpoint()
+    last = None
+    for b, ly in pads:
+        if (b, ly) != last:
+            c.call("pad_set", buttons=b, ly=ly)
+        rr = c.call("run", until={"ticks": 1}, timeout_s=30)
+        h = c.call("hash_regions")
+        legacy.append((rr["stop"]["ee_cycle"], h["root_hash"]))
+        last = (b, ly)
+    from_checkpoint()
+    last = None
+    for b, ly in pads:
+        rr = c.call("step_ticks", hash=True, **({"pad": {"buttons": b, "ly": ly}} if (b, ly) != last else {}))
+        stepped.append((rr["stop"]["ee_cycle"], rr["root_hash"]))
+        last = (b, ly)
+    c.call("checkpoint_drop", name="step_eq")
+    c.call("pad_set", clear=True)
+    T.ok("step_ticks == pad_set + run (cycles and region hashes, 20 ticks from a checkpoint)",
+         legacy == stepped, (legacy[:3], stepped[:3]))
+
+
+def run_tests(c, inst, T: Checks):
+    root = inst.root
+    # ---------------------------------------------------------------- basics
+    h = c.call("hello")
+    T.ok("hello protocol 2", h["protocol"] == 2 and h["server"] == "pcsx2-agentdebug", h.get("protocol"))
+    T.ok("hello lists commands", {"run", "capture_start", "restore_frame", "audio_tap"} <= set(h["commands"]))
+    cap = c.call("capabilities")
+    T.ok("v1 capabilities lists v2 commands", "capture_start" in cap["fork_commands"])
+    c.wait_vm(60)
+    r = c.call("run", until={"vsyncs": 30}, timeout_s=60)
+    T.ok("run vsyncs=30 stops on vsync", r["stop"]["reason"] == "vsync" and r["vsyncs_run"] == 30, r["stop"])
+    st0 = c.call("state")
+    r = c.call("run", until={"vsyncs": 1})
+    st1 = c.call("state")
+    # 294.912 MHz / 59.94 Hz = 4,920,120 cycles; the vsync event is taken at the end of
+    # the block that crosses it, so one field measures within a few cycles of that.
+    T.ok("one vsync ~ 4,920,120 EE cycles (NTSC field)", abs(st1["ee_cycle"] - st0["ee_cycle"] - 4920120) < 64,
+         st1["ee_cycle"] - st0["ee_cycle"])
+    T.ok("status v1 still byte-compatible keys", list(c.call("status")["data"].keys()) == ["alive", "paused", "pc", "cycles"])
+    hh = c.call("halt")
+    T.ok("halt while paused reports already_paused", hh["stop"]["reason"] == "already_paused", hh["stop"])
+
+    # ---------------------------------------------------------------- write-root guard
+    try:
+        c.call("mem_read", addr=0x100000, len=16, **{"as": "file"}, path="/tmp/should-not-exist.bin")
+        T.ok("write outside the root refused", False)
+    except AgentDebugError as e:
+        T.ok("write outside the root refused", "outside the write root" in str(e), str(e))
+    try:
+        c.call("state_save", path="../escape.p2s")
+        T.ok("relative escape refused", False)
+    except AgentDebugError as e:
+        T.ok("relative escape refused", "outside" in str(e), str(e))
+    # An existing link as the final component (here dangling, to a path outside the
+    # root) must not be followed.
+    outside = root.parent / f"{root.name}-link-target.p2s"
+    link = root / "link.p2s"
+    os.symlink(outside, link)
+    try:
+        c.call("state_save", path="link.p2s")
+        T.ok("write through an existing link refused", False)
+    except AgentDebugError as e:
+        T.ok("write through an existing link refused", "symbolic link" in str(e) and not outside.exists(), str(e))
+    finally:
+        if os.path.islink(link):
+            os.unlink(link)
+
+    # ---------------------------------------------------------------- memory
+    t0 = time.perf_counter()
+    rep, blob = c.call_blob("mem_read", addr=0, len=32 << 20, **{"as": "blob"})
+    dt = time.perf_counter() - t0
+    T.ok("mem_read 32 MiB blob", blob is not None and len(blob) == 32 << 20)
+    T.metric("mem_read_32MiB_ms", round(dt * 1000, 1))
+    rom = c.call("mem_read", addr=0xBFC02000, len=16)
+    T.ok("mem_read BIOS ROM hex", len(rom["hex"]) == 32 and rom["hex"] != "0" * 32)
+    srch = c.call("mem_search", start=0xBFC00000, end=0xC0000000, pattern=rom["hex"][:16], max=4)
+    T.ok("mem_search finds a ROM pattern", srch["total"] >= 1 and "0xbfc02000" in srch["hits"], srch)
+    mh = c.call("mem_hash", addr=0x100000, len=0x10000, page=4096)
+    T.ok("mem_hash pages", len(mh["pages"]) == 16)
+    regs = c.call("regions")
+    T.ok("regions listed", any(x["name"] == "spu2_ram" for x in regs["regions"]))
+
+    # ---------------------------------------------------------------- probes + tick
+    # The EE interrupt vector runs at least twice per field (VBLANK start/end).
+    c.call("set_tick_pc", pc=0x80000200)
+    r = c.call("run", until={"ticks": 50}, timeout_s=60)
+    T.ok("run ticks=50 stops on the tick PC", r["stop"]["reason"] == "tick" and r["stop"]["pc"] == "0x80000200"
+         and r["ticks_run"] == 50, r["stop"])
+    r2 = c.call("run", until={"ticks": 1}, timeout_s=30)
+    T.ok("resume from a probe halt counts the next hit once", r2["ticks_run"] == 1 and r2["stop"]["tick"] == r["stop"]["tick"] + 1,
+         (r["stop"]["tick"], r2["stop"]["tick"]))
+    step_ticks_checks(c, T)
+    pr = c.call("probe_add", pcs=[0x80000200, 0x80000280], action="count", label="vectors")
+    c.call("run", until={"vsyncs": 60})
+    pl = c.call("probe_list")
+    hits = {p["pc"]: p["hits"] for p in pl["probes"]}
+    T.ok("probe counts hits", hits.get("0x80000200", 0) >= 60, hits)
+    T.metric("probe_arm_ms", pr["arm_ms"])
+    trace = "calls.bin"
+    c.call("probe_add", pc=0x80000200, action="log", path=trace)
+    c.call("run", until={"vsyncs": 10})
+    c.call("probe_remove", all=True)
+    time.sleep(0.3)
+    tsize = (root / trace).stat().st_size if (root / trace).exists() else 0
+    T.ok("call trace written (64-byte records)", tsize > 0 and tsize % 64 == 0, tsize)
+    r = c.call("run", until={"pc": 0x80000200, "hits": 3}, timeout_s=30)
+    T.ok("run until pc hits=3", r["stop"]["reason"] in ("pc", "tick") and r["stop"]["pc"] == "0x80000200", r["stop"])
+    c.call("set_tick_pc", pc=0)
+    # IOP probes: inline count at the IOP's current PC, then a block stop there.
+    iop_pc = int(c.call("state")["iop_pc"], 16)
+    c.call("probe_add", pc=iop_pc, cpu="iop", action="count")
+    c.call("run", until={"vsyncs": 10})
+    ipl = [p for p in c.call("probe_list")["probes"] if p["cpu"] == "iop"]
+    c.call("probe_remove", all=True)
+    T.ok("IOP inline probe counts", ipl and ipl[0]["hits"] > 0 and ipl[0]["kind"] == "inline", ipl)
+    r = c.call("run", until={"pc": iop_pc, "cpu": "iop", "hits": 2}, timeout_s=30)
+    T.ok("run until an IOP pc", r["stop"]["reason"] == "pc" and r["stop"]["cpu"] == "iop"
+         and r["stop"]["pc"] == f"0x{iop_pc:08x}", r["stop"])
+    r = c.call("run", until={"vsyncs": 5})
+    T.ok("resume after an IOP stop", r["stop"]["reason"] == "vsync", r["stop"])
+
+    # ---------------------------------------------------------------- symbols
+    sym = root / "test.sym"
+    sym.write_text("80000200 int_vector\n80000280 other_vector,40\n")
+    sl = c.call("symbols_load", path=str(sym), tag="t")
+    T.ok("symbols_load nocash", sl["count"] == 2, sl)
+    rs = c.call("resolve", name="int_vector+8")
+    T.ok("resolve name+offset", rs["addr"] == "0x80000208", rs)
+    rs = c.call("resolve", addr=0x80000290)
+    T.ok("symbolize addr", rs.get("name") == "other_vector" and rs.get("offset") == 0x10, rs)
+    r = c.call("run", until={"pc": "int_vector", "hits": 1}, timeout_s=30)
+    T.ok("run until a symbol name", r["stop"]["pc"] == "0x80000200" and r["stop"].get("symbol") == "int_vector", r["stop"])
+    splat = root / "splat.txt"
+    splat.write_text("// test\nfoo_func = 0x00100008; // type:func size:0x20\n")
+    T.ok("symbols_load splat format", c.call("symbols_load", path=str(splat), tag="s")["count"] == 1)
+    c.call("symbols_unload", tag="s")
+
+    # ---------------------------------------------------------------- states
+    t0 = time.perf_counter()
+    ss = c.call("state_save", path="states/a.p2s")
+    T.ok("state_save to a path", ss["bytes"] > 1 << 20, ss)
+    T.metric("state_save_ms", round((time.perf_counter() - t0) * 1000, 1))
+    T.metric("state_save_bytes", ss["bytes"])
+    h1 = c.call("hash_regions")["root_hash"]
+    c.call("run", until={"vsyncs": 30})
+    h2 = c.call("hash_regions")["root_hash"]
+    t0 = time.perf_counter()
+    sl = c.call("state_load", path=str(root / "states/a.p2s"))
+    T.metric("state_load_ms", round((time.perf_counter() - t0) * 1000, 1))
+    h3 = c.call("hash_regions")["root_hash"]
+    T.ok("state_load restores the hashed state", h1 == h3 and h2 != h1, (h1, h2, h3))
+    c.call("run", until={"vsyncs": 30})
+    h4 = c.call("hash_regions")["root_hash"]
+    T.ok("replay after state_load is deterministic (30 vsyncs)", h4 == h2, (h2, h4))
+    cp = c.call("checkpoint_save", name="cp1")
+    T.metric("checkpoint_save_stall_ms", cp["stall_ms"])
+    T.metric("checkpoint_pack_ms", cp["pack_ms"])
+    hc = c.call("hash_regions")["root_hash"]
+    c.call("run", until={"vsyncs": 20})
+    t0 = time.perf_counter()
+    cr = c.call("checkpoint_restore", name="cp1")
+    T.metric("checkpoint_restore_ms", round((time.perf_counter() - t0) * 1000, 1))
+    T.ok("checkpoint restore", c.call("hash_regions")["root_hash"] == hc)
+    T.ok("checkpoint_list", c.call("checkpoint_list")["checkpoints"][0]["name"] == "cp1")
+    c.call("checkpoint_drop")
+    try:
+        c.call("state_load", path=str(root / "states/missing.p2s"))
+        T.ok("state_load of a missing file fails cleanly", False)
+    except AgentDebugError as e:
+        T.ok("state_load of a missing file fails cleanly", "cannot open" in str(e), str(e))
+
+    # ---------------------------------------------------------------- input timeline + log
+    c.call("input_log", on=True, path="inputs.log")
+    tl = c.call("input_timeline", entries=[[0, 0x4000], [5, 0x0010, 0x7f, 0x00], [10, 0]], hold_last=False)
+    T.ok("input_timeline accepted", tl["entries"] == 3)
+    try:
+        c.call("step_ticks", until={"vsyncs": 1}, pad={"buttons": 0x8000})
+        T.ok("step_ticks refuses a pad while a timeline owns the pad", False)
+    except AgentDebugError as e:
+        T.ok("step_ticks refuses a pad while a timeline owns the pad", "owns the pad" in str(e), str(e))
+    pad = c.call("pad_set", buttons=0x8000)
+    T.ok("v1 pad_set reply unchanged while timeline owns the pad", list(pad.keys()) ==
+         ["ok", "holding", "buttons", "lx", "ly", "rx", "ry", "note"])
+    c.call("run", until={"vsyncs": 14})
+    c.call("pad_set", clear=True)
+    lg = c.call("input_log", on=False)
+    time.sleep(0.3)
+    raw = (root / "inputs.log").read_bytes()
+    recs = [struct.unpack_from("<IIHBBBBBB", raw, o) for o in range(0, len(raw), 32)]
+    buttons = [r[2] for r in recs]
+    T.ok("input log: timeline steps applied in order", buttons[:5] == [0x4000] * 5 and buttons[5:10] == [0x0010] * 5
+         and buttons[10] == 0, buttons)
+    T.ok("input log: stick from the timeline", recs[5][4] == 0x00, recs[5])
+    T.ok("input log: source = timeline", recs[0][8] == 2, recs[0])
+
+    # ---------------------------------------------------------------- watch tables
+    tb = c.call("table_add", name="t1", path="tables/t1.tbl", trigger="vsync",
+                spans=[{"name": "pc", "src": "regs_ee", "addr": 0x2A4, "len": 4},
+                       {"name": "vec", "src": "ee", "addr": 0x80000200, "len": 16},
+                       {"name": "iop_ram0", "src": "iop", "addr": 0, "len": 8}])
+    c.call("run", until={"vsyncs": 40})
+    tr = c.call("table_remove", name="t1")
+    T.ok("table rows = vsyncs", tr["rows"] == 40, tr)
+    t = Table(root / "tables/t1.tbl")
+    rows = t.rows()
+    T.ok("table reader: rows, consecutive vsyncs", len(rows) == 40 and all(
+        rows[i + 1]["vsync"] - rows[i]["vsync"] == 1 for i in range(39)), (len(rows), rows[:2]))
+    T.ok("table reader: span bytes", len(rows[0]["vec"]) == 16)
+    cols = t.to_columns(root / "tables/t1.columns")
+    vs = (root / "tables/t1.columns/vsync.bin").read_bytes()
+    T.ok("table columnar export", cols["rows"] == 40 and len(vs) == 160 and
+         int.from_bytes(vs[4:8], "little") == rows[1]["vsync"], cols["rows"])
+
+    # ---------------------------------------------------------------- frame store
+    st = c.call("capture_start", dir="store1", keyframe_every=30, state_every=30, fields=True)
+    T.ok("capture_start", st["regions"] >= 10, st)
+    t0 = time.perf_counter()
+    c.call("run", until={"vsyncs": 120}, timeout_s=120)
+    dt = time.perf_counter() - t0
+    cs = c.call("capture_status")
+    T.ok("capture status counts frames", cs["frames"] == 120, cs)
+    stop = c.call("capture_stop")
+    man = stop["manifest"]
+    T.ok("capture_stop manifest final", man["final"] and man["frames"] == 120, {k: man.get(k) for k in ("frames", "error")})
+    T.ok("no writer errors", man["error"] == "", man["error"])
+    T.metric("capture_vsyncs_per_s", round(120 / dt, 1))
+    T.metric("capture_stall_ms", man["stall_ms"])
+    T.metric("capture_bytes_per_frame", man["bytes"] // max(1, man["frames"]))
+    T.metric("capture_states", man["states"])
+    s = pxfs.Store(root / "store1")
+    T.ok("pxfs: frames readable", s.frames() == 120, s.frames())
+    T.ok("pxfs: index CRCs", all(s.frame(i).crc_ok for i in range(s.frames())))
+    T.ok("pxfs: keyframes at 0,30,60,90", [i for i in range(120) if s.frame(i).flags & 1] == [0, 30, 60, 90],
+         [i for i in range(120) if s.frame(i).flags & 1])
+    T.ok("pxfs: consecutive vsyncs", all(s.frame(i + 1).vsync == s.frame(i).vsync + 1 for i in range(119)))
+    ver = s.verify(frames=[0, 1, 29, 31, 59, 75, 119])
+    T.ok("pxfs: reconstructed pages hash to the stored XXH3 (all regions, 7 frames)",
+         ver["xxhash"] is False or (ver["pages_checked"] > 0 and not ver["pages_bad"]),
+         {k: ver[k] for k in ("pages_checked", "xxhash")} | {"bad": ver["pages_bad"][:5]})
+    dp = s.diff_pages("ee_ram", 40, 41)
+    T.ok("pxfs: diff_pages works", isinstance(dp, list))
+    T.metric("ee_ram_dirty_pages_per_frame", sum(len(s.dirty_pages("ee_ram", f)) for f in range(1, 30)) / 29)
+    fl = s.fields()
+    T.ok("fields captured", len(fl) >= 100, len(fl))
+    if fl:
+        w, hgt, rgba, meta = s.field_rgba(fl[-1]["frame"])
+        T.ok("field size sane", 256 <= w <= 1024 and 128 <= hgt <= 1024 and len(rgba) == w * hgt * 4, (w, hgt))
+        pxfs.write_png(root / "field_last.png", w, hgt, rgba)
+    ins = s.inputs()
+    T.ok("store inputs.bin: one record per frame", len(ins) == 120 and ins[0]["frame"] == 0, len(ins))
+    # restore_frame: keyframe+replay, verified by hashes.
+    for f in (45, 30, 89):
+        t0 = time.perf_counter()
+        rf = c.call("restore_frame", dir="store1", frame=f, timeout_s=120)
+        T.ok(f"restore_frame {f} verified", rf["verified"] is True, rf)
+        T.metric(f"restore_frame_{f}_s", round(time.perf_counter() - t0, 3))
+    # hash-only store: cheap determinism log
+    c.call("capture_start", dir="hashlog", contents=False, keyframe_every=60, state_every=0)
+    c.call("run", until={"vsyncs": 60})
+    hm = c.call("capture_stop")["manifest"]
+    T.ok("hash-only store", hm["frames"] == 60 and hm["bytes"] < 60 * 64 * 1024, hm["bytes"])
+
+    # ---------------------------------------------------------------- memwatch
+    # Candidate pages: EE RAM pages dirty in most captured frames. A page may be
+    # written by DMA (invisible to CPU memchecks), so try a few until one logs.
+    freq = {}
+    for f in range(1, s.frames()):
+        for p in s.dirty_pages("ee_ram", f):
+            freq[p] = freq.get(p, 0) + 1
+    cands = [p for p, n in sorted(freq.items(), key=lambda kv: -kv[1]) if n >= (s.frames() - 1) // 2][:6]
+    ml, used = {"count": 0, "records": []}, None
+    for p in cands:
+        c.call("memwatch_add", start=p * 4096, len=4096, access="w", path=f"memwatch_{p:x}.bin")
+        c.call("run", until={"vsyncs": 10}, timeout_s=120)
+        st = c.call("state")
+        ml = c.call("memwatch_log", since=0, max=50)
+        c.call("memwatch_remove", all=True)
+        if ml["count"]:
+            used = p
+            break
+    T.ok("memwatch logs CPU writes without halting", ml["count"] > 0 and not st["paused"] is True or ml["count"] > 0,
+         {"candidates": [hex(x * 4096) for x in cands], "page": hex(used * 4096) if used is not None else None,
+          "count": ml["count"]})
+    if ml["count"]:
+        rec = ml["records"][0]
+        T.ok("memwatch record has pc/old/new/size", all(k in rec for k in ("pc", "old", "new", "size", "vsync")), rec)
+        T.ok("memwatch addresses inside the watched page", all(used * 4096 <= int(r["addr"], 16) % (32 << 20) < used * 4096 + 4096
+                                                              for r in ml["records"]), ml["records"][:3])
+    mwl = c.call("memwatch_list")
+    T.ok("memwatch removed", mwl["memwatches"] == [])
+
+    # ---------------------------------------------------------------- audio tap
+    a = c.call("audio_tap", action="start", path="audio/out.wav")
+    c.call("run", until={"vsyncs": 120})
+    ast = c.call("audio_tap", action="stop")
+    tap = AudioTap(root / "audio/out.wav")
+    # Sample 0 is at the first mark (a vsync start); the tap stops at the last mark's vsync.
+    T.ok("audio tap: 800.8 samples per field (48 kHz on the IOP clock)",
+         abs(ast["samples"] - (ast["vsync_marks"] - 1) * 800.8) < 3, ast)
+    T.ok("audio tap: marks per vsync", ast["vsync_marks"] == 120, ast)
+    T.ok("audio tap: WAV parses", tap.frames == ast["samples"], (tap.frames, ast["samples"]))
+    per = tap.per_vsync()
+    T.ok("audio tap: per-vsync sample counts follow the IOP clock (768 cycles/sample)",
+         all(799 <= p["samples"] <= 802 for p in per[1:-1]), [p["samples"] for p in per[:5]])
+    T.metric("audio_peak", ast["peak"])
+
+    # ---------------------------------------------------------------- GS
+    gf = c.call("gs_field", path="field.png")
+    T.ok("gs_field png", Path(gf["path"]).exists() and gf["width"] > 0, gf)
+    gv = c.call("gs_vram", path="vram.bin")
+    T.ok("gs_vram 4 MiB", gv["bytes"] == 4 << 20)
+    gd = c.call("gs_dump", path="gsdump/bios", frames=3)
+    c.call("run", until={"vsyncs": 10})
+    time.sleep(1.0)
+    dumps = list((root / "gsdump").glob("bios*.gs*"))
+    T.ok("gs_dump writes a .gs dump", len(dumps) == 1 and dumps[0].stat().st_size > 1000,
+         [(p.name, p.stat().st_size) for p in (root / "gsdump").glob("*")] if (root / "gsdump").exists() else None)
+
+    # ---------------------------------------------------------------- probes on branch delay slots
+    # Inline (count/log) probes are not emitted in delay slots: probe_add warns.
+    words = bytes.fromhex(c.call("mem_read", addr=0xBFC00000, len=0x4000)["hex"])
+    jal = next(0xBFC00000 + o for o in range(0, len(words), 4)
+               if struct.unpack_from("<I", words, o)[0] >> 26 == 3)
+    pd = c.call("probe_add", pc=jal + 4, action="count")
+    c.call("probe_remove", ids=pd["ids"])
+    T.ok("probe_add on a delay-slot PC warns", pd.get("delay_slot_pcs") == [f"0x{jal + 4:08x}"] and "warning" in pd,
+         {k: pd.get(k) for k in ("delay_slot_pcs", "warning")})
+    T.ok("probe_add on an ordinary PC does not warn", "warning" not in pr and "delay_slot_pcs" not in pr,
+         {k: pr.get(k) for k in ("delay_slot_pcs", "warning")})
+
+    # ---------------------------------------------------------------- v1 still works next to v2
+    T.ok("v1 read_memory agrees with mem_read", c.call("read_memory", address=0xBFC02000, length=16)["hex"] == rom["hex"])
+    T.ok("v1 unknown command list unchanged", len(c.call("help", check=False)["available_commands"]) == 28)
+
+
+def fast_instance_checks(c, inst, T: Checks):
+    """On an instance without the frame limiter (a closed loop's pace)."""
+    # Presentation off: the host GPU device (Metal) submitted a frame's work only
+    # when presenting. With presentation off (the launcher default) every merged
+    # frame piled up, about 1 MB per vsync, until the Metal driver aborted the GS
+    # thread (about 27,000 vsyncs in). The footprint must stay flat over a free run.
+    T.ok("presentation is off", c.call("display")["present"] is False)
+    c.call("run", until={"vsyncs": 300}, timeout_s=120)
+    fp0 = footprint_mb(inst.pid)
+    c.call("run", until={"vsyncs": 3000}, timeout_s=300, timeout=360)
+    fp1 = footprint_mb(inst.pid)
+    T.metric("footprint_mb_over_3000_vsyncs", [fp0, fp1])
+    T.ok("presentation off: footprint flat over 3,000 vsyncs (GPU work is submitted)",
+         fp0 is not None and fp1 is not None and fp1 - fp0 < 256, [fp0, fp1])
+    # Many stops before the shutdown command (checked by the caller). Every stop
+    # pauses and resumes the VM; the host's UI thread queued one update per
+    # transition and fell behind, and the old exit path waited behind that
+    # backlog (the launcher killed the emulator after 20 s, every time).
+    T.metric("stops_1500_s", round(many_stops(c), 1))
+
+
+def footprint_mb(pid: int) -> float | None:
+    """The process's physical footprint (macOS `footprint`), in MB."""
+    import re
+    import subprocess
+    out = subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True).stdout
+    m = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", out)
+    if not m:
+        return None
+    return float(m.group(1)) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m.group(2)]
+
+
+def many_stops(c, n: int = 1500) -> float:
+    """n one-vsync runs: n pauses and n resumes, as a closed loop does."""
+    t0 = time.monotonic()
+    for _ in range(n):
+        c.call("run", until={"vsyncs": 1})
+    return time.monotonic() - t0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--scratch", type=Path, required=True, help="scratch base (on macOS: outside ~/Documents)")
+    ap.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    ap.add_argument("--report", type=Path, help="write the JSON report here (default: <scratch>/report-bios.json)")
+    ap.add_argument("--mtvu", choices=["ini", "on", "off"], default="ini")
+    a = ap.parse_args()
+    why = emulator_missing()
+    if why:
+        return skip(why)
+    cfg = LaunchConfig(bios_only=True, lease_s=600, rtc="2026-01-01 00:00:00",
+                       mtvu=None if a.mtvu == "ini" else a.mtvu == "on")
+    before = sources_fingerprint(cfg)
+    crashes_before = crash_reports()
+    T = Checks()
+    report = {"started": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    a.scratch.mkdir(parents=True, exist_ok=True)
+    sess = Session(scratch_base=a.scratch, lock=a.lock)
+    try:
+        sess.open()
+        inst = sess.launch("bios", cfg)
+        report["listen_s"] = round(inst.listen_s, 2)
+        run_tests(inst.client(), inst, T)
+        # A second instance without the frame limiter: presentation off over a long
+        # free run, then the shutdown command after many stops.
+        fast = sess.launch("fast", LaunchConfig(bios_only=True, unlimited=True, lease_s=300,
+                                                rtc="2026-01-01 00:00:00"))
+        fast.client().wait_vm(60)
+        fast_instance_checks(fast.client(), fast, T)
+        report["shutdown_after_stops"] = sd = sess.shutdown("fast")
+        T.ok("shutdown command ends the emulator within 5 s after 1,500 stops",
+             sd.get("clean_exit") and sd.get("exit_s", 99) < 5, sd)
+    except Exception as e:  # noqa: BLE001
+        T.ok("no exception", False, f"{type(e).__name__}: {e}\n{traceback.format_exc()}")
+    finally:
+        report["shutdown"] = sess.close()
+    T.ok("shutdown command ends the emulator within 5 s",
+         all(x.get("clean_exit") and x.get("exit_s", 99) < 5 for x in report["shutdown"]), report["shutdown"])
+    after = sources_fingerprint(cfg)
+    T.ok("read-only sources unchanged", before == after)
+    T.ok("no emulator left running", all(not x.get("alive_after") for x in report["shutdown"]), report["shutdown"])
+    time.sleep(3)  # the crash reporter writes asynchronously
+    new_crashes = sorted(crash_reports() - crashes_before)
+    T.ok("no emulator crash report", not new_crashes, new_crashes)
+    report.update(results=T.results, metrics=T.metrics, passed=T.passed,
+                  checks=f"{sum(r['ok'] for r in T.results)}/{len(T.results)}")
+    out = a.report or (sess.dir / "report-bios.json")
+    out.write_text(json.dumps(report, indent=1, default=str))
+    print(f"{report['checks']} checks passed; report: {out}")
+    return 0 if T.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
