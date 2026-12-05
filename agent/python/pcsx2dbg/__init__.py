@@ -3,4 +3,4 @@
 """pcsx2dbg: client, launcher, per-game profiles and offline readers for the
 agent-debug fork of PCSX2. Start with agent/README.md and agent/docs/AGENT_GUIDE.md."""
 
-__version__ = "0.3.0"
+from ._version import MIN_ENGINE, __version__  # noqa: F401  (one source: _version.py)

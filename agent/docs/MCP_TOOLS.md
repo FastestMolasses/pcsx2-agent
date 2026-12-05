@@ -5,9 +5,9 @@ Every tool also takes `instance` (default: the current instance). Commands: [API
 
 ## `pcsx2_launch`
 
-Start a HIDDEN emulator instance on a fresh scratch data dir (copies of the BIOS folder + base ini; the human's own emulator data is never touched; run lock held while any instance runs; lease: the emulator exits by itself if the bridge disappears). Boots a disc image (iso: the human's own dump; on macOS one under ~/Documents is cloned into scratch) or the BIOS (bios_only). The BIOS folder comes from bios_dir or PCSX2_AGENT_BIOS_DIR (never included). profile = a per-game profile JSON (or PCSX2_AGENT_PROFILE): its tick PC and symbols are applied once the VM runs. statefile loads a .p2s at boot (the right way to start from a state). Defaults: renderer 13 (software: GS memory holds pixels), presentation off, fixed RTC unless rtc given. Returns ports, PINE socket, and the instance root: every file the emulator writes goes there.
+Start a HIDDEN emulator instance on a fresh scratch data dir (copies of the BIOS folder + base ini; the human's own emulator data is never touched; run lock held while any instance runs; lease: the emulator exits by itself if the bridge disappears). Boots a disc image (iso: the human's own dump; on macOS one under ~/Documents is cloned into scratch) or the BIOS (bios_only). The BIOS folder comes from bios_dir or PCSX2_AGENT_BIOS_DIR (never included). profile = a per-game profile JSON (or PCSX2_AGENT_PROFILE): its tick PC and symbols are applied once the VM runs, after its serial / crc were compared with the disc that runs (another game = the launch fails and the instance is shut down, unless allow_profile_mismatch). statefile loads a .p2s at boot (the right way to start from a state; it loads only in a build with the same emulator.save_version). Defaults: renderer 13 (software: GS memory holds pixels), presentation off, fixed RTC unless rtc given. Returns ports, PINE socket, the instance root (every file the emulator writes goes there), emulator (PCSX2 version, upstream base, save_version), game (serial, crc, title of what runs) and versions (engine against this client).
 
-Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `upstream_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `lock`, `wait_vm`
+Parameters: `name`, `iso`, `bios_only`, `statefile`, `elf`, `profile`, `allow_profile_mismatch`, `bios_dir`, `ini`, `app`, `visible`, `renderer`, `unlimited`, `present`, `mtvu`, `pads`, `upstream_blocks`, `rtc`, `lease_s`, `fastboot`, `clone_iso`, `scratch`, `lock`, `wait_vm`
 
 ## `pcsx2_attach`
 
@@ -43,9 +43,9 @@ Parameters: `topic`
 
 ## `pcsx2_profile`
 
-The per-game profile (JSON, schema pcsx2-agent-profile/1; pcsx2_help {topic:'profiles'} has the schema and how to find each value for a new game). load {path (default PCSX2_AGENT_PROFILE), apply (true)} validates it and, when an instance runs, sets the tick PC and loads its symbol sets; show; apply {symbols, reset}; read {names?} = the profile's named memory now (hex + little-endian value up to 8 bytes); unload. With a profile loaded, pcsx2_step_ticks {reads:'profile'} and pcsx2_table {action:'add', spans:'profile'} use its named memory.
+The per-game profile (JSON, schema pcsx2-agent-profile/1; pcsx2_help {topic:'profiles'} has the schema and how to find each value for a new game). load {path (default PCSX2_AGENT_PROFILE), apply (true)} validates it and, when an instance runs, compares its serial / crc with the running disc, sets the tick PC and loads its symbol sets; show; check = the comparison alone {checked, match, profile, running, why}; apply {symbols, reset}; read {names?} = the profile's named memory now (hex + little-endian value up to 8 bytes); unload. A profile for another game is an error and is not applied or kept (allow_profile_mismatch:true overrides, for another pressing of the same program). With a profile loaded, pcsx2_step_ticks {reads:'profile'} and pcsx2_table {action:'add', spans:'profile'} use its named memory.
 
-Parameters: `action`, `path`, `apply`, `symbols`, `reset`, `names`
+Parameters: `action`, `path`, `apply`, `symbols`, `reset`, `names`, `allow_profile_mismatch`
 
 ## `pcsx2_run`
 
@@ -99,9 +99,9 @@ Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`
 
 ## `pcsx2_input`
 
-Controller input without round trips. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (step function; offset 0 = next vsync), index vsync|tick, hold_last, end}; clear; log_on {path} / log_off (pad state actually applied each vsync, 32-byte records); status {port} (also the pad the game reads now). New input applies at the next vsync; a state saved by this fork restores the pad it was saved with. Buttons: libpad mask (SELECT 0x1, L3 0x2, R3 0x4, START 0x8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000); sticks 0..255, 0x7f/0x80 neutral.
+Controller input without round trips. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (step function; offset 0 = next vsync), port (pad slot, default 0), index vsync|tick, hold_last, end}, or for several controllers at once {ports: {"0": [entries], "1": [entries]}} (slots 0 and 1 = the console's two ports; launch with pads:2); clear; log_on {path} / log_off = the pad state actually applied each vsync: <path> holds 32-byte records of one port (the format of every version) and <path>.ports every pad slot (0.6.0); log_info {path} = a log's format, record count, slots and vsync range; replay {path} = install a recorded log (either format, every recorded slot, its card re-seats) on the paused VM standing at the recording's start state, then run the vsyncs it names; status {port} (also the pad the game reads now, and every slot's pad). New input applies at the next vsync; a state saved by this fork restores the pad it was saved with. Buttons: libpad mask (SELECT 0x1, L3 0x2, R3 0x4, START 0x8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000); sticks 0..255, 0x7f/0x80 neutral.
 
-Parameters: `action`, `entries`, `index`, `mode`, `port`, `hold_last`, `end`, `path`
+Parameters: `action`, `entries`, `ports`, `index`, `mode`, `port`, `hold_last`, `end`, `path`, `reseats`
 
 ## `pcsx2_card`
 
@@ -141,9 +141,9 @@ Parameters: `action`, `start`, `end`, `len`, `access`, `stop`, `onchange`, `path
 
 ## `pcsx2_audio`
 
-Emulated-time audio: start {path .wav} (sample 0 = next vsync; 48 kHz s16 stereo exactly as the SPU2 mixed it; <path>.marks = sample index at every vsync), stop, status, analyze {path} (per-vsync RMS/peak, onsets, silence - agents cannot listen).
+Emulated-time audio: start {path .wav} (sample 0 = next vsync; 48 kHz s16 stereo exactly as the SPU2 mixed it; <path>.marks = sample index at every vsync), stop, status, analyze {path, per_vsync (true), out?, start?, max?} (agents cannot listen): replies with a summary (peak, silent vsyncs, first/last/loudest vsync with sound, onsets) and writes one CSV row per vsync (vsync, tick, start sample, samples, rms_l, rms_r, peak) to out (default <path>.vsync.csv); max N (up to 200) also returns rows start..start+N inline. Paths: relative to the instance root, or absolute.
 
-Parameters: `action`, `path`
+Parameters: `action`, `path`, `per_vsync`, `out`, `start`, `max`
 
 ## `pcsx2_gs`
 
@@ -171,7 +171,7 @@ Parameters: `regions`, `pages`
 
 ## `pcsx2_symbols`
 
-Symbols (names + addresses only): build {sources:[paths], tag (main), out?, load (true)} merges the project's own symbol lists (.sym, .csv with address+name columns, or 'name = 0xADDR;' lists; lowest priority first) into one nocash .sym file and loads it; load {path, tag, base, cpu, when {addr, value, size}} (conditional sets for code loaded at run time); unload {tag}; list; resolve {name|addr}. A profile's symbols list is loaded by pcsx2_profile.
+Symbols (names + addresses only): build {sources:[paths], tag (main), out?, load (true)} merges the project's own symbol lists (.sym, .csv with address+name columns, or 'name = 0xADDR;' lists; lowest priority first) into one nocash .sym file and loads it into the current instance (without an instance the file is written and the reply's note says it was not loaded; each source reports count and skipped lines, and a warning names sources that gave no symbol); load {path, tag, base, cpu, when {addr, value, size}} (conditional sets for code loaded at run time); unload {tag}; list; resolve {name|addr}. A profile's symbols list is loaded by pcsx2_profile.
 
 Parameters: `action`, `sources`, `out`, `load`, `path`, `tag`, `base`, `cpu`, `when`, `name`, `addr`
 

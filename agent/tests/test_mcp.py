@@ -77,6 +77,10 @@ def main():
         T.ok("slot-based save refused", err and "slot" in str(r), r)
         err, r = m.tool("pcsx2_launch", name="b", bios_only=True)
         T.ok("launch (hidden, scratch)", not err, r)
+        T.ok("launch reply: engine and client are one version; what runs (a BIOS); the build's save version",
+             not err and r["versions"]["same"] and r["versions"]["compatible"] and r["game"]["kind"] == "bios"
+             and r["emulator"]["save_version"].startswith("0x") and r["emulator"]["base"]["tag"].startswith("v"),
+             {k: r.get(k) for k in ("versions", "game")} if not err else r)
         err, r = m.tool("pcsx2_run", until={"vsyncs": 60})
         T.ok("run 60 vsyncs", not err and r["stop"]["reason"] == "vsync", r)
         err, r = m.tool("pcsx2_tick", pc=0x80000200)
@@ -108,6 +112,23 @@ def main():
         err, r = m.tool("pcsx2_audio", action="stop")
         err2, an = m.tool("pcsx2_audio", action="analyze", path="a.wav")
         T.ok("audio via MCP", not err and not err2 and an["vsyncs"] == 30, an)
+        # input log for every pad slot: record, describe, replay (0.6.0)
+        m.tool("pcsx2_halt")
+        err, r = m.tool("pcsx2_input", action="log_on", path="mcp.inputs")
+        m.tool("pcsx2_input", action="timeline", entries=[[0, 0x4000], [4, 0]])
+        m.tool("pcsx2_run", until={"vsyncs": 8})
+        m.tool("pcsx2_input", action="log_off")
+        m.tool("pcsx2_input", action="clear")
+        m.tool("pcsx2_run", until={"vsyncs": 2})
+        time.sleep(0.3)
+        err2, info = m.tool("pcsx2_input", action="log_info", path="mcp.inputs")
+        T.ok("pcsx2_input log_on / log_info: format 2, one record per vsync, the pad slots it holds",
+             not err and not err2 and r["format"] == 2 and info["format"] == 2 and info["records"] == 8
+             and info["ports"] == [0] and info["active_ports"] == [0], (r, info))
+        err, rp = m.tool("pcsx2_input", action="replay", path="mcp.inputs")
+        T.ok("pcsx2_input replay installs the log on the paused VM and says how far to run",
+             not err and rp["vsyncs"] == 8 and rp["ports"] == [0] and rp["format"] == 2 and "vsyncs: 8" in rp["next"], rp)
+        m.tool("pcsx2_input", action="clear")
         err, r = m.tool("pcsx2_shutdown", all=True)
         T.ok("shutdown", not err and all(x.get("clean_exit") or not x.get("alive_after") for x in r["shutdown"]), r)
         T.ok("no inline payload over ~32 KiB", m.max_text < 4 * 8192 + 200, m.max_text)

@@ -25,4 +25,4 @@ pcsx2-agent-sessions = "pcsx2dbg.sessions:main"
 packages = ["pcsx2dbg"]
 
 [tool.setuptools.dynamic]
-version = { attr = "pcsx2dbg.__version__" }
+version = { attr = "pcsx2dbg._version.__version__" }

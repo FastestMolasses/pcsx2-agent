@@ -15,10 +15,54 @@ be shared between threads. Replies come back in request order.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
 from typing import Any
+
+
+from ._version import MIN_ENGINE, __version__
+
+
+def version_tuple(v: str | None) -> tuple[int, ...]:
+    """"0.6.0" -> (0, 6, 0); anything unparsable -> ()."""
+    try:
+        return tuple(int(x) for x in str(v).split(".")[:3])
+    except ValueError:
+        return ()
+
+
+def compatibility(engine_version: str | None) -> dict:
+    """How this client (pcsx2dbg.__version__) fits an engine's `server_version`
+    (agent/docs/API.md, "Versions"): {client, engine, same, compatible, note}.
+
+    The engine, the client and the MCP server share one version number.  The
+    same MAJOR.MINOR is the tested pair.  A newer engine with the same MAJOR is
+    compatible (the engine only adds).  An older engine is compatible down to
+    MIN_ENGINE, minus the commands and reply keys it does not have yet.  Any
+    other pair is not supported."""
+    mine, eng = version_tuple(__version__), version_tuple(engine_version)
+    out = {"client": __version__, "engine": engine_version, "same": bool(eng) and mine[:2] == eng[:2],
+           "compatible": True, "note": None}
+    if not eng:
+        out.update(compatible=False, note="the engine reports no usable server_version: not this fork's DebugServer?")
+    elif out["same"]:
+        pass
+    elif eng[:1] != mine[:1]:
+        out.update(compatible=False, note=f"engine {engine_version} and client {__version__} differ in MAJOR: "
+                                          "use the client from the engine's source tree")
+    elif eng[:2] > mine[:2]:
+        out["note"] = (f"the engine ({engine_version}) is newer than this client ({__version__}): it works, but the "
+                       "client does not know the engine's newer commands; update the client (pip install -e agent/python)")
+    elif eng[:2] >= MIN_ENGINE:
+        out["note"] = (f"the engine ({engine_version}) is older than this client ({__version__}): commands and reply "
+                       "keys added since are missing (the engine answers 'Unknown command'); rebuild the emulator "
+                       "from this tree (agent/docs/BUILD.md)")
+    else:
+        out.update(compatible=False, note=f"the engine ({engine_version}) is older than {MIN_ENGINE[0]}.{MIN_ENGINE[1]}, "
+                                          f"the oldest this client ({__version__}) drives: rebuild the emulator")
+    return out
 
 
 class AgentDebugError(RuntimeError):
@@ -27,6 +71,29 @@ class AgentDebugError(RuntimeError):
     def __init__(self, reply: dict):
         super().__init__(reply.get("error", json.dumps(reply)))
         self.reply = reply
+
+
+def default_min_free_gb() -> float | None:
+    """$PCSX2_AGENT_MIN_FREE_GB: this machine's free-disk floor for captures, used
+    when a `capture_start` request names none (the engine's own default is 20)."""
+    v = os.environ.get("PCSX2_AGENT_MIN_FREE_GB")
+    if not v:
+        return None
+    try:
+        gb = float(v)
+    except ValueError:
+        raise ValueError(f"PCSX2_AGENT_MIN_FREE_GB must be a number of GiB, not {v!r}") from None
+    if gb < 0:
+        raise ValueError("PCSX2_AGENT_MIN_FREE_GB must not be negative")
+    return gb
+
+
+def _with_defaults(obj: dict) -> dict:
+    if obj.get("cmd") == "capture_start" and "min_free_gb" not in obj:
+        gb = default_min_free_gb()
+        if gb is not None:
+            return {**obj, "min_free_gb": gb}
+    return obj
 
 
 class Client:
@@ -84,6 +151,7 @@ class Client:
 
     def request(self, obj: dict, timeout: float | None = None) -> tuple[dict, bytes | None]:
         """Sends one request object; returns (reply, blob-or-None). Never raises on ok:false."""
+        obj = _with_defaults(obj)
         line = json.dumps(obj, separators=(",", ":")).encode() + b"\n"
         with self._lock:
             for attempt in (0, 1):
@@ -120,6 +188,10 @@ class Client:
         if check and not reply.get("ok", False):
             raise AgentDebugError(reply)
         return reply, blob
+
+    def versions(self) -> dict:
+        """compatibility() of this client with the connected engine (one `hello`)."""
+        return compatibility(self.call("hello").get("server_version"))
 
     # ------------------------------------------------------------ helpers
     def wait_listening(self, timeout: float = 60.0, alive=None) -> float:

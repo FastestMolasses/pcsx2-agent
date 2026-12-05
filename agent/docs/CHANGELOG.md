@@ -5,14 +5,118 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
-## Unreleased: upstream update to PCSX2 v2.9.217 (old save states do not load)
+## 0.6.0 (2026-12-05): what runs is reported and checked; input files for every pad; one version number
+
+The first version on the PCSX2 v2.9.217 base (next entry). The game tests were
+run on this base with one commercial game, before and after these changes:
+`test_game.py`, `test_step.py` and `test_restore.py` pass, so the determinism
+properties hold on v2.9.217 ([TESTS.md](TESTS.md) has the counts).
+
+**Versions (changed).** The engine's `server_version`, the Python package's
+`pcsx2dbg.__version__` and the MCP server's `serverInfo.version` are now one
+number, written once in `agent/python/pcsx2dbg/_version.py` (the emulator
+build reads the same file). The package said 0.3.0 while the engine said
+0.5.0; both are 0.6.0 now. The compatibility rule is in
+[API.md](API.md#versions): `Client.versions()`, and `versions` in the replies
+of `pcsx2_launch` and `pcsx2_attach`, say how the pair fits.
+
+**`hello` (additions; one changed value).**
+
+- `emulator.save_version` is the build's real save-state version, as the hex
+  string `state_save` reports (`"0x9a5d0000"`). **It was the number 0.** A
+  state loads only in a build with the same value.
+- `emulator.pcsx2_version` (`"2.9.217"`) and `emulator.base` {`tag`, `commit`}:
+  the upstream release this build derives from.
+- `game` {`running`, `kind` disc|elf|bios|gsdump|none, `has_disc`, `serial`,
+  `crc`, `current_crc`, `title`, `disc_version`, `disc_elf`}: what is running.
+- `instance.pid` is also reported on Windows (it was left out there, which
+  made the launcher's ownership check fail; unverified on Windows).
+
+**Profiles are checked against the running game.** A profile's `serial` and
+the new optional `crc` are compared with `hello.game` before the profile is
+applied (`Profile.apply`, `pcsx2_launch {profile}`, `pcsx2_profile` load /
+apply; `pcsx2_profile {action:"check"}` only compares). Another game is an
+error: nothing is applied, and a launch shuts its instance down again.
+`allow_mismatch=True` / `allow_profile_mismatch:true` overrides. A profile
+that names neither, a BIOS boot, and an engine older than 0.6.0 are "not
+checked", not errors ([PROFILES.md](PROFILES.md)).
+
+**Input files record every pad slot (format 2).** Until now an input log and a
+store's `inputs.bin` held one port. Both keep that file unchanged (32-byte
+records, one port: every existing reader and every older engine still reads
+it) and gain a second file with all eight pad slots behind a versioned header:
+`<log>.ports` and `<store>/inputs_ports.bin` ([FORMATS.md](FORMATS.md)).
+
+- `input_timeline` takes `ports` (`{"0": [entries], "1": [entries]}` or
+  `[{port, entries}]`): one step function per pad slot on one base. `entries`
+  with `port` still means one slot. **Changed:** `mode:"append"` with a `port`
+  other than the timeline's now adds a track for that slot (it used to append
+  to the existing slot); without `port` it continues the first slot as before.
+- `input_log {on}` replies `format` 2 and `ports_path`; `input_status` adds
+  `pads` (every slot with a controller) and, for a timeline, `ports`.
+- `restore_frame` applies every recorded slot and replies `inputs_all_ports`.
+  A store without `inputs_ports.bin` (made before 0.6.0) replays from the
+  32-byte records exactly as before.
+- `run.json` gains `inputs` {format, file, record_bytes, ports_file,
+  ports_record_bytes} and `emulator.server_version`.
+- Python: `pcsx2dbg.inputs` (`read_log`, `read_store_inputs`, `InputLog`,
+  `replay`); `Store.inputs()` records carry `pads`; `LaunchConfig.pads` (1 or
+  2 controllers). MCP: `pcsx2_input {action:"log_info"|"replay"}`,
+  `pcsx2_input {action:"timeline", ports}`, `pcsx2_launch {pads}`.
+- Proof that old material still works: `test_bios.py` replays
+  `agent/tests/fixtures/input_log_v1.inputs`, a one-port log recorded by 0.5.0
+  on a BIOS boot (pad records only), and restores a store without the new
+  file. On the development machine a log, its start state and a frame store
+  made by 0.5.0, for the BIOS and for one game, replay on 0.6.0 to the end
+  hash and the cycle counts 0.5.0 recorded, and every `restore_frame` on the
+  old stores verifies.
+- Not covered: the v1 hold (`pad_set`, `step_ticks {pad}`) still drives one
+  port at a time ([ROADMAP.md](ROADMAP.md)).
+
+**Fixes.**
+
+- `pcsx2_table {read|columns}`, `pcsx2_audio {analyze}` and `pcsx2_store` on
+  an attached instance: a relative path raised `TypeError`. It now resolves
+  against the write root that instance reports in `hello`, and without one
+  the error says to give an absolute path.
+- `pcsx2_symbols {build}` without an instance wrote the file and silently
+  skipped the load. The reply now says so (`loaded: null` and a `note` with
+  the call that loads it); on an attached instance it loads. Each source
+  reports `skipped_lines` (lines with text that were not understood) and a
+  `warning` names sources that gave no symbol.
+- `pcsx2_audio {analyze}` promised per-vsync data and returned a summary. It
+  now writes one CSV row per vsync (`<path>.vsync.csv`, or `out`), returns
+  rows `start..start+max` inline on request, and the summary adds
+  `first_sound_vsync`, `last_sound_vsync`, `loudest_vsync`.
+- `capture_start` under the free-disk floor answered `not enough free disk
+  space (min_free_gb)`. It now gives the free space, the floor and what to do.
+  The Python client and the MCP bridge take a machine-wide default floor from
+  `PCSX2_AGENT_MIN_FREE_GB` when a request names none.
+- Windows, by code reading (not run there): the write-root guard compared
+  paths with `/` only, so every write would have been refused; it now follows
+  the host's separators and ASCII case rules, also refuses junctions as a final
+  component, and its string rules are unit-tested for both conventions
+  (`tests/ctest/core/agent_path_tests.cpp`, built by upstream's `unittests`
+  target). The free-disk query returned "unlimited" there; it now uses
+  `std::filesystem::space` on every host.
+- `test_offline.py` left a folder in the temp dir that `sessions list` then
+  reported as unowned. It removes its folder, and the folder's name no longer
+  looks like a scratch base.
+- `v1_smoke.py` launches through the launcher like the other tests (no more
+  macOS-only `open`, no required `--ini` / `--lock`; it reads the
+  `PCSX2_AGENT_*` variables and skips without a build or a BIOS).
+- `pxfs.Store.verify()` also finds XXH3 in the system's libxxhash, so page
+  verification no longer depends on the `xxhash` package being installed.
+- The compiler warning in `AgentSymbols.cpp` (an ignored `nodiscard` result).
+
+## Upstream update to PCSX2 v2.9.217, first released as 0.6.0 (old save states do not load)
 
 The fork moved from upstream `aa7ab4306e` (PCSX2 v2.9.114, 2026-10-08) to
 upstream `ed0665a5cb` (PCSX2 v2.9.217, 2026-12-05): 206 upstream commits. The
 fork's commits were replayed on the new base without a conflict; the fifteen
 hooked files and every hook were checked against
-[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md). `server_version` stays 0.5.0: the
-DebugServer's commands and replies did not change. `version.pcsx2_rev` and
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md). `server_version` stayed 0.5.0 through the
+update itself: the DebugServer's commands and replies did not change. `version.pcsx2_rev` and
 `hello.emulator.rev` (`v2.9.217-<n>-g<hash>`) tell the two bases apart.
 
 - **Save-state version: changed, `0x9A590000` to `0x9A5D0000`** (four upstream

@@ -3,38 +3,28 @@
 # SPDX-License-Identifier: GPL-3.0+
 """Hidden BIOS-boot smoke + v1 structural conformance test for the DebugServer.
 
-What it does (nothing outside --scratch is written):
-  1. takes the run lock (mkdir + owner.json, pcsx2dbg.sessions; released only by
-     this run) and writes an owner record next to --scratch,
-  2. builds a scratch data directory (-datapath) from READ-ONLY sources:
-     a copy of the BIOS files and a copy of a PCSX2.ini whose [Folders] are
-     rewritten to point into the scratch directory,
-     (and its [EmuCore/GS] Renderer set by --renderer, default 13 Software),
-  3. launches the app hidden (open -g -j -n, then System Events hides it),
-     booting the BIOS only (-bios, -nogui, -fastboot),
-  4. connects to the DebugServer, runs status / version / capabilities and,
-     with --full, every v1 command, checking reply key order and formats
-     against the v1 contract (agent/docs/PROTOCOL_V1.md),
-  5. quits ITS emulator (SIGTERM, then SIGKILL, to the recorded PID only;
-     other sessions' processes are reported, never touched), checks none of its own is left,
-     verifies the source files' SHA-256 did not change, and writes a JSON
-     report into the scratch directory.
+Like the other emulator tests it launches through the launcher (hidden, scratch
+data built from read-only copies of the BIOS folder and the optional base ini,
+the run lock, an owner record), so it runs wherever the launcher does, and it
+reads the same PCSX2_AGENT_* variables. Then, over its own plain v1 connection:
 
-Runs on: macOS (arm64 host; the x86_64 app runs under Rosetta).
-Python 3.10+, standard library only.
+  1. `status` before and after a few seconds of BIOS (cycles advance),
+     `version`, `capabilities`, the unknown-command reply;
+  2. with --full, every v1 command, checking reply key order and formats
+     against the v1 contract (agent/docs/PROTOCOL_V1.md), 50 pipelined
+     requests, and that a memcheck with action "log" never halts;
+  3. the session closes ITS emulator only (the shutdown command to the recorded
+     PID; other sessions' processes are never touched), none of its own is
+     left, the read-only sources hash the same, and a JSON report is written
+     to <scratch>/<session id>/smoke_report.json.
 
-Scratch location: OUTSIDE ~/Documents (for example the agent session's
-scratchpad or $TMPDIR). Each rebuild re-signs the app ad hoc, which gives it a
-new identity, and macOS then asks before it may open files under ~/Documents;
-with the app hidden, that prompt blocks the emulator's first file open.
+Without an emulator build or a BIOS folder it prints SKIPPED and exits 0.
 
-Example:
-  python3 -I agent/tests/v1_smoke.py \
-      --app build-x64/pcsx2-qt/PCSX2.app \
-      --bios-dir /path/to/portable-data/bios \
-      --ini /path/to/inis/PCSX2.ini \
-      --scratch "$TMPDIR/pcsx2-agent-smoke-$(date +%s)" \
-      --lock /path/to/build/.pcsx2.lock --full
+    export PCSX2_AGENT_BIOS_DIR=/path/to/your/bios
+    python3 agent/tests/v1_smoke.py --full --scratch "$TMPDIR/pcsx2-agent-smoke"
+
+Options override the variables: --app, --bios-dir, --ini, --lock.
+Python 3.10+, standard library only. On macOS keep --scratch outside ~/Documents.
 """
 from __future__ import annotations
 
@@ -43,16 +33,14 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent" / "python"))
-from pcsx2dbg.sessions import (RunLock, SessionRecord, owner_identity, proc_start,  # noqa: E402
-                               terminate_pid, token_sha)
+from pcsx2dbg.launcher import (DEFAULT_APP, DEFAULT_BIOS_DIR, DEFAULT_INI, DEFAULT_LOCK, LaunchConfig,  # noqa: E402
+                               LaunchError, Session, sources_fingerprint)
 
 V1_COMMANDS = [
     "status", "read_registers", "write_register", "set_pc",
@@ -121,77 +109,6 @@ def check(name: str, cond: bool, results: list, detail=None):
     results.append({"check": name, "ok": bool(cond), "detail": detail})
     if not cond:
         raise Fail(f"{name}: {detail}")
-
-
-def build_scratch(scratch: Path, bios_dir: Path, ini: Path, renderer: int) -> Path:
-    data = scratch / "data"
-    root = data / "PCSX2"          # -datapath X  ->  DataRoot = X/PCSX2
-    if data.exists():
-        raise Fail(f"scratch data dir already exists: {data}")
-    (root / "inis").mkdir(parents=True)
-    (root / "bios").mkdir()
-    for f in sorted(bios_dir.iterdir()):
-        if f.is_file():
-            shutil.copy2(f, root / "bios" / f.name)
-    text = ini.read_text()
-    folders = {
-        "Bios": "bios", "Snapshots": "snaps", "Savestates": "sstates",
-        "MemoryCards": "memcards", "Logs": "logs", "Cheats": "cheats",
-        "Patches": "patches", "UserResources": "resources", "Cache": "cache",
-        "Textures": "textures", "InputProfiles": "inputprofiles", "Videos": "videos",
-        "DebuggerLayouts": "debuggerlayouts", "DebuggerSettings": "debuggersettings",
-    }
-    out, section = [], ""
-    for line in text.splitlines():
-        m = re.match(r"^\[(.+)\]\s*$", line)
-        if m:
-            section = m.group(1)
-        k = line.split("=", 1)[0].strip()
-        if section == "Folders" and k in folders:
-            line = f"{k} = {root / folders[k]}"
-        elif section == "EmuCore/GS" and k == "Renderer":
-            line = f"Renderer = {renderer}"
-        out.append(line)
-    (root / "inis" / "PCSX2.ini").write_text("\n".join(out) + "\n")
-    return data
-
-
-def emulator_pids(binary: Path) -> list[int]:
-    out = subprocess.run(["pgrep", "-f", "^" + str(binary)], capture_output=True, text=True).stdout
-    return [int(x) for x in out.split()]
-
-
-def own_pids(data: Path) -> list[int]:
-    """The emulator(s) started on OUR scratch data path (unique per run)."""
-    out = subprocess.run(["pgrep", "-f", "--", f"-datapath {data} "], capture_output=True, text=True).stdout
-    return [int(x) for x in out.split() if int(x) != os.getpid()]
-
-
-def hide(pid: int):
-    subprocess.run(["osascript", "-e", 'tell application "System Events" to set visible of '
-                    f"(first process whose unix id is {pid}) to false"], capture_output=True)
-
-
-def alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
-def wait_listening(port: int, pid: int, timeout: float) -> float:
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < timeout:
-        if not alive(pid):
-            raise Fail("emulator exited before the DebugServer listened")
-        hide(pid)
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
-            return time.monotonic() - t0
-        except OSError:
-            time.sleep(0.1)
-    raise Fail("DebugServer did not start listening")
 
 
 def run_full(c: Conn, results: list):
@@ -372,15 +289,16 @@ def run_full(c: Conn, results: list):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--app", required=True, type=Path, help="PCSX2.app bundle to launch (not installed)")
-    ap.add_argument("--bios-dir", required=True, type=Path, help="read-only source of the BIOS files")
-    ap.add_argument("--ini", required=True, type=Path, help="read-only source PCSX2.ini")
+    ap.add_argument("--app", type=Path, default=DEFAULT_APP, help="the emulator build (default: PCSX2_AGENT_APP, "
+                                                                 "else this checkout's build)")
+    ap.add_argument("--bios-dir", type=Path, default=DEFAULT_BIOS_DIR,
+                    help="read-only folder with your own BIOS dump (default: PCSX2_AGENT_BIOS_DIR)")
+    ap.add_argument("--ini", type=Path, default=DEFAULT_INI,
+                    help="optional read-only base PCSX2.ini (default: PCSX2_AGENT_INI, else a minimal one)")
     ap.add_argument("--scratch", required=True, type=Path,
-                    help="new scratch directory (must not exist). Put it OUTSIDE ~/Documents: macOS asks "
-                         "every rebuilt (newly ad-hoc-signed) app for Documents access, and while the app "
-                         "is hidden that prompt blocks its file opens")
-    ap.add_argument("--lock", required=True, type=Path, help="run lock directory (mkdir/rmdir)")
-    ap.add_argument("--port", type=int, default=21512)
+                    help="scratch base (on macOS outside ~/Documents); the session folder is created inside it")
+    ap.add_argument("--lock", type=Path, default=DEFAULT_LOCK, help="run lock directory (default: PCSX2_AGENT_LOCK)")
+    ap.add_argument("--port", type=int, default=None, help="DebugServer port (default: the first free one)")
     ap.add_argument("--renderer", type=int, default=13,
                     help="[EmuCore/GS] Renderer in the scratch ini: 13 Software (default), 14 Vulkan, "
                          "17 Metal (needs the Metal shaders), 11 Null")
@@ -388,65 +306,35 @@ def main() -> int:
     ap.add_argument("--full", action="store_true", help="exercise every v1 command")
     a = ap.parse_args()
 
-    app = a.app.resolve()
-    binary = app / "Contents" / "MacOS" / "PCSX2"
-    if not binary.exists():
-        cands = list((app / "Contents" / "MacOS").glob("*"))
-        if len(cands) != 1:
-            raise SystemExit(f"cannot find the app binary in {app}")
-        binary = cands[0]
-    sources = [p for p in sorted(a.bios_dir.iterdir()) if p.is_file()] + [a.ini]
-    before = {str(p): sha256(p) for p in sources}
-
-    if a.scratch.exists():
-        raise SystemExit(f"--scratch must not exist: {a.scratch}")
-    a.scratch.mkdir(parents=True)
-    report = {"app": str(app), "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "results": []}
+    if not a.app or not Path(a.app).exists():
+        print("SKIPPED: no emulator build found: build it (agent/docs/BUILD.md) or set PCSX2_AGENT_APP / --app")
+        return 0
+    if not a.bios_dir or not Path(a.bios_dir).expanduser().is_dir():
+        print("SKIPPED: no BIOS: set PCSX2_AGENT_BIOS_DIR (or --bios-dir) to a folder holding the BIOS dumped from "
+              "your own console (none is included; agent/docs/SETUP.md)")
+        return 0
+    # Real time (no -unlimited): the test lets the BIOS run for --boot-seconds.
+    cfg = LaunchConfig(app=a.app, bios_dir=a.bios_dir, ini=a.ini, bios_only=True, renderer=a.renderer, port=a.port,
+                       lease_s=300)
+    before = sources_fingerprint(cfg)
+    report = {"app": str(Path(a.app).resolve()), "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "results": []}
     results = report["results"]
-
-    runlock = RunLock(a.lock, label="v1_smoke")
-    if not runlock.try_acquire():
-        raise SystemExit(f"lock held: {a.lock} (another emulator run is active)")
-    # owner record (pcsx2dbg.sessions): `python3 -m pcsx2dbg.sessions list` shows this run
-    try:
-        record = SessionRecord.create(a.scratch.parent, a.scratch.name + "-v1smoke", a.scratch.resolve(),
-                                      owner_identity("v1_smoke"), token_sha(runlock.token), a.lock)
-    except BaseException:
-        runlock.release()
-        raise
-    pid = None
-    pid_start = None
+    a.scratch.mkdir(parents=True, exist_ok=True)
+    sess = Session(scratch_base=a.scratch, lock=a.lock, label="v1_smoke")
     c = None
     rc = 1
     try:
-        if emulator_pids(binary):
-            raise Fail("an instance of this binary is already running")
-        data = build_scratch(a.scratch, a.bios_dir, a.ini, a.renderer)
-        log = a.scratch / "emulator.log"
-        args = ["-datapath", str(data), "-nogui", "-fastboot", "-bios", "-logfile", str(log)]
-        env = ["--env", f"PCSX2_MCP_PORT={a.port}"]
+        sess.open()
         t_launch = time.monotonic()
-        subprocess.run(["open", "-g", "-j", "-n", *env, "-a", str(app), "--args", *args], check=True,
-                       capture_output=True)
-        deadline = time.monotonic() + 30
-        while pid is None and time.monotonic() < deadline:
-            p = own_pids(data)
-            pid = max(p) if p else None
-            time.sleep(0.05)
-        if pid is None:
-            raise Fail("process not found after launch")
-        pid_start = proc_start(pid)
-        record.add_emulator("smoke", pid, pid_start, a.port, None, a.scratch)
-        hide(pid)
-        report["listen_after_s"] = round(wait_listening(a.port, pid, 60) + 0, 3)
-        c = Conn(a.port)
+        inst = sess.launch("smoke", cfg)
+        report["listen_after_s"] = round(inst.listen_s, 3)
+        c = Conn(inst.port)
         # First call as early as possible: before the VM exists this shows the no-VM gate.
         early = c.call({"cmd": "read_memory", "address": 0xBFC00000, "length": 4})
         report["early_read_memory"] = early
         # Wait for the BIOS VM.
         t0 = time.monotonic()
         while time.monotonic() - t0 < 60:
-            hide(pid)
             st = c.call({"cmd": "status"})
             if st["data"]["alive"]:
                 break
@@ -457,7 +345,6 @@ def main() -> int:
         check("status.alive", st["data"]["alive"] is True, results, st)
         check("status.pc fmt", bool(HEX32.match(st["data"]["pc"])), results, st)
         time.sleep(a.boot_seconds)
-        hide(pid)
         st2 = c.call({"cmd": "status"})
         report["status"] = [st, st2]
         check("cycles advance", st2["data"]["cycles"] != st["data"]["cycles"], results,
@@ -481,37 +368,30 @@ def main() -> int:
         if a.full:
             run_full(c, results)
         c.close()
+        c = None
         rc = 0
-    except Fail as e:
+    except (Fail, LaunchError) as e:
         report["error"] = str(e)
         if c is not None:
             report["last_request"] = c.last
     finally:
-        # Only OUR emulator is ever signalled (recorded PID + start time); other
-        # processes of the same binary belong to other sessions and are only reported.
-        if pid is not None:
-            terminate_pid(pid, pid_start)
-            report["terminated"] = not alive(pid)
-        report["processes_left"] = own_pids(data) if "data" in locals() else []
-        others = [x for x in emulator_pids(binary) if x != pid]
-        if others:
-            report["other_sessions_processes"] = others
-        record.delete()
-        try:
-            runlock.release()
-        except Exception as e:  # noqa: BLE001
-            report["lock_error"] = str(e)
-        after = {str(p): sha256(p) for p in sources}
-        report["sources_unchanged"] = before == after
-        if before != after:
+        if c is not None:
+            c.close()
+        # The session stops only the emulator it started (recorded PID and start time).
+        report["shutdown"] = sess.close() if sess.record is not None or sess.instances else []
+        left = [x for x in report["shutdown"] if x.get("alive_after")]
+        report["terminated"] = not left
+        report["processes_left"] = [x.get("pid") for x in left]
+        report["sources_unchanged"] = before == sources_fingerprint(cfg)
+        if not report["sources_unchanged"] or left:
             rc = 2
         report["passed"] = rc == 0 and all(r["ok"] for r in results)
-        (a.scratch / "smoke_report.json").write_text(json.dumps(report, indent=1))
+        out = (sess.dir if sess.dir.is_dir() else a.scratch) / "smoke_report.json"
+        out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report.get(k) for k in ("passed", "error", "listen_after_s", "vm_alive_after_s",
                                                       "early_read_memory", "version", "terminated",
                                                       "processes_left", "sources_unchanged")}, indent=1))
-        print(f"{sum(r['ok'] for r in results)}/{len(results)} checks passed; report: "
-              f"{a.scratch / 'smoke_report.json'}")
+        print(f"{sum(r['ok'] for r in results)}/{len(results)} checks passed; report: {out}")
     return 0 if report.get("passed") else 1
 
 

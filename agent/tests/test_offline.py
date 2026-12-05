@@ -11,9 +11,17 @@
     run lock;
   * the MCP server over stdio: initialize, tools/list (names equal the tool
     table and docs/MCP_TOOLS.md), resources (every doc topic exists), the
-    profile tool without an instance, and a clear error for a tool that needs one.
+    profile tool without an instance, and a clear error for a tool that needs one;
+  * the bridge's own file tools on an ATTACHED instance (a fake DebugServer in
+    this process): relative paths resolve against the root that instance
+    reports, or fail with a message that says what to pass; the audio analysis
+    writes its per-vsync table; a symbol build says whether it loaded;
+  * one version number: the package, the MCP server and the engine's build
+    input agree, and the compatibility rule gives the documented answers.
 
-    python3 agent/tests/test_offline.py --scratch "$TMPDIR/pcsx2-agent-offline"
+Without --scratch the test works in a temporary folder and removes it.
+
+    python3 agent/tests/test_offline.py [--scratch "$TMPDIR/pcsx2agent-offline"]
 """
 from __future__ import annotations
 
@@ -21,9 +29,13 @@ import argparse
 import json
 import os
 import re
+import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,9 +43,12 @@ AGENT = HERE.parent
 sys.path.insert(0, str(AGENT / "python"))
 sys.path.insert(0, str(HERE))
 
+import pcsx2dbg  # noqa: E402
+from pcsx2dbg import sessions as owner_sessions  # noqa: E402
 from pcsx2dbg import symbols  # noqa: E402
+from pcsx2dbg.client import compatibility  # noqa: E402
 from pcsx2dbg.launcher import LaunchConfig, LaunchError, Session  # noqa: E402
-from pcsx2dbg.profile import SCHEMA, Profile, ProfileError  # noqa: E402
+from pcsx2dbg.profile import SCHEMA, Profile, ProfileError, ProfileMismatch  # noqa: E402
 from test_bios import Checks  # noqa: E402
 
 SERVER = AGENT / "mcp-server" / "pcsx2_agent_mcp.py"
@@ -60,6 +75,34 @@ def profile_checks(T: Checks, tmp: Path):
         except ProfileError as e:
             msgs.append((word, word in str(e)))
     T.ok("schema errors are refused and name the key", all(m[1] is True for m in msgs), msgs)
+    # ---- the profile against the running game (hello.game, engine 0.6.0+)
+    def game(serial="SLUS-00000", crc="0x12345678", has_disc=True):
+        return {"game": {"running": True, "has_disc": has_disc, "serial": serial, "crc": crc, "title": "t"}}
+
+    base = {"schema": SCHEMA, "tick": {"pc": 0x100000}}
+    p_serial = Profile({**base, "serial": "SLUS-00000"})
+    p_both = Profile({**base, "serial": "slus_000.00", "crc": "0x12345678"})
+    p_none = Profile(base)
+    got = [p_serial.check_game(game())["match"], p_both.check_game(game())["match"],
+           p_serial.check_game(game(serial="SLUS-99999"))["match"], p_both.check_game(game(crc="0x00000001"))["match"],
+           p_none.check_game(game())["match"], p_serial.check_game(game(serial="", crc="0x00000000", has_disc=False))["match"],
+           p_serial.check_game({"server_version": "0.5.0"})["match"]]
+    T.ok("profile check: same serial (any spelling) and crc match; another serial or crc do not; no serial in "
+         "the profile, no disc, or an engine that does not report the game = not checked",
+         got == [True, True, False, False, None, None, None], got)
+    try:
+        p_serial.require_game(game(serial="SLUS-99999"))
+        T.ok("a profile for another game is refused by default", False)
+    except ProfileMismatch as e:
+        T.ok("a profile for another game is refused by default, naming both serials and the override",
+             "SLUS-00000" in str(e) and "SLUS-99999" in str(e) and "allow_mismatch" in str(e), str(e))
+    chk = p_serial.require_game(game(serial="SLUS-99999"), allow_mismatch=True)
+    T.ok("allow_mismatch applies it, with a warning", chk["match"] is False and "warning" in chk, chk)
+    try:
+        Profile({**base, "crc": "nope"})
+        T.ok("a crc that is not a number is refused", False)
+    except ProfileError as e:
+        T.ok("a crc that is not a number is refused", "crc" in str(e), str(e))
     old = os.environ.pop("PCSX2_AGENT_PROFILE", None)
     try:
         try:
@@ -85,6 +128,39 @@ def symbol_checks(T: Checks, tmp: Path):
          text == ["00100000 alpha,00000040", "00100040 beta_named,00000020", "00100080 gamma_final,00000008",
                   "001000c0 delta"] and r["count"] == 4, text)
     T.ok("symbols: the written file reads back", len(symbols.read_sym(tmp / "out/main.sym")) == 4)
+    by = {Path(x["path"]).name: x for x in r["sources"]}
+    T.ok("symbols: a line that was not understood is counted, with its line number",
+         by["a.txt"]["skipped_lines"] == 1 and by["a.txt"]["first_skipped"] == [3] and by["b.csv"]["skipped_lines"] == 0
+         and "warning" not in r, r["sources"])
+    (tmp / "d.map").write_text("# a linker map this converter does not read\n.text 0x00100000 0x40 main.o\n")
+    r = symbols.convert([tmp / "a.txt", tmp / "d.map"], tmp / "out/warn.sym")
+    T.ok("symbols: a source that gave no symbol is named in a warning",
+         "d.map" in r.get("warning", "") and r["count"] == 2 and r["sources"][1]["skipped_lines"] == 1, r)
+
+
+def version_checks(T: Checks, tmp: Path):
+    """One version number for the engine, the client and the MCP server."""
+    src = (AGENT / "python/pcsx2dbg/_version.py").read_text()
+    m = re.findall(r'^__version__ = "(\d+\.\d+\.\d+)"$', src, re.M)
+    T.ok("_version.py holds the version in the form the emulator build reads", m == [pcsx2dbg.__version__], m)
+    cm = (AGENT.parent / "pcsx2/CMakeLists.txt")
+    if cm.is_file():      # a checkout (not a copied package): the engine takes its version from the same file
+        T.ok("the emulator build takes server_version from _version.py",
+             "agent/python/pcsx2dbg/_version.py" in cm.read_text()
+             and "SERVER_VERSION = PCSX2_AGENT_VERSION" in (AGENT.parent / "pcsx2/DebugTools/DebugServer.h").read_text())
+    log = (AGENT / "docs/CHANGELOG.md").read_text()
+    T.ok("CHANGELOG.md has an entry for this version", re.search(rf"^## {re.escape(pcsx2dbg.__version__)} ", log, re.M) is not None)
+    mine = pcsx2dbg.__version__
+    major, minor = (int(x) for x in mine.split(".")[:2])
+    lo = pcsx2dbg.MIN_ENGINE
+    cases = {mine: (True, True), f"{major}.{minor}.99": (True, True), f"{major}.{minor + 1}.0": (True, False),
+             f"{lo[0]}.{lo[1]}.0": (True, (lo[0], lo[1]) == (major, minor)), f"{major + 1}.0.0": (False, False),
+             None: (False, False), "garbage": (False, False)}
+    if lo[1] > 0:
+        cases[f"{lo[0]}.{lo[1] - 1}.0"] = (False, False)
+    got = {v: (compatibility(v)["compatible"], compatibility(v)["same"]) for v in cases}
+    T.ok("compatibility rule: same MAJOR.MINOR, newer engine, oldest engine, too old, other MAJOR, no version",
+         got == cases and all(compatibility(v)["note"] for v in cases if not compatibility(v)["same"]), got)
 
 
 def launcher_checks(T: Checks, tmp: Path):
@@ -125,8 +201,8 @@ class MCP:
         self.p.stdin.flush()
         return json.loads(self.p.stdout.readline())
 
-    def tool(self, name, **args):
-        r = self.rpc("tools/call", {"name": name, "arguments": args})["result"]
+    def tool(self, tool_name, /, **args):
+        r = self.rpc("tools/call", {"name": tool_name, "arguments": args})["result"]
         text = r["content"][0]["text"]
         return r["isError"], (json.loads(text) if text.startswith(("{", "[")) else text)
 
@@ -181,20 +257,200 @@ def mcp_checks(T: Checks, tmp: Path):
     T.ok("the failed launch left no lock", not (tmp / "mcp.lock").exists())
 
 
+class FakeDebugServer:
+    """The few replies an ATTACHED instance needs, on a real TCP port in this
+    process: `hello` (with the write root this instance reports) and
+    `symbols_load`.  Everything else is an error reply."""
+
+    def __init__(self, root: str, version: str, game: dict | None = None):
+        self.root, self.version, self.requests, self.game = root, version, [], game
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(4)
+        self.port = self.srv.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        buf = b""
+        with conn:
+            while True:
+                try:
+                    chunk = conn.recv(65536)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    req = json.loads(line)
+                    self.requests.append(req)
+                    if req.get("cmd") == "hello":
+                        rep = {"ok": True, "server": "pcsx2-agentdebug", "server_version": self.version, "protocol": 2,
+                               "emulator": {}, "instance": {"pid": os.getpid(), "port": self.port, "root": self.root},
+                               "vm": True, "commands": ["hello", "symbols_load", "set_tick_pc"]}
+                        if self.game is not None:
+                            rep["game"] = self.game
+                    elif req.get("cmd") == "symbols_load":
+                        rep = {"ok": True, "tag": req.get("tag"), "count": 2}
+                    elif req.get("cmd") == "set_tick_pc":
+                        rep = {"ok": True, "tick_pc": req.get("pc"), "tick": 0}
+                    else:
+                        rep = {"ok": False, "error": f"Unknown command: {req.get('cmd')}"}
+                    conn.sendall(json.dumps(rep).encode() + b"\n")
+
+    def close(self):
+        self.srv.close()
+
+
+def write_table(path: Path, rows: int = 5):
+    """A watch table with one 4-byte span (agent/docs/FORMATS.md, section 2)."""
+    row_size = 24 + 4
+    head = bytearray(256)
+    head[0:8] = b"PXTBL001"
+    struct.pack_into("<IIIIII", head, 8, 1, row_size, 1, 0, 0, 1)
+    body = b"".join(struct.pack("<IIIIQ", i, 100 + i, 50 + i, 0, 1000 * i) + struct.pack("<I", 7 * i) for i in range(rows))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(head) + body)
+    Path(str(path) + ".json").write_text(json.dumps({"spans": [{"name": "value", "offset": 24, "len": 4}]}))
+
+
+def write_tap(path: Path, vsyncs: int = 6, per: int = 800):
+    """An audio tap: 48 kHz s16 stereo WAV + .marks; vsyncs 0..1 silent, then a tone."""
+    pcm = bytearray()
+    for v in range(vsyncs):
+        for i in range(per):
+            x = 0 if v < 2 else (3000 if (i // 24) % 2 else -3000)
+            pcm += struct.pack("<hh", x, x // 2)
+    head = (b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 2, 48000, 192000, 4, 16)
+            + b"data" + struct.pack("<I", len(pcm)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(head + bytes(pcm))
+    marks = bytearray(32)
+    for v in range(vsyncs):
+        marks += struct.pack("<IIQQQ", 500 + v, 40 + v, 0, 0, v * per)
+    Path(str(path) + ".marks").write_bytes(bytes(marks))
+
+
+def attached_checks(T: Checks, tmp: Path):
+    """The bridge's own file tools on an attached instance, and without one."""
+    root = tmp / "attached-root"
+    write_table(root / "tables/t.tbl")
+    write_tap(root / "audio/tap.wav")
+    (tmp / "syms.txt").write_text("alpha = 0x00100000;\nbeta = 0x00100040;\n")
+    other_game = {"running": True, "has_disc": True, "serial": "SLUS-99999", "crc": "0x0badf00d", "title": "another"}
+    with_root, no_root = FakeDebugServer(str(root), pcsx2dbg.__version__, other_game), FakeDebugServer("", "0.5.0")
+    example = str(AGENT / "profiles/example.json")       # serial SLUS-00000
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PCSX2_AGENT_")}
+    env.update(PCSX2_AGENT_SCRATCH=str(tmp / "mcp-scratch2"), PCSX2_AGENT_LOCK=str(tmp / "mcp2.lock"))
+    m = MCP(env)
+    try:
+        m.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+        # ---- no instance at all
+        err, r = m.tool("pcsx2_table", action="read", path="tables/t.tbl")
+        T.ok("no instance: a relative table path is refused with what to pass (not a TypeError)",
+             err and "absolute" in str(r) and "TypeError" not in str(r), r)
+        err, r = m.tool("pcsx2_audio", action="analyze", path="audio/tap.wav")
+        T.ok("no instance: a relative audio path is refused with what to pass (not a TypeError)",
+             err and "absolute" in str(r) and "TypeError" not in str(r), r)
+        err, r = m.tool("pcsx2_table", action="read", path=str(root / "tables/t.tbl"))
+        T.ok("no instance: an absolute table path reads", not err and r["rows_total"] == 5, r)
+        err, r = m.tool("pcsx2_symbols", action="build", sources=[str(tmp / "syms.txt")], out=str(tmp / "built.sym"))
+        T.ok("no instance: pcsx2_symbols build writes the file and says it was NOT loaded",
+             not err and r["count"] == 2 and r["loaded"] is None and "NOT loaded" in r.get("note", ""), r)
+        # ---- an attached instance that reports its write root
+        err, r = m.tool("pcsx2_attach", port=with_root.port, name="att")
+        T.ok("pcsx2_attach reports the version pair", not err and r["versions"]["same"] and r["versions"]["compatible"], r)
+        err, r = m.tool("pcsx2_table", action="read", path="tables/t.tbl", max=2)
+        T.ok("attached: pcsx2_table read resolves a relative path against the instance's own root",
+             not err and r["rows_total"] == 5 and len(r["rows"]) == 2 and r["rows"][1]["value"] == "07000000", r)
+        err, r = m.tool("pcsx2_table", action="columns", path="tables/t.tbl")
+        T.ok("attached: pcsx2_table columns with a relative path",
+             not err and r["rows"] == 5 and (root / "tables/t.tbl.columns/value.bin").stat().st_size == 20, r)
+        err, r = m.tool("pcsx2_audio", action="analyze", path="audio/tap.wav", start=1, max=3)
+        csv_path = root / "audio/tap.wav.vsync.csv"
+        lines = csv_path.read_text().splitlines() if csv_path.exists() else []
+        T.ok("attached: pcsx2_audio analyze with a relative path: the summary",
+             not err and r["vsyncs"] == 6 and r["silent_vsyncs"] == 2 and r["first_sound_vsync"] == 502
+             and r["last_sound_vsync"] == 505 and r["onsets_vsync"] == [502] and r["peak"] == 3000, r)
+        T.ok("pcsx2_audio analyze writes one CSV row per vsync and returns the rows asked for",
+             not err and r["per_vsync"]["rows"] == 6 and lines[0] == "vsync,tick,start,samples,rms_l,rms_r,peak"
+             and lines[1] == "500,40,0,800,0.0,0.0,0" and lines[3] == "502,42,1600,800,3000.0,1500.0,3000"
+             and [x["vsync"] for x in r["rows"]] == [501, 502, 503], (r, lines[:4]))
+        err, r = m.tool("pcsx2_symbols", action="build", sources=[str(tmp / "syms.txt")], tag="t")
+        T.ok("attached: pcsx2_symbols build loads the set into the instance",
+             not err and r["loaded"] == {"ok": True, "tag": "t", "count": 2} and "note" not in r
+             and Path(r["path"]) == root / "symbols/t.sym"
+             and any(q.get("cmd") == "symbols_load" for q in with_root.requests), r)
+        # ---- the profile is checked against the game that runs
+        err, r = m.tool("pcsx2_profile", action="load", path=example)
+        T.ok("pcsx2_profile load on an instance that runs another game: refused, naming both serials and the override",
+             err and "SLUS-00000" in str(r) and "SLUS-99999" in str(r) and "allow_profile_mismatch" in str(r)
+             and not any(q.get("cmd") == "set_tick_pc" for q in with_root.requests), r)
+        err, r = m.tool("pcsx2_profile", action="show")
+        T.ok("the refused profile is not kept as the loaded profile", not err and r.get("profile") is None, r)
+        err, r = m.tool("pcsx2_profile", action="load", path=example, allow_profile_mismatch=True, symbols=False)
+        T.ok("allow_profile_mismatch applies it and says so",
+             not err and r["applied"]["game"]["match"] is False and "warning" in r["applied"]["game"]
+             and any(q.get("cmd") == "set_tick_pc" for q in with_root.requests), r)
+        err, r = m.tool("pcsx2_profile", action="check")
+        T.ok("pcsx2_profile check reports the comparison", not err and r["checked"] and r["match"] is False
+             and r["running"]["serial"] == "SLUS-99999", r)
+        # ---- an attached instance without a write root, and an older engine
+        err, r = m.tool("pcsx2_attach", port=no_root.port, name="bare")
+        T.ok("pcsx2_attach to an older engine: compatible, with a note that says what is missing",
+             not err and r["versions"]["compatible"] and not r["versions"]["same"] and "older" in r["versions"]["note"], r)
+        err, r = m.tool("pcsx2_profile", action="check")
+        T.ok("an engine that does not report the game: the profile check says it could not check",
+             not err and r["checked"] is False and r["match"] is None and "0.6.0" in r["why"], r)
+        err, r = m.tool("pcsx2_table", action="read", path="tables/t.tbl")
+        T.ok("attached without a write root: a relative path is refused with the reason",
+             err and "reports no write root" in str(r) and "absolute" in str(r), r)
+        err, r = m.tool("pcsx2_audio", action="analyze", path=str(root / "audio/tap.wav"), per_vsync=False)
+        T.ok("attached without a write root: absolute paths work", not err and r["vsyncs"] == 6 and "per_vsync" not in r, r)
+    finally:
+        code = m.close()
+        with_root.close()
+        no_root.close()
+    T.ok("the server exits cleanly after attached-instance calls", code == 0, code)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scratch", type=Path, help="a new private folder (default: a temporary one)")
     a = ap.parse_args()
-    tmp = Path(os.path.realpath(a.scratch or tempfile.mkdtemp(prefix="pcsx2-agent-offline-")))
+    # The default folder's name must not look like a scratch base (pcsx2-agent*):
+    # `sessions list` scans those and would report this test's folders as unowned.
+    own = a.scratch is None
+    tmp = Path(os.path.realpath(a.scratch or tempfile.mkdtemp(prefix="pcsx2agent-offline-")))
     tmp.mkdir(parents=True, exist_ok=True)
     T = Checks()
-    for fn in (profile_checks, symbol_checks, launcher_checks, mcp_checks):
-        try:
-            fn(T, tmp)
-        except Exception as e:  # noqa: BLE001
-            import traceback
-            T.ok(f"{fn.__name__}: no exception", False, f"{type(e).__name__}: {e}\n{traceback.format_exc()}")
-    print(f"{sum(r['ok'] for r in T.results)}/{len(T.results)} checks passed (scratch: {tmp})")
+    try:
+        for fn in (profile_checks, symbol_checks, version_checks, launcher_checks, mcp_checks, attached_checks):
+            try:
+                fn(T, tmp)
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                T.ok(f"{fn.__name__}: no exception", False, f"{type(e).__name__}: {e}\n{traceback.format_exc()}")
+        listed = owner_sessions.list_sessions()
+        T.ok("this test's folders are not reported by `sessions list` (no unowned folder, no record)",
+             not [f for f in listed["unowned_folders"] if str(tmp) in f]
+             and not [x for x in listed["sessions"] if str(tmp) in str(x.get("dir"))],
+             [f for f in listed["unowned_folders"] if str(tmp) in f])
+    finally:
+        if own:
+            shutil.rmtree(tmp, ignore_errors=True)
+    T.ok("the temporary folder is removed" if own else "the caller's --scratch folder is kept", tmp.exists() != own)
+    print(f"{sum(r['ok'] for r in T.results)}/{len(T.results)} checks passed "
+          f"(scratch: {'a temporary folder, removed' if own else tmp})")
     return 0 if T.passed else 1
 
 

@@ -170,6 +170,8 @@ class LaunchConfig:
     audio_backend: str = "Null"              # host audio output (emulation is unaffected)
     rtc: str | None = None                   # "YYYY-MM-DD HH:MM:SS" fixed RTC for cold boots
     mtvu: bool | None = None                 # override [EmuCore/Speedhacks] vuThread
+    pads: int | None = None                  # 1 or 2: DualShock 2 controllers in ports 1..N, none in the others
+                                             # (None: as the ini says; PCSX2's default is one, in port 1)
     upstream_blocks: bool = False            # A/B only: upstream block shapes (cache-history-dependent timing)
     extra_args: list[str] = dataclasses.field(default_factory=list)
     ini_overrides: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
@@ -227,6 +229,11 @@ def _rewrite_ini(text: str, folders_root: Path, cfg: LaunchConfig, pine_slot: in
                                 "RtcDay": str(d), "RtcHour": str(h), "RtcMinute": str(mi), "RtcSecond": str(s)})
     if cfg.mtvu is not None:
         sets.setdefault("EmuCore/Speedhacks", {})["vuThread"] = "true" if cfg.mtvu else "false"
+    if cfg.pads is not None:
+        if cfg.pads not in (1, 2):
+            raise LaunchError("pads: 1 or 2 (controllers in the console's two ports; multitaps go through ini_overrides)")
+        sets["Pad1"] = {"Type": "DualShock2"}
+        sets["Pad2"] = {"Type": "DualShock2" if cfg.pads == 2 else "None"}
     for sec, kv in cfg.ini_overrides.items():
         sets.setdefault(sec, {}).update(kv)
     drop_sections = {"Hotkeys"}  # no host hotkeys (Space would toggle pause)

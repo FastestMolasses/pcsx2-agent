@@ -9,7 +9,8 @@ A store is a directory:
     regions/<name>/NNNNNN.dat sections (keyframes: all pages; deltas: dirty pages)
     states/kf_<frame>.p2s    real save states (restore_frame starts from these)
     fields/index.bin + NNNNNN.dat   displayed GS field per frame (optional)
-    inputs.bin               32-byte applied-pad record per frame
+    inputs.bin               32-byte applied-pad record per frame (one port)
+    inputs_ports.bin         every pad slot per frame (engine 0.6.0+; inputs.py)
 Byte layouts: agent/docs/FORMATS.md.
 
 Standard library only. zstd comes from Python 3.14's compression.zstd, the
@@ -71,13 +72,45 @@ def zstd_decompress(data: bytes) -> bytes:
     return _ZSTD(data)
 
 
-def xxh3_64(data: bytes) -> int | None:
+def _xxh3_backend():
+    """XXH3-64 of bytes: the `xxhash` package, else the system's libxxhash
+    (0.8+) through ctypes, else None (page verification is then skipped)."""
     try:
         import xxhash  # type: ignore
 
-        return xxhash.xxh3_64_intdigest(data)
+        return xxhash.xxh3_64_intdigest
     except ImportError:
-        return None
+        pass
+    try:
+        import ctypes
+        import ctypes.util
+
+        names = [ctypes.util.find_library("xxhash"), "libxxhash.so.0", "libxxhash.0.dylib",
+                 "/opt/homebrew/lib/libxxhash.0.dylib", "/usr/local/lib/libxxhash.0.dylib", "xxhash.dll"]
+        for name in names:
+            if not name:
+                continue
+            try:
+                fn = ctypes.CDLL(name).XXH3_64bits
+            except (OSError, AttributeError):
+                continue
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            if fn(b"", 0) == 0x2D06800538D394C2:      # XXH3-64 of the empty input
+                return lambda data: fn(bytes(data), len(data))
+    except Exception:  # noqa: BLE001  (no ctypes on this platform)
+        pass
+    return None
+
+
+_XXH3: object = False       # False = not looked up yet
+
+
+def xxh3_64(data: bytes) -> int | None:
+    global _XXH3
+    if _XXH3 is False:
+        _XXH3 = _xxh3_backend()
+    return _XXH3(data) if _XXH3 else None
 
 
 # ---------------------------------------------------------------- records
@@ -417,18 +450,18 @@ class Store:
         return f["w"], f["h"], zstd_decompress(data), f
 
     def inputs(self) -> list[dict]:
-        p = self.path / "inputs.bin"
-        if not p.exists():
-            return []
-        raw = p.read_bytes()
-        out = []
-        for o in range(0, len(raw) - 31, 32):
-            vs, tk, buttons, lx, ly, rx, ry, port, src = struct.unpack_from("<IIHBBBBBB", raw, o)
-            frame = struct.unpack_from("<I", raw, o + 28)[0]
-            out.append({"frame": frame, "vsync": vs, "tick": tk, "buttons": buttons, "lx": lx, "ly": ly,
-                        "rx": rx, "ry": ry, "port": port, "source": ("host", "v1", "timeline", "replay")[src]
-                        if src < 4 else src})
-        return out
+        """The applied pad per frame: frame, vsync, tick, buttons, lx, ly, rx,
+        ry, port, source (the 32-byte record's port), and `pads` {slot: {...}}:
+        every recorded pad slot for stores made by engine 0.6.0+, the one port
+        for older stores (inputs.py; `inputs_format` tells which)."""
+        from .inputs import read_store_inputs
+
+        return read_store_inputs(self.path).records
+
+    @property
+    def inputs_format(self) -> int:
+        """1 = the store records one port (made before 0.6.0); 2 = every pad slot."""
+        return 2 if (self.path / "inputs_ports.bin").is_file() else 1
 
     def info(self) -> dict:
         n = self.frames()

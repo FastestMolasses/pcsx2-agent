@@ -12,15 +12,22 @@ the write-root guard, and that the read-only sources did not change.
 
     python3 agent/tests/test_bios.py --scratch "$TMPDIR/pcsx2-agent-test"
 
+A second instance with two controllers checks the input files for every pad
+slot (timeline per slot, log, replay, stores) and replays the one-port input
+log in fixtures/input_log_v1.inputs (recorded by engine 0.5.0 on a BIOS boot:
+pad records only, nothing from a BIOS or a game).
+
 (Python 3.14 has zstd in the standard library; any 3.10+ works when the `zstd`
 tool or the `zstandard` package is present. Page-hash verification needs the
-`xxhash` package and is skipped without it.)
+`xxhash` package or the system's libxxhash and is skipped without them.)
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
+import shutil
 import struct
 import sys
 import time
@@ -29,8 +36,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
+import pcsx2dbg  # noqa: E402
+from pcsx2dbg import inputs as input_logs  # noqa: E402
 from pcsx2dbg import pxfs  # noqa: E402
+from pcsx2dbg._version import UPSTREAM_BASE_COMMIT, UPSTREAM_BASE_TAG  # noqa: E402
 from pcsx2dbg.client import AgentDebugError  # noqa: E402
+from pcsx2dbg.profile import Profile  # noqa: E402
 from pcsx2dbg.launcher import DEFAULT_LOCK, LaunchConfig, Session, sources_fingerprint  # noqa: E402
 from pcsx2dbg.tables import Table  # noqa: E402
 from pcsx2dbg.audio import AudioTap  # noqa: E402
@@ -191,9 +202,28 @@ def run_tests(c, inst, T: Checks):
     h = c.call("hello")
     T.ok("hello protocol 2", h["protocol"] == 2 and h["server"] == "pcsx2-agentdebug", h.get("protocol"))
     T.ok("hello lists commands", {"run", "capture_start", "restore_frame", "audio_tap"} <= set(h["commands"]))
+    # 0.6.0: hello says what this build is and what runs.
+    em = h["emulator"]
+    T.ok("the engine and this client come from one tree (one version number)",
+         h["server_version"] == pcsx2dbg.__version__ and c.versions()["same"], (h["server_version"], pcsx2dbg.__version__))
+    T.ok("hello.emulator: the upstream base (tag, commit) and a PCSX2 version",
+         em["base"] == {"tag": UPSTREAM_BASE_TAG, "commit": UPSTREAM_BASE_COMMIT}
+         and re.fullmatch(r"\d+\.\d+\.\d+", em["pcsx2_version"]) is not None
+         and em["pcsx2_version"] in ("0.0.0", UPSTREAM_BASE_TAG.lstrip("v")), {k: em.get(k) for k in ("base", "pcsx2_version")})
+    T.ok("hello.emulator.save_version is the build's real save-state version",
+         re.fullmatch(r"0x[0-9a-f]{8}", em["save_version"]) is not None and int(em["save_version"], 16) >> 16 != 0,
+         em["save_version"])
+    T.ok("hello.game before the VM exists: nothing runs", h["vm"] or (h["game"]["kind"] == "none" and not h["game"]["running"]),
+         h["game"])
     cap = c.call("capabilities")
     T.ok("v1 capabilities lists v2 commands", "capture_start" in cap["fork_commands"])
     c.wait_vm(60)
+    g = c.call("hello")["game"]
+    T.ok("hello.game on a BIOS boot: kind bios, no disc, no CRC",
+         g["running"] and g["kind"] == "bios" and g["has_disc"] is False and g["crc"] == "0x00000000", g)
+    chk = Profile({"schema": "pcsx2-agent-profile/1", "tick": {"pc": 0x100000}, "serial": "SLUS-00000"}).check_game(
+        {"game": g})
+    T.ok("a profile is not checked against a BIOS boot (nothing to compare)", chk["checked"] is False and chk["match"] is None, chk)
     r = c.call("run", until={"vsyncs": 30}, timeout_s=60)
     T.ok("run vsyncs=30 stops on vsync", r["stop"]["reason"] == "vsync" and r["vsyncs_run"] == 30, r["stop"])
     st0 = c.call("state")
@@ -306,6 +336,8 @@ def run_tests(c, inst, T: Checks):
     t0 = time.perf_counter()
     ss = c.call("state_save", path="states/a.p2s")
     T.ok("state_save to a path", ss["bytes"] > 1 << 20, ss)
+    T.ok("state_save reports the save version hello announced", ss["save_version"] == h["emulator"]["save_version"],
+         (ss.get("save_version"), h["emulator"]["save_version"]))
     T.metric("state_save_ms", round((time.perf_counter() - t0) * 1000, 1))
     T.metric("state_save_bytes", ss["bytes"])
     h1 = c.call("hash_regions")["root_hash"]
@@ -500,6 +532,177 @@ def run_tests(c, inst, T: Checks):
     T.ok("v1 unknown command list unchanged", len(c.call("help", check=False)["available_commands"]) == 28)
 
 
+FIXTURE_LOG_V1 = Path(__file__).resolve().parent / "fixtures" / "input_log_v1.inputs"
+# The pad script the fixture was recorded from (one port, engine 0.5.0, a BIOS-only run): offsets in vsyncs.
+FIXTURE_SCRIPT = [[0, 0, 127, 127, 127, 127], [10, 0x40, 127, 127, 127, 127], [14, 0, 127, 127, 127, 127],
+                  [40, 0x4000, 127, 127, 127, 127], [44, 0, 127, 127, 127, 127], [90, 0x10, 0x30, 0xc0, 0x90, 0x10],
+                  [95, 0, 127, 127, 127, 127], [130, 0x1000, 127, 127, 127, 127], [134, 0, 127, 127, 127, 127],
+                  [150, 0x20, 0xff, 0x7f, 0x00, 0xff], [170, 0, 127, 127, 127, 127]]
+
+
+def pad_of(rec: dict, slot: int) -> tuple | None:
+    p = rec["pads"].get(slot)
+    return (p["buttons"], p["lx"], p["ly"], p["rx"], p["ry"]) if p else None
+
+
+def step_function(entries: list, n: int) -> list[tuple]:
+    """What a timeline's entries [[offset, buttons, lx, ly, rx, ry], ...] hold at offsets 0..n-1."""
+    out, cur, k = [], (0, 0x7f, 0x7f, 0x7f, 0x7f), 0
+    for i in range(n):
+        while k < len(entries) and entries[k][0] <= i:
+            e = entries[k]
+            cur = (e[1], *(e[2:6] + [0x7f] * (6 - len(e))))
+            k += 1
+        out.append(cur)
+    return out
+
+
+def input_ports_checks(c, inst, T: Checks):
+    """Input logs and timelines for every pad slot (0.6.0), on an instance with
+    two controllers; logs and stores of the one-port format still replay."""
+    root = inst.root
+    c.call("halt")
+    st = c.call("input_status")
+    T.ok("two controllers: input_status lists pad slots 0 and 1", [p["port"] for p in st["pads"]] == [0, 1], st.get("pads"))
+    c.call("checkpoint_save", name="in0")
+
+    def from_start():
+        c.call("input_timeline", mode="clear")
+        c.call("run", until={"vsyncs": 2})
+        c.call("checkpoint_restore", name="in0")
+
+    P0 = [[0, 0x4000], [5, 0x0010, 0x7f, 0x00], [10, 0]]
+    P1 = [[0, 0], [3, 0x8000, 0x10, 0x20, 0x30, 0x40], [8, 0x0020], [12, 0]]
+    N = 16
+    # ---- a two-port timeline, logged
+    from_start()
+    lg = c.call("input_log", on=True, path="two.inputs")
+    T.ok("input_log on: the log and its every-slot file", lg["format"] == 2 and lg["ports_path"] == lg["path"] + ".ports", lg)
+    tl = c.call("input_timeline", ports={"0": P0, "1": P1})
+    T.ok("input_timeline ports: one track per pad slot", tl["ports"] == [0, 1] and tl["entries"] == len(P0) + len(P1), tl)
+    r = c.call("run", until={"vsyncs": 6})
+    mid = {p["port"]: (int(p["buttons"], 16), p["lx"], p["ly"], p["rx"], p["ry"]) for p in c.call("input_status")["pads"]}
+    T.ok("both pads carry their own timeline (the pad each port's reader gets, 6 vsyncs in)",
+         mid == {0: (0x0010, 0x7f, 0x00, 0x7f, 0x7f), 1: (0x8000, 0x10, 0x20, 0x30, 0x40)}, mid)
+    c.call("run", until={"vsyncs": N - 6})
+    T.ok("input_log off counts the records", c.call("input_log", on=False)["records"] == N)
+    time.sleep(0.3)
+    log = input_logs.read_log(root / "two.inputs")
+    want0, want1 = step_function(P0, N), step_function(P1, N)
+    T.ok("the log holds every pad slot: format 2, slots 0 and 1, one record per vsync",
+         log.format == 2 and log.ports == [0, 1] and len(log.records) == N
+         and all(log.records[i + 1]["vsync"] == log.records[i]["vsync"] + 1 for i in range(N - 1)), log.summary())
+    T.ok("the log's pads are the two timelines, vsync by vsync",
+         [pad_of(x, 0) for x in log.records] == want0 and [pad_of(x, 1) for x in log.records] == want1,
+         ([pad_of(x, 0) for x in log.records][:6], [pad_of(x, 1) for x in log.records][:6]))
+    T.ok("every slot's source is the timeline", all(p["source"] == "timeline" for x in log.records for p in x["pads"].values()))
+    raw = (root / "two.inputs").read_bytes()
+    T.ok("the 32-byte log keeps its format: one record per vsync, the first track's port",
+         len(raw) == N * 32 and [(x["buttons"], x["lx"], x["ly"], x["rx"], x["ry"]) for x in input_logs.parse_records(raw)] == want0
+         and all(x["port"] == 0 for x in input_logs.parse_records(raw)))
+    T.ok("log.timeline() gives back one track per slot", log.timeline()["ports"].keys() == {"0", "1"}, log.timeline())
+
+    # ---- replaying that log: the same pads, the same machine
+    def hashlog_with(name: str, install) -> pxfs.Store:
+        from_start()
+        c.call("capture_start", dir=name, contents=False, keyframe_every=600, state_every=0)
+        install()
+        c.call("run", until={"vsyncs": N})
+        c.call("capture_stop")
+        return pxfs.Store(root / name)
+
+    a = hashlog_with("h_two_direct", lambda: c.call("input_timeline", ports={"0": P0, "1": P1}))
+    rp = {}
+    b = hashlog_with("h_two_replay", lambda: rp.update(input_logs.replay(c, log)))
+    d = pxfs.diverge(a, b)
+    T.ok("a replay of the two-port log equals the run it was recorded from (hash logs)", not d["diverged"] and rp["ports"] == [0, 1],
+         {k: d.get(k) for k in ("frame_a", "regions")} if d["diverged"] else rp)
+    T.ok("the replay's store records both pads as the log has them",
+         b.inputs_format == 2 and [pad_of(x, 1) for x in b.inputs()] == want1 and [pad_of(x, 0) for x in b.inputs()] == want0)
+    one = hashlog_with("h_two_port0_only", lambda: c.call("input_timeline", entries=P0, port=0))
+    T.metric("second_pad_changes_the_bios_run", pxfs.diverge(a, one)["diverged"])
+
+    # ---- the one-port forms keep their meaning
+    from_start()
+    r1 = c.call("input_timeline", entries=P1, port=1)
+    c.call("run", until={"vsyncs": 6})
+    now = {p["port"]: int(p["buttons"], 16) for p in c.call("input_status")["pads"]}
+    T.ok("entries + port drives that slot only", r1["ports"] == [1] and now == {0: 0, 1: 0x8000}, (r1, now))
+    r2 = c.call("input_timeline", mode="append", entries=[[20, 0x0100]])
+    T.ok("append without a port continues the timeline's slot", r2["ports"] == [1] and r2["entries"] == len(P1) + 1, r2)
+    for bad, want in (({"entries": P0, "ports": {"0": P0}}, "not both"), ({"ports": {"8": P0}}, "0..7"),
+                      ({"ports": [{"port": 0, "entries": P0}, {"port": 0, "entries": P0}]}, "once"),
+                      ({"ports": {}}, "at least one"), ({"ports": {"x": P0}}, "keyed by pad slot")):
+        try:
+            c.call("input_timeline", **bad)
+            T.ok(f"input_timeline rejects {list(bad)}", False)
+        except AgentDebugError as e:
+            T.ok(f"input_timeline rejects {list(bad)}: {want}", want in str(e), str(e))
+
+    # ---- a log made before the format had every slot (engine 0.5.0, one port)
+    old = input_logs.read_log(FIXTURE_LOG_V1)
+    M = len(old.records)
+    T.ok("the format-1 fixture reads: one port, 200 records, the script it was recorded from",
+         old.format == 1 and old.ports == [0] and M == 200 and old.timeline() == {"entries": FIXTURE_SCRIPT, "port": 0, "index": "vsync"},
+         old.summary())
+
+    def replay_old(name: str) -> pxfs.Store:
+        from_start()
+        c.call("capture_start", dir=name, contents=False, keyframe_every=600, state_every=0)
+        input_logs.replay(c, old)
+        c.call("run", until={"vsyncs": M}, timeout_s=120)
+        c.call("capture_stop")
+        return pxfs.Store(root / name)
+
+    o1, o2 = replay_old("h_old_1"), replay_old("h_old_2")
+    got = [(x["buttons"], x["lx"], x["ly"], x["rx"], x["ry"], x["port"]) for x in o1.inputs()]
+    T.ok("replaying the format-1 log applies exactly its pad, vsync by vsync",
+         got == [(x["buttons"], x["lx"], x["ly"], x["rx"], x["ry"], x["port"]) for x in old.records], got[:12])
+    T.ok("the other controller stays neutral during a one-port replay",
+         all(pad_of(x, 1) == (0, 0x7f, 0x7f, 0x7f, 0x7f) for x in o1.inputs()))
+    d = pxfs.diverge(o1, o2)
+    T.ok("two replays of the format-1 log are the same run (hash logs, 200 frames)", not d["diverged"] and o1.frames() == M,
+         {k: d.get(k) for k in ("frame_a", "regions")} if d["diverged"] else o1.frames())
+
+    # ---- frame stores: every slot is recorded and restored; a store without the file still restores
+    from_start()
+    c.call("capture_start", dir="s_two", keyframe_every=8, state_every=8)
+    c.call("input_timeline", ports={"0": P0, "1": P1})
+    c.call("run", until={"vsyncs": 24})
+    man = c.call("capture_stop")["manifest"]
+    S = pxfs.Store(root / "s_two")
+    T.ok("store manifest names the input files", man["inputs"] == {"format": 2, "file": "inputs.bin", "record_bytes": 32,
+                                                                   "ports_file": "inputs_ports.bin", "ports_record_bytes": 80}
+         and man["emulator"]["server_version"] == pcsx2dbg.__version__, man.get("inputs"))
+    T.ok("store inputs: both pads per frame", S.inputs_format == 2 and [pad_of(x, 1) for x in S.inputs()][:N] == want1
+         and [pad_of(x, 0) for x in S.inputs()][:N] == want0)
+    seq = []
+    for fr in (4, 9, 3, 11, 8, 20):
+        rf = c.call("restore_frame", dir="s_two", frame=fr, timeout_s=120)
+        now = {p["port"]: (int(p["buttons"], 16), p["lx"], p["ly"], p["rx"], p["ry"]) for p in c.call("input_status")["pads"]}
+        seq.append((fr, rf["verified"], rf["inputs_all_ports"], now == {0: pad_of(S.inputs()[fr], 0), 1: pad_of(S.inputs()[fr], 1)}))
+    T.ok("restore_frame inside both pads' presses: verified, and both pads as recorded at that frame",
+         all(x[1] is True and x[2] is True and x[3] for x in seq), seq)
+    from_start()
+    c.call("capture_start", dir="s_one", keyframe_every=8, state_every=8)
+    c.call("input_timeline", entries=P0, port=0)
+    c.call("run", until={"vsyncs": 24})
+    c.call("capture_stop")
+    # A store as engines before 0.6.0 wrote it: the same files without inputs_ports.bin (a copy; nothing is deleted).
+    shutil.copytree(root / "s_one", root / "s_one_format1", ignore=shutil.ignore_patterns("inputs_ports.bin"))
+    S1 = pxfs.Store(root / "s_one_format1")
+    seq = []
+    for fr in (7, 3, 12, 9):
+        rf = c.call("restore_frame", dir="s_one_format1", frame=fr, timeout_s=120)
+        now = int(c.call("input_status", port=0)["pad"]["buttons"], 16)
+        seq.append((fr, rf["verified"], rf["inputs_all_ports"], now == S1.inputs()[fr]["buttons"]))
+    T.ok("a store without the every-slot file (the format before 0.6.0) restores as before: verified, one port",
+         S1.inputs_format == 1 and all(x[1] is True and x[2] is False and x[3] for x in seq), seq)
+    c.call("input_timeline", mode="clear")
+    c.call("run", until={"vsyncs": 2})
+    c.call("checkpoint_drop", name="in0")
+
+
 def fast_instance_checks(c, inst, T: Checks):
     """On an instance without the frame limiter (a closed loop's pace)."""
     # Presentation off: the host GPU device (Metal) submitted a frame's work only
@@ -512,8 +715,9 @@ def fast_instance_checks(c, inst, T: Checks):
     c.call("run", until={"vsyncs": 3000}, timeout_s=300, timeout=360)
     fp1 = footprint_mb(inst.pid)
     T.metric("footprint_mb_over_3000_vsyncs", [fp0, fp1])
-    T.ok("presentation off: footprint flat over 3,000 vsyncs (GPU work is submitted)",
-         fp0 is not None and fp1 is not None and fp1 - fp0 < 256, [fp0, fp1])
+    if sys.platform == "darwin":       # `footprint` is a macOS tool; elsewhere the numbers are only a metric
+        T.ok("presentation off: footprint flat over 3,000 vsyncs (GPU work is submitted)",
+             fp0 is not None and fp1 is not None and fp1 - fp0 < 256, [fp0, fp1])
     # Many stops before the shutdown command (checked by the caller). Every stop
     # pauses and resumes the VM; the host's UI thread queued one update per
     # transition and fell behind, and the old exit path waited behind that
@@ -566,8 +770,10 @@ def main() -> int:
         # A second instance without the frame limiter: presentation off over a long
         # free run, then the shutdown command after many stops.
         fast = sess.launch("fast", LaunchConfig(bios_only=True, unlimited=True, lease_s=300,
-                                                rtc="2026-01-01 00:00:00"))
+                                                rtc="2026-01-01 00:00:00", pads=2))
         fast.client().wait_vm(60)
+        fast.client().call("run", until={"vsyncs": 600}, timeout_s=120)   # the BIOS menu: it reads the pad
+        input_ports_checks(fast.client(), fast, T)
         fast_instance_checks(fast.client(), fast, T)
         report["shutdown_after_stops"] = sd = sess.shutdown("fast")
         T.ok("shutdown command ends the emulator within 5 s after 1,500 stops",

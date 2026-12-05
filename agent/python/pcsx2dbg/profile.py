@@ -12,7 +12,8 @@ environment variable PCSX2_AGENT_PROFILE.
     {
       "schema": "pcsx2-agent-profile/1",
       "name": "Example Game",                    optional, free text
-      "serial": "SLUS-00000",                    optional, informational
+      "serial": "SLUS-00000",                    optional: checked against the running disc
+      "crc": "0x12345678",                       optional: the disc's CRC, checked too
       "tick": {"pc": "0x00100000", "cpu": "ee"}, REQUIRED: the main-loop top
       "memory": {                                optional named ranges
         "loop_counter": {"addr": "0x00200000", "len": 4},
@@ -45,6 +46,15 @@ class ProfileError(ValueError):
     """The profile file is missing, unreadable or does not follow the schema."""
 
 
+class ProfileMismatch(ProfileError):
+    """The profile names another game than the one that is running."""
+
+
+def normalize_serial(s: str | None) -> str:
+    """"SLUS-000.00", "slus_00000" and "SLUS-00000" are the same serial."""
+    return "".join(ch for ch in str(s or "").upper() if ch.isalnum())
+
+
 def _num(v, what: str) -> int:
     if isinstance(v, bool):
         raise ProfileError(f"{what}: expected a number or a \"0x...\" string, got {v!r}")
@@ -72,6 +82,9 @@ class Profile:
         self.path = Path(path) if path else None
         self.name = str(data.get("name") or "")
         self.serial = str(data.get("serial") or "")
+        self.crc = _num(data["crc"], "crc") if data.get("crc") is not None else None
+        if self.crc is not None and not 0 < self.crc <= 0xFFFFFFFF:
+            raise ProfileError("crc: a non-zero 32-bit number (the disc's CRC as hello.game.crc reports it)")
         tick = data.get("tick")
         if not isinstance(tick, dict) or "pc" not in tick:
             raise ProfileError("tick.pc is required: the PC of the game's main-loop top (PROFILES.md, step 1)")
@@ -166,19 +179,72 @@ class Profile:
 
     def summary(self) -> dict:
         return {"path": str(self.path) if self.path else None, "schema": SCHEMA, "name": self.name,
-                "serial": self.serial, "tick": {"pc": f"0x{self.tick_pc:08x}", "cpu": self.tick_cpu},
+                "serial": self.serial, "crc": f"0x{self.crc:08x}" if self.crc is not None else None,
+                "tick": {"pc": f"0x{self.tick_pc:08x}", "cpu": self.tick_cpu},
                 "memory": {n: {"addr": f"0x{m['addr']:08x}", "len": m["len"], "space": m["space"]}
                            for n, m in self.memory.items()},
                 "pad": self.pad, "symbols": [{**e, "path": str(e["path"])} for e in self.symbols],
                 "extra_keys": sorted(self.extra)}
 
+    # ---------------------------------------------------------------- the running game
+    def check_game(self, hello: dict) -> dict:
+        """Compare the profile's `serial` and `crc` with the game an instance
+        runs (`hello.game`, engine 0.6.0+).  Returns {checked, match, profile,
+        running, why}: `match` is True, False, or None when nothing could be
+        compared (the profile names neither, no disc is running, or the engine
+        is older and does not report the game)."""
+        want = {"serial": self.serial or None, "crc": f"0x{self.crc:08x}" if self.crc is not None else None}
+        out = {"checked": False, "match": None, "profile": want, "running": None, "why": None}
+        game = hello.get("game") if isinstance(hello, dict) else None
+        if not want["serial"] and not want["crc"]:
+            out["why"] = "the profile names no serial and no crc: nothing to check (add them, PROFILES.md)"
+            return out
+        if not isinstance(game, dict):
+            out["why"] = "this engine does not report the running game (hello.game, 0.6.0+): not checked"
+            return out
+        kind = game.get("kind") or ("disc" if game.get("has_disc") else "none")
+        out["running"] = {"kind": kind, "serial": game.get("serial") or None, "crc": game.get("crc"),
+                          "title": game.get("title") or None}
+        if kind not in ("disc", "elf") or (kind == "elf" and not want["crc"]):
+            out["why"] = {"bios": "the BIOS runs without a disc", "none": "the VM has not started",
+                          "elf": "an ELF was booted directly and the profile names no crc"}.get(kind, kind) + ": not checked"
+            return out
+        problems = []
+        # A directly booted ELF has no disc serial (PCSX2 reports its file name): only the crc says what it is.
+        if kind == "disc" and want["serial"] and normalize_serial(want["serial"]) != normalize_serial(game.get("serial")):
+            problems.append(f"serial {want['serial']} (profile) is not {game.get('serial') or 'none'} (running)")
+        if want["crc"] and self.crc != _num(game.get("crc") or 0, "hello.game.crc"):
+            problems.append(f"crc {want['crc']} (profile) is not {game.get('crc')} (running)")
+        out.update(checked=True, match=not problems, why="; ".join(problems) or None)
+        return out
+
+    def require_game(self, hello: dict, allow_mismatch: bool = False) -> dict:
+        """check_game(), raising ProfileMismatch when the profile is for another
+        game (unless allow_mismatch)."""
+        chk = self.check_game(hello)
+        if chk["match"] is False and not allow_mismatch:
+            raise ProfileMismatch(
+                f"the profile {self.path or self.name or ''} is for another game: {chk['why']}. Its addresses would "
+                "be wrong here, so it was not applied. Use the profile of the running game, or pass "
+                "allow_mismatch=True (MCP: allow_profile_mismatch:true) if this really is the same program "
+                "(another pressing, a patched disc)")
+        if chk["match"] is False:
+            chk["warning"] = "applied although the profile is for another game (allow_mismatch): " + str(chk["why"])
+        return chk
+
     # ---------------------------------------------------------------- apply
-    def apply(self, client, root: Path | None = None, symbols: bool = True, reset: bool = True) -> dict:
+    def apply(self, client, root: Path | None = None, symbols: bool = True, reset: bool = True,
+              allow_mismatch: bool = False) -> dict:
         """Arm the tick PC and load the symbol sets on a running instance.
         `root` (the instance's write folder) is where non-.sym symbol sources
-        are converted to nocash .sym files before loading."""
+        are converted to nocash .sym files before loading.  First the profile's
+        serial / crc are compared with the running game (check_game): a profile
+        for another game raises ProfileMismatch and nothing is applied, unless
+        allow_mismatch."""
         from . import symbols as _symbols
-        out: dict = {"tick": client.call("set_tick_pc", pc=self.tick_pc, cpu=self.tick_cpu, reset=reset)}
+        check = self.require_game(client.call("hello"), allow_mismatch)
+        out: dict = {"game": check,
+                     "tick": client.call("set_tick_pc", pc=self.tick_pc, cpu=self.tick_cpu, reset=reset)}
         loaded = []
         for e in self.symbols if symbols else []:
             src = Path(e["path"])

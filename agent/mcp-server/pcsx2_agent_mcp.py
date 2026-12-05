@@ -33,11 +33,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "python"))
 
-from pcsx2dbg import __version__, pxfs, symbols  # noqa: E402
+from pcsx2dbg import __version__, inputs as input_logs, pxfs, symbols  # noqa: E402
 from pcsx2dbg.audio import AudioTap  # noqa: E402
-from pcsx2dbg.client import AgentDebugError, Client  # noqa: E402
+from pcsx2dbg.client import AgentDebugError, Client, compatibility  # noqa: E402
 from pcsx2dbg.launcher import DEFAULT_LOCK, DEFAULT_SCRATCH, LaunchConfig, LaunchError, Session  # noqa: E402
-from pcsx2dbg.profile import ENV as PROFILE_ENV, Profile, ProfileError  # noqa: E402
+from pcsx2dbg.profile import ENV as PROFILE_ENV, Profile, ProfileError, ProfileMismatch  # noqa: E402
 from pcsx2dbg.tables import Table  # noqa: E402
 from pcsx2dbg import sessions as owner_sessions  # noqa: E402
 
@@ -77,6 +77,7 @@ class Bridge:
     def __init__(self):
         self.session: Session | None = None
         self.attached: dict[str, Client] = {}
+        self.attached_roots: dict[str, Path | None] = {}
         self.current: str | None = None
         self.profile: Profile | None = None
         self.lock = threading.Lock()
@@ -94,10 +95,39 @@ class Bridge:
         raise LaunchError("no instance: call pcsx2_launch (or pcsx2_attach) first" if not name else f"no instance {name}")
 
     def root(self, name: str | None) -> Path | None:
+        """The instance's write root: the launcher's for a launched instance, the
+        one `hello` reports for an attached one (None when it has none)."""
         name = name or self.current
+        if name is None and self.session and len(self.session.instances) == 1:
+            name = next(iter(self.session.instances))
         if self.session and name in self.session.instances:
             return self.session.instances[name].root
+        if name in self.attached:
+            if name not in self.attached_roots:
+                try:
+                    r = self.attached[name].call("hello").get("instance", {}).get("root")
+                except Exception:  # noqa: BLE001  (an attached emulator that went away)
+                    return None
+                self.attached_roots[name] = Path(r) if r else None
+            return self.attached_roots[name]
         return None
+
+    def local_path(self, args: dict, key: str = "path") -> Path:
+        """A file the bridge itself reads or writes (tables, audio, stores): an
+        absolute path as given, a relative one under the instance's write root."""
+        if not args.get(key):
+            raise ValueError(f"{key}: a file path (relative to the instance root, or absolute)")
+        p = Path(os.path.expanduser(str(args[key])))
+        if p.is_absolute():
+            return p
+        r = self.root(args.get("instance"))
+        if r is None:
+            name = args.get("instance") or self.current
+            why = (f"instance {name!r} is attached and reports no write root" if name in self.attached
+                   else "no instance is running")
+            raise LaunchError(f"the relative {key} {str(p)!r} needs an instance root to resolve against, and {why}: "
+                              f"give an absolute {key}")
+        return r / p
 
     def launch(self, args: dict) -> dict:
         if self.session is None:
@@ -110,7 +140,7 @@ class Bridge:
         if args.get("profile") or (self.profile is None and os.environ.get(PROFILE_ENV)):
             prof = Profile.load(args.get("profile"))   # fail before anything starts
         cfg = LaunchConfig(unlimited=True, rtc="2026-01-01 00:00:00")
-        for k in ("renderer", "fastboot", "unlimited", "lease_s", "present", "rtc", "mtvu", "clone_iso",
+        for k in ("renderer", "fastboot", "unlimited", "lease_s", "present", "rtc", "mtvu", "clone_iso", "pads",
                   "bios_only", "upstream_blocks", "port", "pine_slot", "audio_backend", "visible"):
             if k in args:
                 setattr(cfg, k, args[k])
@@ -126,14 +156,23 @@ class Bridge:
             c.wait_vm(120)
         hello = c.call("hello")
         out = {"instance": inst.info(), "listen_s": round(inst.listen_s, 2), "emulator": hello["emulator"],
+               "game": hello.get("game"), "versions": compatibility(hello.get("server_version")),
                "note": "instance root (write folder): " + str(inst.root)}
+        use = prof or self.profile
+        if use is not None and not cfg.bios_only and args.get("wait_vm", True):
+            try:
+                applied = use.apply(c, inst.root, allow_mismatch=bool(args.get("allow_profile_mismatch")))
+            except ProfileMismatch as e:
+                # A launch with the wrong profile is refused as a whole: nothing
+                # is left running under addresses that belong to another game.
+                self.shutdown(name, False)
+                raise ProfileMismatch(f"{e}. The instance was shut down again; nothing is running.") from None
+            out["profile"] = {"path": str(use.path), "applied": applied}
+        elif use is not None:
+            out["profile"] = {"path": str(use.path), "applied": None,
+                              "note": "not applied (BIOS-only or wait_vm false): pcsx2_profile {action:'apply'}"}
         if prof is not None:
             self.profile = prof
-        if self.profile is not None and not cfg.bios_only and args.get("wait_vm", True):
-            out["profile"] = {"path": str(self.profile.path), "applied": self.profile.apply(c, inst.root)}
-        elif self.profile is not None:
-            out["profile"] = {"path": str(self.profile.path), "applied": None,
-                              "note": "not applied (BIOS-only or wait_vm false): pcsx2_profile {action:'apply'}"}
         return out
 
     def shutdown(self, name: str | None, everything: bool) -> list:
@@ -150,6 +189,7 @@ class Bridge:
             for n, c in self.attached.items():
                 c.close()
             self.attached.clear()
+            self.attached_roots.clear()
         if self.current not in (self.session.instances if self.session else {}) and self.current not in self.attached:
             self.current = None
         return out
@@ -184,13 +224,7 @@ def _pick(args: dict, *keys):
 
 
 def _store_path(args: dict) -> Path:
-    p = Path(args["store"])
-    if not p.is_absolute():
-        r = BRIDGE.root(args.get("instance"))
-        if r is None:
-            raise LaunchError("relative store path needs a running instance (or give an absolute path)")
-        p = r / p
-    return p
+    return BRIDGE.local_path(args, "store")
 
 
 # ---------------------------------------------------------------- tool implementations
@@ -205,8 +239,9 @@ def t_attach(a):
     h = c.call("hello")
     name = a.get("name") or f"port{a['port']}"
     BRIDGE.attached[name] = c
+    BRIDGE.attached_roots.pop(name, None)
     BRIDGE.current = name
-    return {"attached": name, "hello": _small(h, 2000)}
+    return {"attached": name, "versions": compatibility(h.get("server_version")), "hello": _small(h, 2000)}
 
 
 def t_instances(a):
@@ -261,23 +296,33 @@ def t_step_ticks(a):
 
 def t_profile(a):
     act = a.get("action", "show")
+    allow = bool(a.get("allow_profile_mismatch"))
     if act == "load":
-        BRIDGE.profile = Profile.load(a.get("path"))
-        out = {"loaded": BRIDGE.profile.summary()}
-        if a.get("apply", True):
-            try:
-                name, c = BRIDGE.client(a.get("instance"))
-            except LaunchError:
-                out["applied"] = None   # no instance yet: pcsx2_launch applies it
+        prof = Profile.load(a.get("path"))
+        out = {"loaded": prof.summary()}
+        try:
+            name, c = BRIDGE.client(a.get("instance"))
+        except LaunchError:
+            out["applied"] = None   # no instance yet: pcsx2_launch applies (and checks) it
+        else:
+            # Checked against the running game before it becomes the loaded
+            # profile: one for another game is refused, not half kept.
+            if a.get("apply", True):
+                out["applied"] = prof.apply(c, BRIDGE.root(name), allow_mismatch=allow)
             else:
-                out["applied"] = BRIDGE.profile.apply(c, BRIDGE.root(name))
+                out["game"] = prof.require_game(c.call("hello"), allow)
+        BRIDGE.profile = prof
         return out
+    if act == "check":
+        name, c = BRIDGE.client(a.get("instance"))
+        return _profile().check_game(c.call("hello"))
     if act == "show":
         return _profile().summary() if BRIDGE.profile else {"profile": None, "env": PROFILE_ENV,
                                                              "doc": "pcsx2_help {topic:'profiles'}"}
     if act == "apply":
         name, c = BRIDGE.client(a.get("instance"))
-        return _profile().apply(c, BRIDGE.root(name), symbols=a.get("symbols", True), reset=a.get("reset", True))
+        return _profile().apply(c, BRIDGE.root(name), symbols=a.get("symbols", True), reset=a.get("reset", True),
+                                allow_mismatch=allow)
     if act == "read":
         prof = _profile()
         names = [n for n in (a.get("names") or prof.read_names()) if n in prof.memory]
@@ -296,7 +341,7 @@ def t_profile(a):
     if act == "unload":
         BRIDGE.profile = None
         return {"profile": None}
-    raise ValueError("action: load | show | apply | read | unload")
+    raise ValueError("action: load | show | check | apply | read | unload")
 
 
 def t_run_wait(a):
@@ -346,7 +391,24 @@ def t_state(a):
 def t_input(a):
     act = a.get("action", "status")
     if act == "timeline":
-        return _call(a, "input_timeline", **_pick(a, "entries", "mode", "index", "base", "port", "hold_last", "end"))
+        return _call(a, "input_timeline", **_pick(a, "entries", "ports", "mode", "index", "base", "port", "hold_last",
+                                                 "end"))
+    if act == "log_info":
+        return _small(input_logs.read_log(BRIDGE.local_path(a)).summary())
+    if act == "replay":
+        # An input log replays from the state it was recorded from: the VM must
+        # stand there, paused, and the caller then runs `vsyncs` vsyncs.
+        log = input_logs.read_log(BRIDGE.local_path(a))
+        name, c = BRIDGE.client(a.get("instance"))
+        st = c.call("state")
+        if not st.get("paused"):
+            raise ValueError("replay needs a paused VM standing at the recording's start state (pcsx2_halt, then "
+                             "pcsx2_state load of that state)")
+        out = input_logs.replay(c, log, reseats=a.get("reseats", True))
+        out["format"] = log.format
+        out["next"] = (f"pcsx2_run {{until: {{vsyncs: {out['vsyncs']}}}}} plays the recording; then "
+                       "pcsx2_hash_regions and compare with the recording's end hash")
+        return _small(out)
     if act == "clear":
         return _call(a, "input_timeline", mode="clear")
     if act == "log_on":
@@ -355,7 +417,7 @@ def t_input(a):
         return _call(a, "input_log", on=False)
     if act == "status":
         return _call(a, "input_status", **_pick(a, "port"))
-    raise ValueError("action: timeline | clear | log_on | log_off | status")
+    raise ValueError("action: timeline | clear | log_on | log_off | log_info | replay | status")
 
 
 def t_card(a):
@@ -466,18 +528,13 @@ def t_table(a):
     if act == "list":
         return _call(a, "table_list")
     if act == "read":
-        p = Path(a["path"])
-        if not p.is_absolute():
-            p = BRIDGE.root(a.get("instance")) / p
-        t = Table(p)
+        t = Table(BRIDGE.local_path(a))
         rows = t.rows(int(a.get("start", 0)), int(a.get("start", 0)) + int(a.get("max", 50)))
         return {"rows_total": t.count(), "schema": t.schema["spans"],
                 "rows": [{k: (v.hex() if isinstance(v, bytes) else v) for k, v in r.items()} for r in rows]}
     if act == "columns":
-        p = Path(a["path"])
-        if not p.is_absolute():
-            p = BRIDGE.root(a.get("instance")) / p
-        out = Path(a.get("out") or (str(p) + ".columns"))
+        p = BRIDGE.local_path(a)
+        out = BRIDGE.local_path(a, "out") if a.get("out") else Path(str(p) + ".columns")
         return {"out": str(out), **Table(p).to_columns(out)}
     raise ValueError("action: add | remove | list | read | columns")
 
@@ -499,10 +556,27 @@ def t_memwatch(a):
 def t_audio(a):
     act = a.get("action", "status")
     if act == "analyze":
-        p = Path(a["path"])
-        if not p.is_absolute():
-            p = BRIDGE.root(a.get("instance")) / p
-        return AudioTap(p).analyse()
+        p = BRIDGE.local_path(a)
+        tap = AudioTap(p)
+        per = tap.per_vsync()
+        out = tap.analyse(per=per)
+        if not tap.marks:
+            out["note"] = f"no {p.name}.marks next to the WAV: nothing is known per vsync"
+            return out
+        # Big data never comes back inline: the per-vsync rows go to a CSV file,
+        # and only a small window of them (start, max) into the reply.
+        if a.get("per_vsync", True):
+            dst = BRIDGE.local_path(a, "out") if a.get("out") else Path(str(p) + ".vsync.csv")
+            try:
+                out["per_vsync"] = tap.write_per_vsync(dst, per)
+            except OSError as e:
+                out["per_vsync"] = {"error": f"cannot write {dst}: {e}; give out (a writable path) or per_vsync:false"}
+        n = min(int(a.get("max", 0)), 200)
+        if n > 0:
+            first = int(a.get("start", 0))
+            out["rows"] = [{k: (round(r[k], 1) if isinstance(r[k], float) else r[k]) for k in tap.PER_VSYNC_COLUMNS}
+                           for r in per[first:first + n]]
+        return out
     return _call(a, "audio_tap", action=act, **_pick(a, "path"))
 
 
@@ -552,8 +626,18 @@ def t_symbols(a):
         tag = a.get("tag") or "main"
         out = Path(a["out"]) if a.get("out") else (root / "symbols" if root else Path(DEFAULT_SCRATCH) / "symbols") / f"{tag}.sym"
         res = symbols.convert([Path(x) for x in srcs], out)
-        if a.get("load", True) and root:
-            res["loaded"] = _call(a, "symbols_load", path=res["path"], tag=tag, **_pick(a, "base", "cpu", "when"))
+        if not a.get("load", True):
+            res["loaded"] = None
+            return res
+        try:
+            BRIDGE.client(a.get("instance"))
+        except LaunchError:
+            # Say so: a build that quietly skips the load looks like a loaded set.
+            res["loaded"] = None
+            res["note"] = ("written but NOT loaded: no instance is running. After pcsx2_launch (or pcsx2_attach): "
+                           f"pcsx2_symbols {{action:'load', path:'{res['path']}', tag:'{tag}'}}")
+            return res
+        res["loaded"] = _call(a, "symbols_load", path=res["path"], tag=tag, **_pick(a, "base", "cpu", "when"))
         return res
     if act == "load":
         return _call(a, "symbols_load", **_pick(a, "path", "tag", "base", "cpu", "format", "when", "debugger"))
@@ -644,12 +728,19 @@ TOOLS = [
      "exits by itself if the bridge disappears). Boots a disc image (iso: the human's own dump; on macOS one under "
      "~/Documents is cloned into scratch) or the BIOS (bios_only). The BIOS folder comes from bios_dir or "
      "PCSX2_AGENT_BIOS_DIR (never included). profile = a per-game profile JSON (or PCSX2_AGENT_PROFILE): its tick "
-     "PC and symbols are applied once the VM runs. statefile loads a .p2s at boot (the right way to start from a "
-     "state). Defaults: renderer 13 (software: GS memory holds pixels), presentation off, fixed RTC unless rtc "
-     "given. Returns ports, PINE socket, and the instance root: every file the emulator writes goes there.",
+     "PC and symbols are applied once the VM runs, after its serial / crc were compared with the disc that runs "
+     "(another game = the launch fails and the instance is shut down, unless allow_profile_mismatch). statefile "
+     "loads a .p2s at boot (the right way to start from a state; it loads only in a build with the same "
+     "emulator.save_version). Defaults: renderer 13 (software: GS memory holds pixels), presentation off, fixed "
+     "RTC unless rtc given. Returns ports, PINE socket, the instance root (every file the emulator writes goes "
+     "there), emulator (PCSX2 version, upstream base, save_version), game (serial, crc, title of what runs) and "
+     "versions (engine against this client).",
      obj({"name": {"type": "string"}, "iso": {"type": "string"}, "bios_only": {"type": "boolean"},
           "statefile": {"type": "string"}, "elf": {"type": "string"},
           "profile": {"type": "string", "description": "path of the per-game profile JSON (see pcsx2_profile)"},
+          "allow_profile_mismatch": {"type": "boolean", "description": "apply the profile although its serial / crc "
+                                     "name another game than the disc (default false: the launch is refused and "
+                                     "nothing is left running)"},
           "bios_dir": {"type": "string", "description": "folder with the human's own BIOS dump (default PCSX2_AGENT_BIOS_DIR)"},
           "ini": {"type": "string", "description": "base PCSX2.ini (default PCSX2_AGENT_INI, else a minimal one)"},
           "app": {"type": "string", "description": "emulator .app bundle or executable (default PCSX2_AGENT_APP, else this checkout's build)"},
@@ -658,6 +749,8 @@ TOOLS = [
           "unlimited": {"type": "boolean", "description": "no frame limiter (default true)"},
           "present": {"type": "boolean", "description": "copy frames to the hidden window (default false)"},
           "mtvu": {"type": "boolean", "description": "override the ini's MTVU (VU1 thread) setting"},
+          "pads": {"type": "integer", "description": "1 or 2 DualShock 2 controllers (ports 1..N; default: as the "
+                   "ini says, PCSX2's default being one). Two-player input goes through pcsx2_input timeline {ports}"},
           "upstream_blocks": {"type": "boolean", "description": "A/B only: upstream block shapes, whose timing "
                               "depends on the code cache's history (default false: canonical, 0.4.0)"},
           "rtc": {"type": "string", "description": "fixed real-time clock 'YYYY-MM-DD HH:MM:SS' (default 2026-01-01 00:00:00)"},
@@ -686,13 +779,16 @@ TOOLS = [
     ("pcsx2_profile", t_profile,
      "The per-game profile (JSON, schema pcsx2-agent-profile/1; pcsx2_help {topic:'profiles'} has the schema and "
      "how to find each value for a new game). load {path (default PCSX2_AGENT_PROFILE), apply (true)} validates "
-     "it and, when an instance runs, sets the tick PC and loads its symbol sets; show; apply {symbols, reset}; "
-     "read {names?} = the profile's named memory now (hex + little-endian value up to 8 bytes); unload. With a "
-     "profile loaded, pcsx2_step_ticks {reads:'profile'} and pcsx2_table {action:'add', spans:'profile'} use its "
-     "named memory.",
-     obj({"action": {"type": "string", "enum": ["load", "show", "apply", "read", "unload"]},
+     "it and, when an instance runs, compares its serial / crc with the running disc, sets the tick PC and loads "
+     "its symbol sets; show; check = the comparison alone {checked, match, profile, running, why}; apply "
+     "{symbols, reset}; read {names?} = the profile's named memory now (hex + little-endian value up to 8 "
+     "bytes); unload. A profile for another game is an error and is not applied or kept "
+     "(allow_profile_mismatch:true overrides, for another pressing of the same program). With a profile loaded, "
+     "pcsx2_step_ticks {reads:'profile'} and pcsx2_table {action:'add', spans:'profile'} use its named memory.",
+     obj({"action": {"type": "string", "enum": ["load", "show", "check", "apply", "read", "unload"]},
           "path": {"type": "string"}, "apply": {"type": "boolean"}, "symbols": {"type": "boolean"},
-          "reset": {"type": "boolean"}, "names": {"type": "array"}})),
+          "reset": {"type": "boolean"}, "names": {"type": "array"},
+          "allow_profile_mismatch": {"type": "boolean"}})),
     # ---------------------------------------------------------------- run control
     ("pcsx2_run", t_run,
      "Resume and run until a condition, in ONE request (no per-frame round trips): {vsyncs:N} stops exactly at the "
@@ -753,14 +849,23 @@ TOOLS = [
     # ---------------------------------------------------------------- input
     ("pcsx2_input", t_input,
      "Controller input without round trips. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (step "
-     "function; offset 0 = next vsync), index vsync|tick, hold_last, end}; clear; log_on {path} / log_off (pad "
-     "state actually applied each vsync, 32-byte records); status {port} (also the pad the game reads now). New input applies at the next vsync; a state saved by this fork restores the pad it was saved with. Buttons: libpad mask (SELECT 0x1, L3 0x2, R3 "
+     "function; offset 0 = next vsync), port (pad slot, default 0), index vsync|tick, hold_last, end}, or for "
+     "several controllers at once {ports: {\"0\": [entries], \"1\": [entries]}} (slots 0 and 1 = the console's "
+     "two ports; launch with pads:2); clear; log_on {path} / log_off = the pad state actually applied each vsync: "
+     "<path> holds 32-byte records of one port (the format of every version) and <path>.ports every pad slot "
+     "(0.6.0); log_info {path} = a log's format, record count, slots and vsync range; replay {path} = install a "
+     "recorded log (either format, every recorded slot, its card re-seats) on the paused VM standing at the "
+     "recording's start state, then run the vsyncs it names; status {port} (also the pad the game reads now, and "
+     "every slot's pad). New input applies at the next vsync; a state saved by this fork restores the pad it was "
+     "saved with. Buttons: libpad mask (SELECT 0x1, L3 0x2, R3 "
      "0x4, START 0x8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE "
      "0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000); sticks 0..255, 0x7f/0x80 neutral.",
-     obj({"action": {"type": "string", "enum": ["timeline", "clear", "log_on", "log_off", "status"]},
-          "entries": {"type": "array"}, "index": {"type": "string"}, "mode": {"type": "string"},
+     obj({"action": {"type": "string", "enum": ["timeline", "clear", "log_on", "log_off", "log_info", "replay",
+                                                 "status"]},
+          "entries": {"type": "array"}, "ports": {"description": "{slot: [entries]} or [{port, entries}]"},
+          "index": {"type": "string"}, "mode": {"type": "string"},
           "port": {"type": "integer"}, "hold_last": {"type": "boolean"}, "end": {"type": "integer"},
-          "path": {"type": "string"}})),
+          "path": {"type": "string"}, "reseats": {"type": "boolean"}})),
     ("pcsx2_card", t_card,
      "Memory cards (0.5.0). reseat {port 0 (= the console's slot 1), slot 0, frames 60, at_vsync | after_vsyncs 1}: "
      "pull the card at that vsync start and put it back `frames` vsyncs later, as upstream's force eject does (the "
@@ -823,9 +928,14 @@ TOOLS = [
     # ---------------------------------------------------------------- taps
     ("pcsx2_audio", t_audio,
      "Emulated-time audio: start {path .wav} (sample 0 = next vsync; 48 kHz s16 stereo exactly as the SPU2 mixed "
-     "it; <path>.marks = sample index at every vsync), stop, status, analyze {path} (per-vsync RMS/peak, onsets, "
-     "silence - agents cannot listen).",
-     obj({"action": {"type": "string", "enum": ["start", "stop", "status", "analyze"]}, "path": {"type": "string"}})),
+     "it; <path>.marks = sample index at every vsync), stop, status, analyze {path, per_vsync (true), out?, start?, "
+     "max?} (agents cannot listen): replies with a summary (peak, silent vsyncs, first/last/loudest vsync with "
+     "sound, onsets) and writes one CSV row per vsync (vsync, tick, start sample, samples, rms_l, rms_r, peak) "
+     "to out (default <path>.vsync.csv); max N (up to 200) also returns rows start..start+N inline. Paths: "
+     "relative to the instance root, or absolute.",
+     obj({"action": {"type": "string", "enum": ["start", "stop", "status", "analyze"]}, "path": {"type": "string"},
+          "per_vsync": {"type": "boolean"}, "out": {"type": "string"}, "start": {"type": "integer"},
+          "max": {"type": "integer"}})),
     ("pcsx2_gs", t_gs,
      "GS reads (in order with the EE's GS traffic): field {path, format png|rgba} = the displayed CRTC circuit "
      "from GS local memory (software renderer for rendered pixels) + PMODE/SMODE/DISPFB/DISPLAY registers; vram "
@@ -851,7 +961,9 @@ TOOLS = [
     ("pcsx2_symbols", t_symbols,
      "Symbols (names + addresses only): build {sources:[paths], tag (main), out?, load (true)} merges the "
      "project's own symbol lists (.sym, .csv with address+name columns, or 'name = 0xADDR;' lists; lowest "
-     "priority first) into one nocash .sym file and loads it; load {path, tag, base, cpu, when {addr, value, "
+     "priority first) into one nocash .sym file and loads it into the current instance (without an instance "
+     "the file is written and the reply's note says it was not loaded; each source reports count and skipped "
+     "lines, and a warning names sources that gave no symbol); load {path, tag, base, cpu, when {addr, value, "
      "size}} (conditional sets for code loaded at run time); unload {tag}; list; resolve {name|addr}. A profile's "
      "symbols list is loaded by pcsx2_profile.",
      obj({"action": {"type": "string"}, "sources": {"type": "array"}, "out": {"type": "string"},
