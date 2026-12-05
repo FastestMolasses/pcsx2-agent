@@ -3,7 +3,7 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 32981 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 32948 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
@@ -45,7 +45,7 @@ Parameters: `topic`
 
 ## `pcsx2_profile`
 
-The per-game profile (JSON: tick PC, named memory, symbols; pcsx2_help {topic:'profiles'} explains how to make one). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 bytes); show; unload. load, show and unload work without an instance. With a profile loaded, pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover, with the game in a menu or in gameplay, proposes one in about a minute (tick PC verified by stepping, counters, pad word and latency by pressing two buttons, RNG), each value with evidence and a confidence; it writes profile.draft.json and evidence.json under the root and applies nothing. Review the draft, then load it.
+The per-game profile (JSON: tick PC, named memory, symbols; pcsx2_help {topic:'profiles'} explains how to make one). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 bytes); show; unload. load, show and unload work without an instance. With a profile loaded, pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover (game in a menu or in gameplay; about a minute) proposes tick PC, counters, pad word and latency (it presses two buttons) and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root and applies nothing; review the draft, then load it.
 
 Parameters: `action`, `path`, `apply`, `symbols`, `reset`, `names`, `allow_profile_mismatch`, `states`, `buttons`, `port`, `verify_ticks`, `skip`, `wide`, `out`
 
@@ -95,9 +95,9 @@ Parameters: `cpu`, `probe_blocks`
 
 ## `pcsx2_state`
 
-Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's save_version; info {path} reads a file's save_version without loading it and says whether it loads here (works without an instance); checkpoint_save / checkpoint_restore / checkpoint_list / checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size. Needs an instance. Next: pcsx2_run or pcsx2_step_ticks.
+Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that replays exactly; load {path} needs a paused VM that booted the same game (another game's state is refused) and a file with this build's save_version; info {path} reads a file's save_version and game without loading it and says whether it loads here (no instance needed); checkpoint_save / checkpoint_restore / checkpoint_list / checkpoint_drop {name} keep states in memory. Needs an instance. Next: pcsx2_run or pcsx2_step_ticks.
 
-Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`
+Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`, `allow_other_game`
 
 ## `pcsx2_input`
 

@@ -438,8 +438,8 @@ def t_state(a):
          "checkpoint_restore": "checkpoint_restore", "checkpoint_list": "checkpoint_list",
          "checkpoint_drop": "checkpoint_drop"}
     if act == "info":
-        # The file's save-state version, read without loading it; with an
-        # instance, also whether this build can load it.
+        # The file's save-state version and game, read without loading it; with
+        # an instance, also whether this build can load it and runs that game.
         info = states.state_info(BRIDGE.local_path(a))
         info["entries"] = len(info["entries"])
         try:
@@ -448,12 +448,29 @@ def t_state(a):
             info["loads_here"] = None
             info["why"] = "no instance runs: compare save_version with emulator.save_version of a launch reply"
         else:
-            info.update(states.loads_in(info, c.call("hello")))
+            hello = c.call("hello")
+            info.update(states.loads_in(info, hello))
+            sg = states.same_game(info, hello)
+            info.update(same_game=sg["same_game"], running=sg["running"])
+            if sg["why"]:
+                info["same_game_why"] = sg["why"]
         return info
     if act not in m:
         raise ValueError("action: info | " + " | ".join(m))
     if "slot" in a:
         raise ValueError("slot-based saves are refused (they would touch the user's save slots); use path")
+    if act == "load" and a.get("path") and not a.get("allow_other_game"):
+        # A state of another game loads without complaint and leaves that game's
+        # memory under this disc: read the file's game first and refuse.
+        try:
+            f = BRIDGE.local_path(a)
+            info = states.state_info(f) if f.is_file() else None
+        except (ValueError, states.StateFileError):
+            info = None             # the engine's own message is the better one
+        if info:
+            sg = states.same_game(info, BRIDGE.client(a.get("instance"))[1].call("hello"))
+            if sg["same_game"] is False:
+                raise ValueError(f"not loaded: {sg['why']}; or pass allow_other_game:true")
     return _call(a, m[act], **_pick(a, "path", "name", "compression", "exact", "tick"), _timeout=300)
 
 
@@ -872,14 +889,14 @@ TOOLS = [
      "the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that "
      "comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 "
      "bytes); show; unload. load, show and unload work without an instance. With a profile loaded, "
-     "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover, with the "
-     "game in a menu or in gameplay, proposes one in about a minute (tick PC verified by stepping, counters, pad "
-     "word and latency by pressing two buttons, RNG), each value with evidence and a confidence; it writes "
-     "profile.draft.json and evidence.json under the root and applies nothing. Review the draft, then load it.",
+     "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover (game in a "
+     "menu or in gameplay; about a minute) proposes tick PC, counters, pad word and latency (it presses two "
+     "buttons) and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root "
+     "and applies nothing; review the draft, then load it.",
      obj({"action": enum("load", "show", "check", "apply", "read", "unload", "discover"),
           "path": d("default PCSX2_AGENT_PROFILE", **S), "apply": B, "symbols": B, "reset": B, "names": ARR,
           "allow_profile_mismatch": B,
-          "states": d("discover: .p2s files of other moments of the game, to verify the tick in", **ARR),
+          "states": d("discover: other .p2s of the game to verify the tick in", **ARR),
           "buttons": d("discover: two buttons (default l2, r2)", **ARR), "port": N, "verify_ticks": N,
           "skip": d("discover: counters, pad, rng", **ARR), "wide": B, "out": S})),
     # ---------------------------------------------------------------- run control
@@ -934,15 +951,15 @@ TOOLS = [
     # ---------------------------------------------------------------- states
     ("pcsx2_state", t_state,
      "Save states by path (slots are refused). save {path, compression} writes a .p2s under the instance root that "
-     "replays exactly; load {path} needs a paused VM that booted the same game and a file with this build's "
-     "save_version; info {path} reads a file's save_version without loading it and says whether it loads here "
-     "(works without an instance); checkpoint_save / checkpoint_restore / checkpoint_list / "
-     "checkpoint_drop {name} keep states in memory (about 60 ms). Returns the path and size." + NEEDS
+     "replays exactly; load {path} needs a paused VM that booted the same game (another game's state is refused) "
+     "and a file with this build's save_version; info {path} reads a file's save_version and game without "
+     "loading it and says whether it loads here (no instance needed); checkpoint_save / checkpoint_restore / "
+     "checkpoint_list / checkpoint_drop {name} keep states in memory." + NEEDS
      + " Next: pcsx2_run or pcsx2_step_ticks.",
      obj({"action": enum("save", "load", "info", "checkpoint_save", "checkpoint_restore", "checkpoint_list",
                          "checkpoint_drop"),
           "path": S, "name": S, "compression": d("zstd1 (default) | zstd3 | deflate | store", **S), "exact": B,
-          "tick": I}, ["action"])),
+          "tick": I, "allow_other_game": B}, ["action"])),
     # ---------------------------------------------------------------- input
     ("pcsx2_input", t_input,
      "Controller input scheduled inside the emulator. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] "

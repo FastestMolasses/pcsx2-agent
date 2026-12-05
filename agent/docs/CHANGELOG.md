@@ -25,6 +25,13 @@ back. The engine is unchanged by this; it uses probes, write watches,
 `step_ticks` and checkpoints as they were. Results on the test program and on
 one commercial game: [PROFILES.md](PROFILES.md#the-automated-way-profile-discover).
 
+- **A state file says which game it belongs to.** `states.state_info(path)`
+  and `pcsx2_state {action:"info"}` report `game` {crc, elf, serial,
+  elf_executed, bios}, read from the state's (zstd) internal-structures entry
+  with the decompressor the frame-store reader already uses.
+  `states.same_game(info, hello)` compares it with the running game, and
+  `pcsx2_state {action:"load"}` refuses a state of another game before the
+  load (`allow_other_game: true` overrides); `info` adds `same_game`.
 - `Profile.summary()` and `pcsx2_profile {action:"load"}` show `draft: true`
   for a profile with `extra.draft`.
 - New test `agent/tests/test_discover.py`; `test_offline.py` checks the pure

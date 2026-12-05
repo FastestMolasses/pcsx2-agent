@@ -274,6 +274,39 @@ def mcp_checks(T: Checks, tmp: Path):
              and states.loads_in(info, {"emulator": {"save_version": "0x9a510000"}})["loads_here"] is False
              and "make the state again" in states.loads_in(info, {"emulator": {"save_version": "0x9a510000"}})["why"]
              and states.loads_in(info, {"emulator": {"save_version": 0}})["loads_here"] is None)
+        T.ok("state_info: a state without the internal-structures entry has no game, and says why",
+             info["game"] is None and "Internal Structures" in info["game_why"]
+             and states.same_game(info, {"game": {"kind": "disc", "serial": "SLUS-00000", "crc": "0x12345678"}})["same_game"] is None,
+             info.get("game_why"))
+
+        def made_up(name, elf, crc, executed=True, method=zipfile.ZIP_DEFLATED):
+            body = (b"BIOS".ljust(32, b"\0") + struct.pack("<I", 0xB105) + b"Made-up BIOS v0".ljust(256, b"\0")
+                    + struct.pack("<II", crc, len(elf)) + elf + bytes([executed]) + b"cpuRegs".ljust(32, b"\0") + bytes(64))
+            with zipfile.ZipFile(tmp / name, "w") as z:
+                z.writestr("PCSX2 Savestate Version.id", struct.pack("<I", 0x9A5D0000) + b"Unknown".ljust(32, b"\0"))
+                z.writestr("PCSX2 Internal Structures.dat", body, method)
+            return states.state_info(tmp / name)
+
+        disc = made_up("disc.p2s", b"cdrom0:\\SLUS_000.00;1", 0x12345678)
+        host = made_up("host.p2s", b"host:/some/private/folder/tp.elf", 0xA342189B, method=zipfile.ZIP_STORED)
+        early = made_up("early.p2s", b"cdrom0:\\SLUS_000.00;1", 0x12345678, executed=False)
+        run = lambda **g: {"game": {"kind": "disc", "serial": "SLUS-00000", "crc": "0x12345678", "current_crc": "0x12345678", **g}}  # noqa: E731
+        T.ok("state_info reads the game from the file: the executable's crc, its name on the disc and the serial it "
+             "spells; of a host file only the name; the BIOS description",
+             disc["game"] == {"crc": "0x12345678", "elf": "cdrom0:\\SLUS_000.00;1", "serial": "SLUS-00000",
+                              "elf_executed": True, "bios": "Made-up BIOS v0"}
+             and host["game"]["elf"] == "tp.elf" and host["game"]["serial"] is None and "folder" not in json.dumps(host["game"]),
+             [disc["game"], host["game"]])
+        other = states.same_game(disc, run(serial="SLES-11111", crc="0x0badf00d", current_crc="0x0badf00d"))
+        T.ok("same_game: equal crc = the same game; equal serial with another crc = the same, with a note; another "
+             "game = false and what to do; a BIOS instance or a state saved before the executable ran = not compared",
+             states.same_game(disc, run())["same_game"] is True
+             and states.same_game(disc, run(crc="0x99999999", current_crc="0x99999999"))["why"].startswith("same serial")
+             and other["same_game"] is False and "SLUS-00000" in other["why"] and "pcsx2_launch {iso, statefile}" in other["why"]
+             and states.same_game(disc, {"game": {"kind": "bios", "crc": "0x00000000"}})["same_game"] is None
+             and states.same_game(early, run(serial="SLES-11111", crc="0x0badf00d"))["same_game"] is None
+             and states.same_game(host, {"game": {"kind": "elf", "serial": "tp", "crc": "0xa342189b", "current_crc": "0x00000000"}})["same_game"] is True,
+             other)
         bad = tmp / "not-a-state.p2s"
         bad.write_bytes(b"this is not an archive")
         refused = 0
@@ -286,6 +319,9 @@ def mcp_checks(T: Checks, tmp: Path):
         err, r = m.tool("pcsx2_state", action="info", path=str(good))
         T.ok("pcsx2_state info works without an instance and says how to compare",
              not err and r["save_version"] == "0x9a5d0000" and r["loads_here"] is None and r["entries"] == 3, r)
+        err, r = m.tool("pcsx2_state", action="info", path=str(tmp / "disc.p2s"))
+        T.ok("pcsx2_state info names the state's game", not err and r["game"]["serial"] == "SLUS-00000"
+             and r["game"]["crc"] == "0x12345678", r)
         err, r = m.tool("pcsx2_profile", action="show")
         T.ok("pcsx2_profile show without a profile", not err and r.get("profile") is None, r)
         err, r = m.tool("pcsx2_profile", action="load", path=str(AGENT / "profiles/example.json"))

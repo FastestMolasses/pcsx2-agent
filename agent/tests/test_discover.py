@@ -88,6 +88,16 @@ def main() -> int:
                 c.call("state_save", path="second.p2s")
                 states = [str(inst.root / "second.p2s")]
                 c.call("run", until={"vsyncs": 137}, timeout_s=60)
+            if not own_game:
+                # The state file says which program it belongs to (read without loading it).
+                from pcsx2dbg import states as state_files
+                si = state_files.state_info(inst.root / "second.p2s")
+                hello = c.call("hello")
+                sg = state_files.same_game(si, hello)
+                T.ok("state_info reads the program's crc from a state this build saved (a zstd entry), and same_game "
+                     "says it belongs to the running program",
+                     si["game"] is not None and si["game"]["crc"] == hello["game"]["crc"] and si["game"]["elf_executed"]
+                     and sg["same_game"] is True, {"game": si.get("game"), "why": si.get("game_why"), "same": sg})
             # A refusal that says what to do.
             c.call("halt")
             w = c.call("memwatch_add", start=p.addr("loop_counter"), len=4, access="w")

@@ -146,7 +146,13 @@ compatible, note}` for the connected engine; `pcsx2_launch` and `pcsx2_attach`
 include it as `versions`, and refuse a pair that is not supported unless
 `allow_incompatible_engine` is given. A state file is tied to
 `emulator.save_version`, not to this number: `pcsx2dbg.states.state_info(path)`
-(MCP `pcsx2_state {action:"info"}`) reads a file's version without loading it.
+(MCP `pcsx2_state {action:"info"}`) reads a file's version without loading it,
+and (0.9.0) the game it belongs to: `game` {`crc` of the executable that ran,
+`elf` (its name on the disc), `serial` (the one that name spells),
+`elf_executed`, `bios`}. `states.same_game(info, hello)` compares that with
+what an instance runs; the MCP tool `pcsx2_state {action:"load"}` refuses a
+state of another game before it reaches the engine (`allow_other_game`
+overrides), because the engine's `state_load` loads it without complaint.
 
 The agent `vsync` counter counts from the emulator's start. It is not part of a
 save state and is not rewound by a load.
