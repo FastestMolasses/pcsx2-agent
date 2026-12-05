@@ -31,16 +31,28 @@ upstream PCSX2.
    ```
 
    Every command shown in a doc is one you ran, or is marked unverified.
-7. **Test before you send** ([TESTS.md](TESTS.md)). Always:
+7. **Test before you send** ([TESTS.md](TESTS.md)). Always, on any system
+   (these four need no emulator and are what CI runs on Linux, macOS and
+   Windows for every push and pull request to `agent-debug`):
 
    ```sh
    python3 agent/tests/test_offline.py
-   python3 agent/tests/test_sessions.py
+   python3 agent/tests/test_sessions.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-sessions-test"
+   python3 agent/tests/check_mcp_stdio.py
+   python3 agent/tests/check_docs.py
    ```
 
-   With an emulator build and your own BIOS also `test_bios.py` and
-   `test_mcp.py`; for engine changes also the game tests with your own game.
+   With an emulator build and your own BIOS also `test_bios.py`, `test_mcp.py`
+   and the three game tests on the fork's test program (no game needed); for
+   engine changes also the game tests with your own game, when you have one.
    Say in the change description which you ran and on which platform; the
-   platform table in [BUILD.md](BUILD.md) only lists what somebody actually
-   built and ran.
+   platform table in [BUILD.md](BUILD.md) only lists what somebody (or CI)
+   actually built and ran.
+
+   **CI** ([TESTS.md](TESTS.md#continuous-integration)): `Agent CI` must be
+   green. It never starts an emulator, so it says nothing about the engine. A
+   change to the engine's C++ or to a hook in an upstream file needs the
+   `Agent engine build` workflow as well (Actions, "Run workflow", on your
+   branch): it compiles the emulator on Linux and Windows. Portable C++ only:
+   what Apple's clang accepts, MSVC and Linux clang may not.
 8. **Record the change** in [CHANGELOG.md](CHANGELOG.md).

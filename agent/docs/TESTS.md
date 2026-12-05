@@ -7,11 +7,16 @@ was skipped, 1 = a check failed).
 
 Nothing game-specific ships with the fork (`fixtures/input_log_v1.inputs` is a
 pad-only input log recorded on a BIOS boot by engine 0.5.0: 200 records of
-buttons and counters, nothing from a BIOS or a game). Two tests need nothing at
-all, three need an emulator build and your own BIOS dump, and three also need your own
-game: a disc image, a profile for it ([PROFILES.md](PROFILES.md)) and, for two
-of them, a save state of that game made by this fork. A test whose inputs are
-missing prints `SKIPPED: <what is missing>` and exits 0.
+buttons and counters, nothing from a BIOS or a game). Four checks need nothing
+at all (they also run in CI on Linux, macOS and Windows, see
+[Continuous integration](#continuous-integration)), three need an emulator
+build and your own BIOS dump, and three more need a game on top of that. By
+default that game is **the fork's own test program**
+([below](#the-test-program)): a tiny PS2 program this repository generates,
+so those three run for anyone who has a build and a BIOS. They also accept
+your own game: a disc image, a profile for it ([PROFILES.md](PROFILES.md))
+and, for two of them, a save state of that game made by this fork. A test
+whose inputs are missing prints `SKIPPED: <what is missing>` and exits 0.
 
 ## What every emulator test does
 
@@ -38,10 +43,11 @@ Delete it when you are done, and never commit or publish it
 | `PCSX2_AGENT_BIOS_DIR` | all emulator tests | a folder with the BIOS dumped from your own console. Required, no default; copied into scratch, never written ([SETUP.md](SETUP.md)) |
 | `PCSX2_AGENT_INI` | all emulator tests | optional base `PCSX2.ini`; without it a minimal one is generated |
 | `PCSX2_AGENT_MIN_FREE_GB` | all emulator tests | optional: the free-disk floor for captures on this machine, in GiB. Captures refuse to start with less than 20 GiB free unless a lower floor is given; set this on a fuller disk (the tests' captures need well under 1 GiB) |
-| `--iso` or `PCSX2_AGENT_ISO` | game tests | your own disc image |
+| `--iso` or `PCSX2_AGENT_ISO` | game tests | your own disc image. Neither this nor a profile given: the test program, generated into `<scratch>/testprog/` |
 | `--profile` or `PCSX2_AGENT_PROFILE` | game tests | the game's profile JSON. It must name `tick.pc` and `memory.loop_counter` (a u32 the game adds 1 to once per main-loop pass) |
-| `--state` | `test_step.py`, `test_restore.py` | a save state of that game, saved by this fork (`state_save`), at a point where the pad controls something |
+| `--state` | `test_step.py`, `test_restore.py` | a save state of that game, saved by this fork (`state_save`), at a point where the pad controls something. With the test program the test makes the state itself (tick 200) |
 | `--elf` | `test_step.py`, `test_restore.py` | optional `-elf` override for the state load (the disc's boot ELF) |
+| `--min-free-gb` | `test_game.py` | free disk space its captures insist on. The engine's default is 20 GiB and a capture is refused below it; the test program's captures total about 60 MB, so a small value is safe there |
 
 ## The tests
 
@@ -51,18 +57,72 @@ Rosetta 2); the game tests' times depend on the game.
 | Test | Needs | What it proves | Time | Report |
 |---|---|---|---|---|
 | `test_offline.py` | nothing | The parts that work without an emulator: the example profile loads and schema errors name the offending key; the symbol converter merges assignment lists, CSV and nocash files by priority; the launcher refuses, before anything starts, a launch without a build, without a BIOS folder or without anything to boot, and releases the run lock; the MCP bridge over stdio serves exactly the tools in [MCP_TOOLS.md](MCP_TOOLS.md), every doc topic as a resource, the profile tool without an instance, and a clear error for a tool that needs one; on an attached instance (a fake DebugServer) the bridge's file tools resolve relative paths against the root that instance reports or say what to pass, the audio analysis writes its per-vsync CSV, a symbol build says whether it loaded, and a profile for another game is refused; the profile check's cases; one version number (package, MCP server, the engine's build input) and the compatibility rule; the test leaves no folder behind | about 1 s | printed only |
+| `check_mcp_stdio.py` | nothing | The MCP server's stdio handshake as a client performs it: `initialize` (protocol version echoed, server info, instructions, the tools capability), the `notifications/initialized` notification, `tools/list` (every tool named `pcsx2_*` with a description and an object schema); exit status 0 when its input closes; no run lock left | under 1 s | printed only |
+| `check_docs.py` | nothing | Every relative link in `README.md`, the fork's section of `AGENTS.md` and the Markdown files under `agent/` points at a file that exists, and every `#fragment` at a heading of its target. Links to other hosts are not fetched (`--external` lists them) | under 1 s | printed only |
 | `test_sessions.py` | nothing (fake DebugServers; a private temp dir, lock and registry) | Session ownership, "never stop what you did not start": two sessions in parallel; one may not stop the other's (by id, from the command line, with a wrong token); a stray release or `rmdir` cannot remove an owned lock; a forked child cannot close its parent's session; no `shutdown` is sent to a port served by another PID; the reaper keeps live sessions and orphans and removes dead ones; a stop with the session's token works from another process; `reap --locks` removes only a dead holder's lock | about 3 s | printed only |
 | `v1_smoke.py --full` | build, BIOS | Every v1 command's reply keys, key order and formats against [PROTOCOL_V1.md](PROTOCOL_V1.md); `version` and `capabilities`; 50 pipelined requests; memcheck `log` never halts; its own emulator is ended through its session only; the read-only sources unchanged. It launches through the launcher, like the other tests | about 20 s | `<scratch>/<session id>/smoke_report.json` |
 | `test_bios.py` | build, BIOS | Every AgentDebug feature on a BIOS boot, no disc: `hello`/`capabilities` (one version with the client, the upstream base, the real save-state version, `game.kind` bios); `run` (vsyncs, ticks, pc, symbol); the write-root guard, including a write through an existing link; memory read/search/hash; probes (count, log, stop) and the tick; the delay-slot probe warning; IOP inline and block probes; symbols (nocash, assignment lists); state save/load exactness; checkpoints; `step_ticks` (refusals, reads, hashes, the pad, equal to `pad_set` + `run`); input timeline and log; watch tables and the columnar export; the frame store (keyframes, CRCs, offline reconstruction against the stored XXH3 page hashes, fields, inputs, `restore_frame` verified, hash-only mode); memwatch; the audio tap (800.8 samples per field); GS field/VRAM/dump; v1 next to v2. On a second instance without the frame limiter and with two controllers: a timeline per pad slot, the input log's every-slot file, a replay of that log equal to the run it recorded, `restore_frame` with both pads, the one-port forms unchanged, the one-port input log recorded by 0.5.0 (`fixtures/input_log_v1.inputs`) replayed pad for pad and twice to the same hash log, and a store without the every-slot file restored as before; presentation off keeps the memory footprint flat over 3,000 vsyncs, and `shutdown` ends the emulator within 5 s after 1,500 stops | about 1.5 min | `<scratch>/<session id>/report-bios.json` (or `--report`) |
 | `test_mcp.py` | build, BIOS | A scripted MCP session through the bridge on a BIOS boot: initialize, tools and resources, launch, run, `pcsx2_step_ticks`, capture, offline store queries, `restore_frame`, memory, a v1 tool, audio analysis, shutdown; inline payloads stay small; no crash report | about 10 s | printed only |
-| `test_game.py` | build, BIOS, disc image, profile | On a cold boot of your game: `hello.game` names a disc with a serial and a CRC, the profile matches it, and a profile for another game is refused; the game reaches its tick PC; N single-tick runs each advance the game's own loop counter by exactly 1; determinism from one checkpoint (the same run twice, tick-stepped, with hundreds of inline probes armed, with an observing capture: all equal to the free run); capture throughput per mode; offline reconstruction; one field per frame; random `restore_frame` targets verified; a tick-triggered table; a memwatch on the loop counter; the audio tap; the displayed field; a second instance (own port, PINE slot and data folder, booted with the same state) replays identically in parallel; the divergence finder pinpoints a deliberately different input; the pad across loads (restores inside and after presses, `state_load` / `checkpoint_restore` restore the saved pad, the pad held before a load does not matter); every shutdown within 5 s | 1 min with the measured game and default options; longer with more probes, restores or vsyncs | `<scratch>/<session id>/report-game.json` |
-| `test_step.py` | build, BIOS, disc image, profile, `--state` | `step_ticks` exactness and speed: a scripted pad sequence from one state, 3 `step_ticks` runs idle and 3 under artificial CPU load (`yes > /dev/null` processes, killed by their own PIDs), plus `pad_set` on a new connection while paused + `run` + `hash_regions`, idle and under load: every per-tick stop reason, tick, vsync, ee_cycle, iop_cycle, root hash and ee_ram hash identical; every tick executed; the pad script changes the game; ticks/s against the multi-request driver pattern and a bare `run`; the state file is unchanged | about 3.5 min | `<scratch>/report-step.json` (or `--report`) |
-| `test_restore.py` | build, BIOS, disc image, profile, `--state` | Restore-then-run equals the straight run (canonical block shapes): fresh instances from one state, one pad script with `step_ticks {hash:true}`; a straight run against detours at three ticks (`--positions`, default 97,150,333) by `checkpoint_save` + other input + `checkpoint_restore`, by `state_save` + detour + `state_load`, by `jit_reset {cpu:"all"}`, by a checkpoint detour whose client does not resend the pad (the restored `pad_hold` must equal the pad held at the save), and a mix under CPU load: every later stop reason, tick, ee_cycle, iop_cycle, root hash and ee_ram hash equal; `hello.emulator.canonical_blocks` is true. Control (a metric, not a check): an instance with upstream block shapes reports where it diverges | about 2.5 min | `<scratch>/report-restore.json` (or `--report`) |
+| `test_game.py` | build, BIOS; the test program, or your disc image and profile | On a cold boot of the game: `hello.game` names a disc with a serial and a CRC, the profile matches it, and a profile for another game is refused; the game reaches its tick PC; N single-tick runs each advance the game's own loop counter by exactly 1; determinism from one checkpoint (the same run twice, tick-stepped, with hundreds of inline probes armed, with an observing capture: all equal to the free run); capture throughput per mode; offline reconstruction; one field per frame; random `restore_frame` targets verified; a tick-triggered table; a memwatch on the loop counter; the audio tap; the displayed field; a second instance (own port, PINE slot and data folder, booted with the same state) replays identically in parallel; the divergence finder pinpoints a deliberately different input (on the test program, which ignores the pad: one flipped bit written to its `rng` word after 30 frames); the pad across loads (restores inside and after presses, `state_load` / `checkpoint_restore` restore the saved pad, the pad held before a load does not matter); every shutdown within 5 s | 1 min with the measured game and default options; longer with more probes, restores or vsyncs | `<scratch>/<session id>/report-game.json` |
+| `test_step.py` | build, BIOS; the test program, or your disc image, profile and `--state` | `step_ticks` exactness and speed: a scripted pad sequence from one state, 3 `step_ticks` runs idle and 3 under artificial CPU load (`yes > /dev/null` processes, killed by their own PIDs), plus `pad_set` on a new connection while paused + `run` + `hash_regions`, idle and under load: every per-tick stop reason, tick, vsync, ee_cycle, iop_cycle, root hash and ee_ram hash identical; every tick executed; the pad script changes the game (the test program ignores the pad: its memory changes every tick by itself, and the check says so); ticks/s against the multi-request driver pattern and a bare `run`; the state file is unchanged | about 3.5 min | `<scratch>/report-step.json` (or `--report`) |
+| `test_restore.py` | build, BIOS; the test program, or your disc image, profile and `--state` | Restore-then-run equals the straight run (canonical block shapes): fresh instances from one state, one pad script with `step_ticks {hash:true}`; a straight run against detours at three ticks (`--positions`, default 97,150,333) by `checkpoint_save` + other input + `checkpoint_restore`, by `state_save` + detour + `state_load` (on the test program each detour also flips a bit in its `rng` word, so that the discarded detour really leaves the straight run's path), by `jit_reset {cpu:"all"}`, by a checkpoint detour whose client does not resend the pad (the restored `pad_hold` must equal the pad held at the save), and a mix under CPU load: every later stop reason, tick, ee_cycle, iop_cycle, root hash and ee_ram hash equal; `hello.emulator.canonical_blocks` is true. Control (a metric, not a check): an instance with upstream block shapes reports where it diverges | about 2.5 min | `<scratch>/report-restore.json` (or `--report`) |
 
 `test_step.py` and `test_restore.py` play a fixed pad script (directions and
-buttons). They pass only from a state in which that input is accepted and the
-game keeps passing its tick PC, for example normal gameplay with the player in
-control.
+buttons). With your own game they pass only from a state in which that input
+is accepted and the game keeps passing its tick PC, for example normal
+gameplay with the player in control. A profile may say that its game ignores
+the pad (`"extra": {"reads_pad": false}`, as the test program's does); the
+tests then make their deliberate differences with a memory write to the
+profile's `rng` (or `loop_counter`) word instead of a button.
+
+## The test program
+
+`agent/tests/testprog/build.py` writes a small PS2 program from nothing: it
+assembles about ninety EE (MIPS R5900) instructions itself and wraps them in an
+ELF file. No SDK, no compiler, no third-party code and no game data: every
+byte comes from that one Python file, which says in words what each emitted
+instruction does. The game tests build it into `<scratch>/testprog/` when you
+give them no game; by hand:
+
+```sh
+python3 agent/tests/testprog/build.py /path/to/out     # prints the listing; writes tp.elf, tp.sym, profile.json
+```
+
+and start it where a disc image would go (`pcsx2_launch {iso: "/path/to/out/tp.elf",
+profile: "/path/to/out/profile.json"}`, `LaunchConfig(iso=...)`). The emulator
+boots your BIOS, and the BIOS's own loader loads the ELF: **a BIOS is still
+required**, a disc is not.
+
+What it does, once per displayed field:
+
+| Piece | In the profile | What it gives a test |
+|---|---|---|
+| a main loop whose top is only ever reached by a jump | `tick.pc` (`loop_top`) | an exact tick: one pass = one frame |
+| a u32 incremented at the top of each pass | `memory.loop_counter` | "+1 per tick" |
+| a u32 incremented by a vertical-blank-start interrupt handler (installed through the BIOS kernel) | `memory.vsync_counter` | ticks against vsyncs; interrupt delivery |
+| a linear congruential generator, one step per pass | `memory.rng` | replay equality that means something; the word the tests flip to make a deliberate difference |
+| a checksum computed through two alternating entry points, and a read of EE timer 0 | `memory.mix`, `memory.timer` | sensitivity to **emulated timing**: with upstream block shapes the timer samples depend on when the code cache was last cleared (measured: a cache reset one pass earlier or later changes them), with the fork's canonical blocks they do not. This is what gives `test_restore.py` something to catch |
+| a display list of 16 colour bars and two bands whose colours follow `rng` and `loop_counter`, sent to the GS by DMA each pass | `memory.band_rng` | GS reads with changing content (640 x 224, NTSC, interlaced) |
+| a wait on the GS's vertical-blank flag | | one pass per field, without the kernel's help |
+
+What it cannot do, so what the test program does **not** prove:
+
+- **It never reads the controller.** On a PS2 the pad hangs off the I/O
+  processor; reaching it from the EE takes the BIOS's pad modules and an RPC
+  layer, far more than a test program should carry. So nothing here shows that
+  a pad input reaches a game on the tick you expect: the BIOS suite checks the
+  pad at the emulator's side (`test_bios.py`), and a real game checks the rest.
+  `pad.latency_ticks` cannot be measured on it.
+- **No sound, no disc access, no IOP work of its own, no VU or FPU code.** The
+  audio tap records silence at the right length; SPU2, CDVD, the vector units
+  and the IOP's side of a game are exercised only by a real game.
+- **Tiny code.** About ten compiled blocks: block-shape and code-cache effects
+  that need thousands of functions do not occur (the inline-probe check arms 3
+  probes here, 1,200 on a game).
+
+So the three game tests on the test program prove the toolkit's determinism
+machinery end to end on any machine with a BIOS, and a run on your own game
+remains the stronger test.
 
 ## Running them
 
@@ -72,9 +132,11 @@ environment (`agent/.venv/bin/python`, [SETUP.md](SETUP.md)) is the safe
 choice.
 
 ```sh
-# no emulator needed
+# no emulator needed (the four checks CI runs)
 python3 agent/tests/test_offline.py
 python3 agent/tests/test_sessions.py --scratch "${TMPDIR:-/tmp}/pcsx2-agent-sessions-test"   # must not exist yet
+python3 agent/tests/check_mcp_stdio.py
+python3 agent/tests/check_docs.py
 
 # emulator build + your own BIOS
 export PCSX2_AGENT_BIOS_DIR=/path/to/your/bios
@@ -84,13 +146,21 @@ python3 agent/tests/test_bios.py --scratch "$SCR"
 python3 agent/tests/test_mcp.py  --scratch "$SCR"
 python3 agent/tests/v1_smoke.py --full --scratch "$SCR"
 
-# your own game
+# the game tests on the fork's test program (same build and BIOS; nothing else needed)
+python3 agent/tests/test_game.py    --scratch "$SCR-game"
+python3 agent/tests/test_step.py    --scratch "$SCR-step"
+python3 agent/tests/test_restore.py --scratch "$SCR-restore"
+
+# the same three on your own game
 export PCSX2_AGENT_ISO=/path/to/your/game.iso
 export PCSX2_AGENT_PROFILE=/path/to/your/profile.json
-python3 agent/tests/test_game.py --scratch "$SCR" --probes 1200
-python3 agent/tests/test_step.py    --scratch "$SCR-step"    --state /path/to/state.p2s
-python3 agent/tests/test_restore.py --scratch "$SCR-restore" --state /path/to/state.p2s
+python3 agent/tests/test_game.py --scratch "$SCR-mygame" --probes 1200
+python3 agent/tests/test_step.py    --scratch "$SCR-mystep"    --state /path/to/state.p2s
+python3 agent/tests/test_restore.py --scratch "$SCR-myrestore" --state /path/to/state.p2s
 ```
+
+With `PCSX2_AGENT_ISO` or `PCSX2_AGENT_PROFILE` set, the game tests use your
+game; unset both (or pass neither option) for the test program.
 
 Useful options: `test_game.py --symbols FILE...` (symbol lists for the game;
 the symbols that carry a size are taken as function entries and become the
@@ -126,7 +196,8 @@ older than 3.14); `pip install -e 'agent/python[verify]'` adds `xxhash`.
 |---|---|
 | a change to the Python package, the MCP bridge or the docs list | `test_offline.py`, `test_sessions.py` |
 | a change to the DebugServer or the engine | the above + `v1_smoke.py --full`, `test_bios.py`, `test_mcp.py` |
-| a change that can move timing (recompiler hooks, save states, input, block shapes) or a merge of upstream PCSX2 ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)) | everything, including the three game tests with your own game |
+| a change that can move timing (recompiler hooks, save states, input, block shapes) or a merge of upstream PCSX2 ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)) | everything, including the three game tests: on the test program always, and on your own game when you have one (a commercial game exercises far more of the emulator: the IOP, sound, the disc, the pad) |
+| a change to the engine's C++ or its hooks, before it is merged | also start the `Agent engine build` workflow ([Continuous integration](#continuous-integration)): the only check with compilers other than Apple's clang |
 
 ## Reference results
 

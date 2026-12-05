@@ -343,3 +343,59 @@ A test that prints `SKIPPED` has proved nothing: supply its inputs.
   and the table in step 3.
 - If MCP tools changed, regenerate the tool list:
   `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md > agent/docs/MCP_TOOLS.md`.
+
+## CI on this fork
+
+The fork has two workflows of its own, both named `agent-*.yml` so that they
+never collide with an upstream file ([TESTS.md](TESTS.md#continuous-integration)
+says what they prove):
+
+| Workflow | Runs on | Does |
+|---|---|---|
+| `agent-ci.yml` | pushes and pull requests to `agent-debug` that touch `agent/`, `README.md`, `AGENTS.md` or the workflow | the emulator-free checks on Linux, macOS and Windows with Python 3.10 and 3.15 |
+| `agent-build.yml` | by hand, and Saturdays 05:17 UTC | compiles the emulator with the engine on Linux (clang) and Windows (MSVC through CMake) by calling upstream's reusable build workflows |
+
+Upstream's workflow files are left exactly as upstream wrote them (deleting or
+editing them would conflict on every merge). The ones that would start by
+themselves on a fork are **disabled through the GitHub API** instead; that
+state lives in the repository's settings on GitHub, not in git.
+
+| Upstream workflow | Trigger | On this fork | Why |
+|---|---|---|---|
+| `linux_build_matrix.yml`, `macos_build_matrix.yml`, `windows_build_matrix.yml` | every push to any branch, pull requests | **disabled** (2026-12-05) | they build every configuration (ten jobs) on each push and upload the packages; the first push of a fork branch started all three |
+| `cron_clean_caches.yml` | daily schedule | disable when GitHub lists it | deletes this repository's Actions caches on its own rule; `agent-build.yml` relies on the dependency caches |
+| `lint_gamedb.yml` | pushes that change `GameIndex.yaml` | disable when listed | would run on every upstream merge; the file is upstream's |
+| `check_pr_commits.yml`, `triage_pr.yml`, `windows_deps_dispatch.yml` | `pull_request_target` | disable when listed | they label, check or dispatch for upstream's review process; the last one would call another repository with a secret this fork does not have |
+| `release_cut_new.yml` | pushes to `master`, by hand | disable when listed | cuts releases; its jobs are guarded by `github.repository == 'PCSX2/pcsx2'`, but nothing here should be able to start it |
+| `cron_publish_flatpak.yml`, `cron_update_base_translation.yml`, `cron_update_controller_db.yml` | schedules | disable when listed | guarded the same way: every run would be an empty one |
+| `linux_build_qt.yml`, `windows_build_qt.yml`, `windows_deps_build.yml`, `macos_build.yml`, `linux_build_flatpak.yml` | `workflow_call` only | left enabled | they never start by themselves; `agent-build.yml` calls the first four |
+
+"Disable when GitHub lists it": the API only knows a workflow once GitHub has
+seen it start (or scheduled it), and on 2026-12-05 it listed just the three
+build matrices, which a push had started. The others are not on the list yet,
+so they could not be disabled; none of them can post to upstream or publish
+anything from a fork (their jobs are either guarded by the repository name or
+act on this repository only). After each push that could register more of
+them (the first push of `agent-debug` with Actions enabled, a push of
+`master`, an upstream merge that adds workflows, the first pull request), run:
+
+```sh
+agent/scripts/disable_upstream_workflows.sh OWNER/REPO            # shows what it would do
+agent/scripts/disable_upstream_workflows.sh OWNER/REPO --apply    # disables every upstream workflow that is active
+```
+
+It keeps `agent-*.yml` and the reusable build workflows, and refuses to run
+against upstream's repository. (Run on 2026-12-05 without `--apply`: it kept
+the two fork workflows and reported the three matrices as already disabled.)
+To undo one: `gh api -X PUT repos/OWNER/REPO/actions/workflows/<id>/enable`.
+
+Nothing in the fork's workflows can write to upstream: they have
+`permissions: contents: read`, use no secrets, and their jobs carry
+`if: github.repository != 'PCSX2/pcsx2'`, so even a pull request that carried
+these files to upstream would run nothing there.
+
+After an upstream merge, check that upstream did not change the inputs of the
+reusable workflows `agent-build.yml` calls (`jobName`, `artifactPrefixName`,
+`compiler`, `cmakeflags`, `buildAppImage`; `configuration`, `buildSystem`),
+then start `agent-build.yml` by hand: it is the only check that the engine
+still compiles with compilers other than Apple's clang.
