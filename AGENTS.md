@@ -1,3 +1,67 @@
+<!-- BEGIN agent-debug fork section (everything below the END marker is upstream PCSX2's file, unchanged) -->
+# Agent-debug fork: start here
+
+This repository is **PCSX2 plus an agent-debugging layer**: an in-emulator
+DebugServer / AgentDebug engine, a Python client (`pcsx2dbg`) and an MCP server
+(59 tools) that let an agent drive any PS2 game deterministically (exact
+stepping per main-loop tick, per-tick tables, probes without observer effect,
+frame stores with a divergence finder, exact GS and audio taps, exact save
+states and replay). It is an independent GPL-3 fork, not affiliated with the
+PCSX2 team. Nothing about any game is built in, and no BIOS or game is included.
+
+**Rules** (full text: [agent/docs/SAFETY.md](agent/docs/SAFETY.md))
+
+1. One emulator user at a time: take the run lock (the launcher and
+   `pcsx2_launch` do it); if it is held, wait or ask, never remove it.
+2. Launch hidden; show a window only when the human asks.
+3. Stop only sessions you started. Never pick a PID from a process list.
+4. Never touch the human's own emulator data, save slots or memory cards:
+   scratch data roots only.
+5. Never leave an emulator running: shut down what you launched.
+6. Never delete recordings or reference captures.
+7. Big data comes back as file paths plus summaries; do not pull it inline.
+8. The BIOS and games are the human's own, supplied by path; never download
+   them, never commit game data, dumps or disassembly.
+9. Clean-room projects: if your task is to write code for a project that must
+   stay free of GPL code, do not read this emulator's C++ source in the same
+   task; drive it through the MCP server or socket and read `agent/docs/` only
+   ([agent/docs/LEGAL.md](agent/docs/LEGAL.md)).
+
+**Quick start** (MCP; setup in [agent/docs/SETUP.md](agent/docs/SETUP.md))
+
+1. `pcsx2_launch {iso: "/path/to/game.iso", profile: "/path/to/profile.json"}`
+2. `pcsx2_run {until: {ticks: 600}}`
+3. `pcsx2_step_ticks {ticks: 1, pad: {buttons: 16384}, reads: "profile"}`
+4. `pcsx2_gs {action: "field", path: "now.png"}`
+5. `pcsx2_shutdown {all: true}`
+
+No profile for the game yet: [agent/docs/PROFILES.md](agent/docs/PROFILES.md).
+No emulator needed to check the toolkit: `python3 agent/tests/test_offline.py`.
+
+**Docs** (all under `agent/`)
+
+| Doc | Read this when |
+|---|---|
+| [agent/README.md](agent/README.md) | first: overview, quick start, what is where |
+| [agent/docs/BUILD.md](agent/docs/BUILD.md) | building on a fresh machine; which platforms are verified |
+| [agent/docs/SETUP.md](agent/docs/SETUP.md) | BIOS, game, environment variables, Python client, MCP registration |
+| [agent/docs/PROFILES.md](agent/docs/PROFILES.md) | starting on a new game: profile schema, finding the main-loop top and the rest |
+| [agent/docs/AGENT_GUIDE.md](agent/docs/AGENT_GUIDE.md) | driving the emulator: mental model, first session, which tool for what |
+| [agent/docs/SAFETY.md](agent/docs/SAFETY.md) | before starting, stopping or attaching to any emulator |
+| [agent/docs/RECIPES.md](agent/docs/RECIPES.md) | worked examples: stepping, tables, probes, divergence, GS, audio, checkpoints, cards, replay |
+| [agent/docs/MCP_TOOLS.md](agent/docs/MCP_TOOLS.md) | a tool's parameters |
+| [agent/docs/API.md](agent/docs/API.md), [agent/docs/PROTOCOL_V1.md](agent/docs/PROTOCOL_V1.md) | calling the socket protocol directly |
+| [agent/docs/DETERMINISM.md](agent/docs/DETERMINISM.md) | a replay is not exact |
+| [agent/docs/FORMATS.md](agent/docs/FORMATS.md) | reading files the tools wrote |
+| [agent/docs/TROUBLESHOOTING.md](agent/docs/TROUBLESHOOTING.md), [agent/docs/PERFORMANCE.md](agent/docs/PERFORMANCE.md) | something fails; planning long runs |
+| [agent/docs/TESTS.md](agent/docs/TESTS.md), [agent/docs/CONTRIBUTING.md](agent/docs/CONTRIBUTING.md) | changing this fork |
+| [agent/docs/IMPLEMENTATION.md](agent/docs/IMPLEMENTATION.md), [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md) | changing the engine; merging upstream PCSX2 |
+| [agent/docs/LEGAL.md](agent/docs/LEGAL.md) | licences, what is not included |
+
+When you edit the emulator's own code, upstream's guidelines below apply; keep
+changes to upstream files small and marked `agent-debug fork:`.
+<!-- END agent-debug fork section -->
+
 # Agent Guidelines for PCSX2
 
 A file for [guiding AI coding agents](https://agents.md/).

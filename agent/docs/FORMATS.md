@@ -1,0 +1,283 @@
+# File formats (the fork's own; all little-endian)
+
+Every file below is written by the emulator under the instance's write root
+(`PCSX2_AGENTDBG_ROOT`), or by the Python tools. Readers ship in
+`agent/python/pcsx2dbg/` (`pxfs.py`, `tables.py`, `audio.py`); they need no
+emulator. Hashes are **XXH3-64, seed 0**. Record checks are **zlib CRC-32**.
+The commands that write these files are in [API.md](API.md).
+
+Everything these files hold (memory, pictures, audio, save states) comes from
+the game that was running. Treat them like the game itself
+([LEGAL.md](LEGAL.md)).
+
+## 1. Frame store `pxfs/1` (`capture_start {dir}`)
+
+```
+<dir>/run.json                    manifest (written at start, rewritten by capture_stop)
+<dir>/index.bin                   64-byte header + one 64-byte record per frame
+<dir>/regions/<name>/index.bin    32-byte header + one 32-byte record per frame
+<dir>/regions/<name>/NNNNNN.dat   append-only chunks (<= 256 MiB) of sections
+<dir>/states/kf_NNNNNNNN.p2s      save state taken right after frame N's vsync
+<dir>/states/kf_NNNNNNNN.json     hashes and counters at that clean point
+<dir>/fields/index.bin + NNNNNN.dat   displayed field per frame (optional)
+<dir>/inputs.bin                  32-byte applied-pad record per frame
+```
+
+A frame is one vsync (one video field; 59.94 Hz for an NTSC game). Frame 0 is
+the first vsync after `capture_start`. Records are captured at the **start** of the vsync's
+processing (before the vblank interrupt is raised). Writes are ordered payload
+first, then region records, then the global record, so a crash leaves at most a
+truncated tail; readers count only frames whose records all exist.
+
+### run.json
+
+The manifest. Written at `capture_start` with `"final": false` and rewritten by
+`capture_stop` with `"final": true`. Keys: `format` (`"pxfs/1"`), `page_size`
+(4096), `emulator` {tag, hash, renderer, mtvu, save_version}, `trigger`
+(`"vsync"`), `keyframe_every`, `state_every`, `contents`, `codec`
+(`"xor+zstd"`, `"zstd"` or `"hash-only"`), `zstd_level`, `fields`,
+`start_vsync`, `start_unix_ms`, `tick_pc`, `regions` [{id, name, size, base,
+pages}], `caps` {max_frames, max_bytes, min_free_bytes}. Only when final:
+`frames`, `stop_reason`, `bytes`, `keyframes`, `states`, `fields_written`,
+`stall_ms` {p50, p90, p99, max, mean}, `queue_wait_ms_total`, `dropped`,
+`error`, `states_list` [{frame, path}].
+
+### index.bin
+
+Header (64 bytes):
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | char[8] | `PXFSIDX1` |
+| 8 | u32 | version (1) |
+| 12 | u32 | header size (64) |
+| 16 | u32 | record size (64) |
+| 20 | u32 | number of regions |
+| 24 | u32 | page size (4096) |
+| 28 | u32 | keyframe_every |
+| 32 | u32 | state_every |
+| 36 | u32 | flags: bit0 contents, bit1 XOR codec, bit2 fields |
+| 40 | u64 | start time (Unix ms) |
+| 48 | u32 | tick PC at start |
+
+Frame record (64 bytes):
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | u32 | frame |
+| 4 | u32 | vsync (agent counter, low 32 bits) |
+| 8 | u32 | tick |
+| 12 | u32 | flags: bit0 keyframe (all pages stored), bit1 state keyframe, bit2 field, bit3 external write before this frame, bit4 forced keyframe, bit6 hash only |
+| 16 | u64 | EE cycle |
+| 24 | u64 | IOP cycle |
+| 32 | u64 | root hash = XXH3 of the region hashes (u64 array, region-id order) |
+| 40 | u32 | frame of the last keyframe |
+| 44 | u32 | EE-thread stall for this frame (µs) |
+| 48 | u32 | queue wait (µs; non-zero = backpressure) |
+| 52 | u32 | dirty pages (all regions) |
+| 56 | u32 | bytes written for this frame |
+| 60 | u32 | CRC-32 of bytes 0..59 |
+
+### regions/<name>/index.bin
+
+Header (32 bytes): `PXRGIDX1`, u32 region id, u32 size, u32 base address,
+u32 pages, u32 record size (32), u32 reserved.
+
+Record (32 bytes): u32 frame; u16 codec (0 none/hash-only, 1 zstd of raw pages,
+2 zstd of pages XORed with their previous contents); u16 flags (bit0 keyframe,
+bit1 unchanged: no section); u32 chunk; u32 length; u64 offset; u64 region hash
+(XXH3 of the region's whole page-hash vector).
+
+### Section (at `offset` in `NNNNNN.dat`)
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | char[4] | `PXSC` |
+| 4 | u32 | frame |
+| 8 | u32 | n pages |
+| 12 | u32 | raw length (n × 4096, 0 when hash-only) |
+| 16 | u32 | compressed length |
+| 20 | u32 | region id |
+| 24 | u32 | bit0 keyframe; bits 8..15 codec |
+| 28 | u32 | reserved |
+| 32 | u32[n] | page indices (deltas only; keyframes store all pages 0..n-1) |
+| .. | u64[n] | new page hashes |
+| .. | bytes | zstd frame of n pages |
+
+Reconstruction of region R at frame F: decompress the latest keyframe K ≤ F,
+then for K+1..F apply each delta (codec 2: XOR the page; codec 1: replace it).
+The page-hash vector at F is the keyframe's vector updated by each delta's
+hashes, so hash-only stores still diverge down to pages.
+
+Regions (id, name, size, base): 0 `ee_ram` 32 MiB 0x00000000; 1 `ee_scratch`
+16 KiB 0x70000000; 2 `ee_hw` 64 KiB 0x10000000; 3 `gs_priv` 8 KiB 0x12000000;
+4 `vu0_code` 4 KiB; 5 `vu0_data` 4 KiB; 6 `vu1_code` 16 KiB; 7 `vu1_data`
+16 KiB; 8 `iop_ram` 2 MiB; 9 `iop_hw` 64 KiB 0x1F800000; 10 `spu2_regs` 64 KiB
+0x1F900000; 11 `spu2_ram` 2 MiB; 12 `cpu_ee` 4 KiB; 13 `cpu_iop` 4 KiB.
+
+### states/kf_NNNNNNNN.{p2s,json}
+
+The `.p2s` is a normal save state of this build (zip, zstd level 1 entries, no
+screenshot), taken at the clean point right after frame N's vsync processing,
+so `restore_frame` replays frames N+1.. from it. It contains the fork's
+`AgentDebugExact.bin` entry ([DETERMINISM.md](DETERMINISM.md); version 2 also
+carries the pad input, version 3 the memory cards' seat; layout in
+[IMPLEMENTATION.md](IMPLEMENTATION.md)). The pad applied at frame N is also
+record N of `inputs.bin`; `restore_frame` sets it after loading. The `.json`
+holds `frame`, `vsync`, `tick`, `pc`, `ee_cycle`, `iop_cycle`, `region_hashes`,
+`root_hash` at that clean point (used to verify a restore to exactly frame N)
+and `save_version`. Like every save state, the `.p2s` loads only in an emulator
+with the same save version.
+
+### fields/
+
+Header (64 bytes): `PXFLDIX1`, u32 version (1), u32 record size (128).
+Record (128 bytes):
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | u32 | frame |
+| 4 | u32 | vsync |
+| 8 | u32 | tick |
+| 12 | u32 | circuit (1 or 2) |
+| 16 | u16, u16 | width, height |
+| 20 | u16 | PSM (0 CT32, 1 CT24, 2 CT16, 10 CT16S) |
+| 22 | u16 | circuit |
+| 24 | u64[8] | PMODE, SMODE1, SMODE2, DISPFB1, DISPLAY1, DISPFB2, DISPLAY2, BGCOLOR (as the EE wrote them) |
+| 88 | u32 | chunk |
+| 92 | u32 | length |
+| 96 | u64 | offset |
+| 104 | u64 | XXH3 of the raw RGBA |
+| 112 | u32 | raw length |
+
+Payload: zstd of width × height RGBA8 (bytes R, G, B, A). Alpha: the stored
+value for CT32, 0xFF for CT24, 0x80 or 0 for CT16. The rectangle is the CRTC
+read rectangle: DISPFB (FBP, FBW, PSM, DBX, DBY) with width (DW+1)/(MAGH+1) and
+height (DH+1)/(MAGV+1), halved when interlaced in field mode. One record per
+enabled circuit.
+
+### inputs.bin (also the `input_log` file)
+
+32-byte records: u32 vsync; u32 tick; u16 buttons (libpad mask, 1 = pressed:
+SELECT 0x1, L3 0x2, R3 0x4, START 0x8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT
+0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000,
+CROSS 0x4000, SQUARE 0x8000); u8 lx, ly, rx, ry; u8 port; u8 source (0 host, 1
+v1 pad_set/pad_press, 2 timeline, 3 replay); card events (since 0.5.0): u8
+flags (bit 0 = a `card_reseat` began at this vsync), u8 its port, u8 its slot,
+u8 the cards out in the coming frame (bit port * 4 + slot, any eject), u16 its
+frames; 6 reserved bytes; u32 frame (0xFFFFFFFF outside a capture). It is the
+pad state actually applied at that vsync.
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | u32 | vsync |
+| 4 | u32 | tick |
+| 8 | u16 | buttons |
+| 10 | u8 × 4 | lx, ly, rx, ry |
+| 14 | u8 | port |
+| 15 | u8 | source |
+| 16 | u8 | card flags |
+| 17 | u8 | re-seat port |
+| 18 | u8 | re-seat slot |
+| 19 | u8 | cards out in the coming frame |
+| 20 | u16 | re-seat frames |
+| 22 | u8[6] | reserved |
+| 28 | u32 | frame |
+
+## 2. Watch tables (`table_add`)
+
+`<path>`: 256-byte header, then fixed-size rows. `<path>.json`: the schema.
+
+Header: `PXTBL001`; u32 version (1); u32 row size; u32 spans; u32 schema length;
+u32 trigger (0 vsync, 1 probe PC); u32 every; u64 created (Unix ms); u32
+trigger PC; u32 CPU (0 EE, 1 IOP); u64 row count (at offset 48, written when the
+table is removed).
+
+Row: u32 seq; u32 vsync; u32 tick; u32 flags; u64 EE cycle; then each span's
+bytes in declaration order; padded to 8 bytes. The schema lists `spans`
+[{name, src, addr, len, offset}] so `numpy.memmap(path, dtype, offset=256)`
+gives every column (`Table.numpy()` builds the dtype).
+
+## 3. Memwatch records (`memwatch_add {path}`, 96 bytes)
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | u32 | seq |
+| 4 | u32 | vsync |
+| 8 | u32 | tick |
+| 12 | u16 | watch id |
+| 14 | u8 | access size |
+| 15 | u8 | bit0 store, bit1 old valid, bit2 new valid, bit3 partial (LWL/SWR-type), bit4 in a delay slot |
+| 16 | u64 | EE cycle |
+| 24 | u32 | PC of the memory instruction |
+| 28 | u32 | RA |
+| 32 | u32 | effective address |
+| 36 | u32 | SP |
+| 40 | u8[16] | old value (memory before the access) |
+| 56 | u8[16] | new value (stores: the source register) |
+| 72 | u32 | capture frame (0xFFFFFFFF outside a capture) |
+
+## 4. Call traces (`probe_add {action:"log", path}`, 64 bytes)
+
+u32 seq; u32 vsync; u32 tick; u32 CPU; u64 cycle (at the start of the
+containing block for inline probes); u32 PC; u32 RA; u32 SP; u32 a0..a3; u32 v0;
+u32 probe id; u32 reserved.
+
+## 5. Audio (`audio_tap`)
+
+`<path>`: RIFF WAV, PCM s16, 2 channels, 48,000 Hz, exactly as the SPU2 mixed
+each sample (after master volume, before the host's DC filter and time
+stretching). Sample 0 is at the first mark.
+
+`<path>.marks`: 32-byte header (`PXAUDMK1`, u32 version, u32 record size, u64
+IOP cycle of sample 0 at offset 16, u32 rate at 24), then one 32-byte record per
+vsync: u32 vsync; u32 tick; u64 EE cycle; u64 IOP cycle; u64 sample index
+(samples written before this vsync). The SPU2 makes one sample per 768 IOP
+cycles, 800.8 per NTSC field (59.94 Hz).
+
+## 6. Fixed register blocks (`cpu_ee`, `cpu_iop`; table sources `regs_ee`, `regs_iop`)
+
+`cpu_ee` (4096 bytes): 0x000 GPR[32] × 16 bytes (128-bit, low word first);
+0x200 HI (16); 0x210 LO (16); 0x220 COP0[32] × 4 (index 9 = Count, 12 = Status,
+14 = EPC); 0x2A0 SA; 0x2A4 PC; 0x2A8 in-delay-slot flag; 0x2B0 FPR[32] × 4;
+0x330 FCR0; 0x334 FCR31; 0x338 FPU ACC; 0x33C ACC flag; 0x340 VU0 VF[32] × 16
+(x, y, z, w floats); 0x540 VU0 VI[32] × 4; 0x5C0 VU0 ACC (16); 0x5D0 Q; 0x5D4 P;
+the rest zero.
+
+`cpu_iop` (4096 bytes): 0x000 GPR r0..r31, HI, LO (34 × 4); 0x088 PC; 0x090
+COP0[32] × 4; 0x110 GTE data[32] × 4; 0x190 GTE control[32] × 4; the rest zero.
+
+## 7. Symbol files (`symbols_load`)
+
+nocash `.sym`: `0012abcd name` or `0012abcd name,size` (size in hex). Also read:
+assignment lists as splitters and linkers write them (splat `symbol_addrs`:
+`name = 0xADDR; // size:0x..`) and CSV with `vram` (or `address`) and `name`
+columns (optional `size_bytes`). A symbol file holds names and addresses only.
+
+`pcsx2dbg.symbols.convert(sources, out)` (command line: `python3 -m
+pcsx2dbg.symbols --out OUT.sym SOURCE...`) merges a project's own symbol lists
+in any of these formats into one nocash file. Sources are merged lowest
+priority first: a later file's name wins at the same address. One output file
+is one symbol set; for code that is loaded at run time, write one set per
+module and load each with a `when` condition ([API.md](API.md), "Symbols").
+
+## 8. Per-game profile (`pcsx2-agent-profile/1`)
+
+A JSON file a project writes to tell the tools about one game; the emulator
+never reads it. Read by `pcsx2dbg.profile.Profile.load(path)`, the MCP tool
+`pcsx2_profile`, `pcsx2_launch {profile}`, the game tests' `--profile` and the
+variable `PCSX2_AGENT_PROFILE`. The meaning of each value and how to find it
+for a game are in [PROFILES.md](PROFILES.md); an example with made-up values is
+`agent/profiles/example.json`.
+
+| Key | Required | Value |
+|---|---|---|
+| `schema` | yes | `"pcsx2-agent-profile/1"` |
+| `name`, `serial` | no | free text, informational |
+| `tick` | yes | {`pc` (the tick PC, 4-byte aligned), `cpu` ee\|iop} |
+| `memory` | no | {name: {`addr`, `len` (default 4; 1 to 1 MiB), `space` ee\|iop\|spu2\|gs (default ee), `note`}}: named ranges. `loop_counter`, `vsync_counter`, `pad` and `rng` have documented meanings; any other name is allowed |
+| `pad` | no | {`port`, `latency_ticks`, `memory` (a name from `memory`)} |
+| `symbols` | no | [{`path`, `tag` (default: the file name without its suffix), `base`, `cpu`, `format`, `when` {addr, value, size}}]: symbol sets to load (`symbols_load` parameters); relative paths resolve against the profile's folder |
+| `extra` | no | the project's own keys; the tools ignore them |
+
+Addresses are JSON numbers or `"0x..."` strings.

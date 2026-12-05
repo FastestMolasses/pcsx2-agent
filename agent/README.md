@@ -1,0 +1,123 @@
+# PCSX2 agent-debug fork
+
+A fork of [PCSX2](https://github.com/PCSX2/pcsx2) (the PlayStation 2 emulator)
+with a debugging layer built for AI coding agents and scripts. It lets a program
+drive any PS2 game deterministically and observe it without disturbing it:
+
+- **Exact run control**: run to a vsync, to the Nth pass of the game's main
+  loop (a "tick"), or to a PC, in one request; step one tick at a time with pad
+  input and memory reads in the same request.
+- **Observation without observer effect**: inline count/log probes, per-tick
+  watch tables, logging memory watches, an emulated-time audio tap, exact GS
+  reads (displayed field, VRAM, GS dumps).
+- **Frame stores**: every frame's memory (delta-compressed), hashes and inputs,
+  queried offline: read, diff, value history, "first frame where", and a
+  divergence finder between two runs.
+- **Exact states and replay**: save states and in-memory checkpoints that
+  replay tick for tick; rewind to any recorded frame, verified by hashes.
+- **Safe multi-agent operation**: hidden instances on scratch data, a run lock,
+  a lease that ends orphaned emulators, owner records so an agent stops only
+  what it started.
+
+Three ways in: an **MCP server** (59 tools), a **Python package** (`pcsx2dbg`),
+or the **socket protocol** itself (newline-delimited JSON over TCP on
+127.0.0.1).
+
+Nothing about any game is built in. You supply your own BIOS, your own disc
+image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md).
+
+## Status
+
+Built and run on **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**.
+Linux and Windows code paths exist in the launcher but are unverified; a native
+arm64 build was not attempted. Details: [docs/BUILD.md](docs/BUILD.md).
+
+## Quick start
+
+From the repository root (commands and what was verified: [docs/BUILD.md](docs/BUILD.md),
+[docs/SETUP.md](docs/SETUP.md)):
+
+```sh
+# 1. build the emulator (macOS: dependencies first, see docs/BUILD.md)
+# 2. install the Python client
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e agent/python
+# 3. check the toolkit without an emulator (a few seconds)
+python3 agent/tests/test_offline.py
+# 4. point it at your own BIOS dump and register the MCP server
+export PCSX2_AGENT_BIOS_DIR=/path/to/your/bios-folder
+claude mcp add pcsx2-agent -- python3 "$PWD/agent/mcp-server/pcsx2_agent_mcp.py"
+```
+
+Then, as an agent (MCP), five calls:
+
+1. `pcsx2_launch {iso: "/path/to/your/game.iso", profile: "/path/to/profile.json"}`
+2. `pcsx2_run {until: {ticks: 600}}`
+3. `pcsx2_step_ticks {ticks: 1, pad: {buttons: 16384}, reads: "profile"}`
+4. `pcsx2_gs {action: "field", path: "now.png"}`
+5. `pcsx2_shutdown {all: true}`
+
+No profile yet? Launch without one and follow [docs/PROFILES.md](docs/PROFILES.md)
+to find the game's main-loop top; `pcsx2_tick {pc}` sets it by hand.
+
+The same in Python:
+
+```python
+from pcsx2dbg.launcher import Session, LaunchConfig
+from pcsx2dbg.profile import Profile
+
+prof = Profile.load("/path/to/profile.json")
+with Session() as s:                                   # takes the run lock
+    inst = s.launch("a", LaunchConfig(iso="/path/to/your/game.iso", unlimited=True))
+    c = inst.client()
+    c.wait_vm(120)
+    prof.apply(c, inst.root)                           # tick PC + symbols
+    c.call("run", until={"ticks": 600})
+    r = c.call("step_ticks", ticks=1, pad={"buttons": 0x4000}, reads=prof.reads())
+# instances shut down, lock released
+```
+
+## What is where
+
+| Path | What |
+|---|---|
+| `mcp-server/pcsx2_agent_mcp.py` | MCP server (stdio, standard library only): 59 tools, server instructions, the docs as resources `pcsx2://docs/...` |
+| `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `tables`, `audio` |
+| `profiles/example.json` | an example profile with made-up values |
+| `mcp.example.json` | an example `.mcp.json` |
+| `tests/` | `test_offline.py`, `test_sessions.py` (no emulator); `test_bios.py`, `test_mcp.py`, `v1_smoke.py` (your BIOS); `test_game.py`, `test_step.py`, `test_restore.py` (your game + profile) |
+| `scripts/` | `build_deps_macos_x64.sh`, `sign_app.sh` |
+| `../pcsx2/DebugTools/Agent*.cpp`, `DebugServer.*` | the in-emulator engine (GPL-3.0+) |
+
+## Documentation
+
+| Doc | Read this when |
+|---|---|
+| [docs/BUILD.md](docs/BUILD.md) | you need to build the emulator on a fresh machine |
+| [docs/SETUP.md](docs/SETUP.md) | you need to supply a BIOS and a game, set the environment, install the client or register the MCP server |
+| [docs/PROFILES.md](docs/PROFILES.md) | you start on a new game: the profile schema and how to find each value |
+| [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md) | you are an agent about to drive the emulator: mental model, first session, which tool for what |
+| [docs/SAFETY.md](docs/SAFETY.md) | before you start, stop or attach to any emulator |
+| [docs/RECIPES.md](docs/RECIPES.md) | you want a worked example: stepping, tables, probes, divergence, GS, audio, checkpoints, cards, recording and replay |
+| [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md) | you need a tool's parameters (generated from the server) |
+| [docs/API.md](docs/API.md) | you call the socket protocol (v2 commands) directly |
+| [docs/PROTOCOL_V1.md](docs/PROTOCOL_V1.md) | you use the v1 debugger commands (registers, breakpoints, memchecks) |
+| [docs/DETERMINISM.md](docs/DETERMINISM.md) | a replay is not exact, or you need to know what "exact" covers |
+| [docs/FORMATS.md](docs/FORMATS.md) | you read a file the tools wrote (frame store, table, input log, audio marks, profile) |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | you plan a long capture or a tight loop |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | something fails |
+| [docs/TESTS.md](docs/TESTS.md) | you changed something and need to know which test proves it |
+| [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) | you change the engine or its hooks in the emulator |
+| [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md) | you merge a newer upstream PCSX2 into this fork |
+| [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | you want to send a change |
+| [docs/LEGAL.md](docs/LEGAL.md) | licences, what is and is not included, the clean-room advisory |
+| [docs/ROADMAP.md](docs/ROADMAP.md), [docs/CHANGELOG.md](docs/CHANGELOG.md) | known gaps; history |
+
+## Licence
+
+The emulator, including the engine in `pcsx2/DebugTools/`, is GPL-3.0+ (see
+`../COPYING.GPLv3`). The files in this `agent/` folder (Python client, MCP
+server, tests, docs, file formats) are MIT, except
+`scripts/build_deps_macos_x64.sh` (GPL-3.0+, it wraps an upstream script). This
+is an independent fork: not affiliated with or endorsed by the PCSX2 team. Full
+text: [docs/LEGAL.md](docs/LEGAL.md).
