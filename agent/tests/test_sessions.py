@@ -44,6 +44,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PY = HERE.parent / "python"
 sys.path.insert(0, str(PY))
+IS_WIN = os.name == "nt"
+_detached: list[subprocess.Popen] = []
 
 FAKE_EMULATOR = r'''
 import json, os, socket, sys, time
@@ -79,6 +81,17 @@ def start_fake(root: Path) -> tuple[int, int]:
     script = root / "fake_emulator.py"
     if not script.exists():
         script.write_text(FAKE_EMULATOR)
+    if IS_WIN:
+        # No shell to background it and no process sessions: a detached process in
+        # its own group.  It stays this process's child by PID only (Windows does
+        # not end children with their parent).  The PID it prints is its own, which
+        # in a virtual environment is not Popen's (python.exe there is a launcher).
+        p = subprocess.Popen([sys.executable, str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             text=True, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        pid, port = (int(x) for x in p.stdout.readline().split())
+        p.stdout.close()
+        _detached.append(p)      # keep the handle: no "still running" warning, no wait
+        return pid, port
     p = subprocess.Popen(["/bin/sh", "-c", 'exec 0</dev/null; "$0" "$1" &', sys.executable, str(script)],
                          stdout=subprocess.PIPE, text=True, start_new_session=True)
     pid, port = (int(x) for x in p.stdout.readline().split())
@@ -266,12 +279,15 @@ def main() -> int:
         T.ok("an old-style rmdir cannot remove A's owned lock", r.get("rmdir", "").startswith("failed"), r)
         T.ok("the lock is still A's", sessions.describe_lock(lock).get("owner", {}).get("pid") == A.info["pid"])
 
-        r = A.cmd("fork-close")
-        T.ok("a forked child cannot close A's session (OwnershipError)", r.get("child_exit") == 3, r)
-        T.ok("A's emulator is still alive after the forked child's attempt", sessions.proc_alive(*fakes[0]))
+        if hasattr(os, "fork"):
+            r = A.cmd("fork-close")
+            T.ok("a forked child cannot close A's session (OwnershipError)", r.get("child_exit") == 3, r)
+            T.ok("A's emulator is still alive after the forked child's attempt", sessions.proc_alive(*fakes[0]))
+        else:
+            print("  (no os.fork on this system: the two forked-child checks do not apply)")
 
         # an Instance whose recorded PID is not the process serving its port
-        sp = subprocess.Popen(["sleep", "60"])
+        sp = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         own_start = sessions.proc_start(sp.pid)
         bogus = Instance("bogus", A.info["port"], sp.pid, tmp, LaunchConfig(), 28011, start=own_start)
         res = bogus.shutdown(timeout=1)

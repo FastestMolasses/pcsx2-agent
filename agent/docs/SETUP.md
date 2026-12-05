@@ -65,7 +65,8 @@ environment (`. agent/.venv/bin/activate`) so that `python3` is that one.
 Dependencies: none on Python 3.14+. Older Pythons get `zstandard` (frame stores
 are zstd-compressed). Optional extras: `pip install -e 'agent/python[numpy]'`
 (watch tables as arrays), `[verify]` (`xxhash`, re-checking stored page hashes; the system's libxxhash is used when the package is absent),
-`[windows]` (`psutil`, required on Windows).
+On Windows the package also pulls `psutil` (the process ownership checks have
+no `ps` there); the `[windows]` extra of earlier instructions still works.
 
 The MCP server and the tests also run straight from a checkout without
 installing anything (they add `agent/python` to the import path themselves),
@@ -262,8 +263,11 @@ The launcher has code paths for both; nobody has run them.
 
   Without it a hidden launch is refused with a message saying so;
   `visible=True` shows the window instead (only when the human asked for it).
-- **Windows**: `pip install psutil` (process ownership checks have no `ps`
-  there). The window is started hidden. PINE listens on TCP there, so
+- **Windows**: `pip install -e agent/python` brings `psutil` (process
+  ownership checks have no `ps` there); running from a checkout without
+  installing needs `pip install psutil`. The emulator-free tests pass there
+  in CI ([TESTS.md](TESTS.md#continuous-integration)); launching an emulator
+  does not run in CI. The window is started hidden. PINE listens on TCP there, so
   `pine_socket` is reported as none.
 - Both: the "outside `~/Documents`" rule is macOS-only. If you try either
   system, open an issue on this fork's repository (not upstream's) saying what

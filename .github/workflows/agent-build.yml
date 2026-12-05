@@ -1,0 +1,85 @@
+# agent-debug fork: this fork's own build check (not an upstream file).
+# Compiles the emulator, with the fork's engine in it, on Linux and on Windows
+# by calling upstream's reusable build workflows unchanged. Compile only: the
+# emulator is never started here, and no BIOS or game is downloaded or used.
+# Started by hand (Actions > Agent engine build > Run workflow) and once a week.
+# See agent/docs/TESTS.md, "Continuous integration".
+name: Agent engine build
+
+on:
+  workflow_dispatch:
+    inputs:
+      linux:
+        description: "Linux x86_64, clang (upstream's Linux job)"
+        type: boolean
+        default: true
+      windows:
+        description: "Windows x86_64, MSVC through CMake (upstream's CMake job)"
+        type: boolean
+        default: true
+      linux_gcc:
+        description: "Linux x86_64, GCC (not an upstream configuration)"
+        type: boolean
+        default: false
+      macos:
+        description: "macOS x86_64 (upstream's macOS job; already built by hand, see agent/docs/BUILD.md)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 5 * * 6"   # Saturdays 05:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: "Linux"
+    if: github.repository != 'PCSX2/pcsx2' && (github.event_name != 'workflow_dispatch' || inputs.linux)
+    uses: ./.github/workflows/linux_build_qt.yml
+    with:
+      jobName: "Linux x86_64 clang: the engine compiles"
+      artifactPrefixName: "pcsx2-agent-linux-x64-clang"
+      compiler: clang
+      cmakeflags: ""
+      buildAppImage: false     # nothing is packaged or uploaded
+
+  linux_gcc:
+    name: "Linux GCC"
+    if: github.repository != 'PCSX2/pcsx2' && github.event_name == 'workflow_dispatch' && inputs.linux_gcc
+    uses: ./.github/workflows/linux_build_qt.yml
+    with:
+      jobName: "Linux x86_64 GCC: the engine compiles"
+      artifactPrefixName: "pcsx2-agent-linux-x64-gcc"
+      compiler: gcc
+      # upstream's job names clang-17 and lld; later -D options win
+      cmakeflags: "-DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 -DCMAKE_EXE_LINKER_FLAGS_INIT= -DCMAKE_MODULE_LINKER_FLAGS_INIT="
+      buildAppImage: false
+
+  windows_deps:
+    name: "Windows dependencies"
+    if: github.repository != 'PCSX2/pcsx2' && (github.event_name != 'workflow_dispatch' || inputs.windows)
+    uses: ./.github/workflows/windows_deps_build.yml
+
+  windows:
+    name: "Windows"
+    needs: windows_deps
+    if: github.repository != 'PCSX2/pcsx2'
+    uses: ./.github/workflows/windows_build_qt.yml
+    with:
+      jobName: "Windows x86_64 MSVC (CMake): the engine compiles"
+      artifactPrefixName: "pcsx2-agent-windows-x64-cmake-msvc"
+      configuration: CMake
+      buildSystem: cmake
+
+  macos:
+    name: "macOS"
+    if: github.repository != 'PCSX2/pcsx2' && github.event_name == 'workflow_dispatch' && inputs.macos
+    uses: ./.github/workflows/macos_build.yml
+    with:
+      jobName: "macOS x86_64: the engine compiles"
+      artifactPrefixName: "pcsx2-agent-macos-x64"
+      sign_and_notarize: false

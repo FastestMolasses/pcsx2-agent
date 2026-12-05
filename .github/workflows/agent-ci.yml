@@ -1,0 +1,130 @@
+# agent-debug fork: this fork's own continuous integration (not an upstream file).
+# The emulator-free checks of the agent layer on Linux, macOS and Windows with
+# the oldest and the newest supported Python. No emulator, no BIOS and no game
+# is built, downloaded or run here. See agent/docs/TESTS.md, "Continuous integration".
+name: Agent CI
+
+on:
+  push:
+    branches:
+      - agent-debug
+      - ci-and-testprog
+    paths:
+      - "agent/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "pcsx2/DebugTools/AgentPathGuard.h"
+      - "tests/ctest/core/agent_path_tests.cpp"
+      - ".github/workflows/agent-ci.yml"
+  pull_request:
+    branches:
+      - agent-debug
+    paths:
+      - "agent/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "pcsx2/DebugTools/AgentPathGuard.h"
+      - "tests/ctest/core/agent_path_tests.cpp"
+      - ".github/workflows/agent-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    name: "${{ matrix.os }} / Python ${{ matrix.python }}"
+    if: github.repository != 'PCSX2/pcsx2'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.15"]   # the oldest supported and the current stable release
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Checkout (agent layer and top-level docs only)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            agent
+            .github/workflows
+            pcsx2/DebugTools
+            tests/ctest/core
+            3rdparty/googletest
+
+      - name: Python ${{ matrix.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Byte-compile every Python file (warnings are errors)
+        run: python -W error -m compileall -q -f agent/python agent/mcp-server agent/tests
+
+      - name: Tests straight from the checkout (the client not installed)
+        run: |
+          # Windows has no `ps`: the ownership checks need psutil there, even from a checkout.
+          if [ "$RUNNER_OS" = "Windows" ]; then python -m pip install --disable-pip-version-check psutil; fi
+          python agent/tests/test_offline.py --scratch "$RUNNER_TEMP/offline-checkout"
+          python agent/tests/check_mcp_stdio.py
+
+      - name: Install the client into a virtual environment
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            VPY="$RUNNER_TEMP/venv/Scripts/python.exe"
+          else
+            VPY="$RUNNER_TEMP/venv/bin/python"
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+          # one command on every system: on Windows the package itself asks for psutil
+          "$VPY" -m pip install --disable-pip-version-check -e agent/python
+          "$VPY" -c "import pcsx2dbg, sys; print('pcsx2dbg', pcsx2dbg.__version__, 'on Python', sys.version.split()[0], sys.platform)"
+
+      - name: test_offline.py
+        if: ${{ !cancelled() && env.VPY != '' }}
+        run: '"$VPY" agent/tests/test_offline.py --scratch "$RUNNER_TEMP/offline"'
+
+      - name: test_sessions.py
+        if: ${{ !cancelled() && env.VPY != '' }}
+        run: '"$VPY" agent/tests/test_sessions.py --scratch "$RUNNER_TEMP/sessions"'
+
+      - name: MCP server stdio handshake (initialize, tools/list)
+        if: ${{ !cancelled() && env.VPY != '' }}
+        run: '"$VPY" agent/tests/check_mcp_stdio.py'
+
+      - name: Docs link check
+        if: ${{ !cancelled() && env.VPY != '' }}
+        run: '"$VPY" agent/tests/check_docs.py'
+
+      - name: The emulator tests skip cleanly without an emulator
+        if: ${{ !cancelled() && env.VPY != '' }}
+        run: |
+          for t in test_bios test_mcp test_game test_step test_restore; do
+            "$VPY" "agent/tests/$t.py" --scratch "$RUNNER_TEMP/skip-$t" | tee "$RUNNER_TEMP/$t.out"
+            grep -q "^SKIPPED:" "$RUNNER_TEMP/$t.out"
+          done
+
+      # The write-root guard's path rules are plain C++ with a unit test of their own
+      # (also part of upstream's unit-test target in the full build): compile and run
+      # it with this system's C++ compiler, so the Windows rules run on Windows.
+      - name: Engine unit test that needs no emulator build (agent_path_tests)
+        if: ${{ !cancelled() }}
+        run: |
+          CXX="$(command -v c++ || command -v g++ || command -v clang++ || true)"
+          if [ -z "$CXX" ]; then echo "::warning::no C++ compiler on this runner: agent_path_tests not run"; exit 0; fi
+          G=3rdparty/googletest/googletest
+          "$CXX" -std=c++20 -I pcsx2 -I "$G/include" -I "$G" tests/ctest/core/agent_path_tests.cpp \
+            "$G/src/gtest-all.cc" "$G/src/gtest_main.cc" -pthread -o "$RUNNER_TEMP/agent_path_tests"
+          "$RUNNER_TEMP/agent_path_tests"

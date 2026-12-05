@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 PCSX2 agent-debug fork contributors
 # SPDX-License-Identifier: MIT
-"""step_ticks exactness and speed on the game (needs the user's disc image and a
-game state saved by this fork).
+"""step_ticks exactness and speed on a game: the fork's own test program when no
+--iso / --profile is given (agent/tests/testprog/build.py; the state is then made
+here), else the user's disc image and a game state saved by this fork.
 
 Each run launches a fresh hidden instance from the same state (StartPaused,
 software renderer, unlimited), aligns to the tick PC exactly like a tick-stepping
@@ -43,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from pcsx2dbg.launcher import DEFAULT_LOCK, LaunchConfig, Session, sources_fingerprint  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_bios import Checks, crash_reports, env_path, game_inputs, skip  # noqa: E402
+from test_bios import Checks, crash_reports, env_path, game_inputs, make_state, skip  # noqa: E402
 
 
 def pad_at(i: int) -> tuple[int, int, int]:
@@ -245,7 +246,10 @@ def main() -> int:
     ap.add_argument("--mtvu", choices=["ini", "on", "off"], default="ini")
     ap.add_argument("--report", type=Path)
     a = ap.parse_args()
+    own_game = bool(a.iso or a.profile)
     prof, why = game_inputs(a)
+    if not why and not own_game and not a.state:
+        a.state = make_state(a, prof, "test_step")       # the test program: make the state here
     if not why and not (a.state and a.state.is_file()):
         why = "no save state: pass --state, a state of that game saved by this fork (pcsx2_state save)"
     if why:
@@ -304,7 +308,9 @@ def main() -> int:
             T.ok("every tick executed (ee_cycle advanced) and stopped on the tick",
                  first["executed_every_tick"] and all(x[0] == "tick" for x in first["records"]))
             vary = len({x[6] for x in first["records"]})
-            T.ok("the pad script changes the game (distinct ee_ram hashes)", vary > a.ticks // 2, vary)
+            T.ok("the pad script changes the game (distinct ee_ram hashes)" if prof["reads_pad"] else
+                 "the game's memory changes from tick to tick (distinct ee_ram hashes; this game ignores the pad)",
+                 vary > a.ticks // 2, vary)
             if len(set(step_d)) != 1 or not set(leg_d) <= set(step_d):
                 recs = [r["records"] for r in runs.values()]
                 for i in range(a.ticks):
@@ -320,15 +326,21 @@ def main() -> int:
             samplers = [m["addr"] for n, m in P.memory.items() if n != "loop_counter" and m["space"] == "ee"][:2]
             while len(samplers) < 2:
                 samplers.append(P.addr("loop_counter") + 4 * (len(samplers) + 1))
+            # One instance, the two patterns in alternating chunks: a change in host
+            # load during the measurement then hits both alike (on a game whose
+            # ticks are cheap, such as the test program, two separate instances
+            # measured the machine's load rather than the patterns).
             run = Run(sess, "speed1", a, prof)
             pine = Pine(run.inst.pine_socket)
-            today = speed_today(run, a.speed_ticks, prof, pine, samplers)
+            rounds, chunk = 6, max(1, a.speed_ticks // 6)
+            t_today = t_step = 0.0
+            for _ in range(rounds):
+                t_today += chunk / speed_today(run, chunk, prof, pine, samplers)
+                t_step += chunk / speed_step(run, chunk, prof, samplers)
             pine.close()
-            sess.shutdown("speed1")
-            run = Run(sess, "speed2", a, prof)
-            step = speed_step(run, a.speed_ticks, prof, samplers)
+            today, step = rounds * chunk / t_today, rounds * chunk / t_step
             bare = speed_bare(run, a.speed_ticks)
-            sess.shutdown("speed2")
+            sess.shutdown("speed1")
             T.metric("ticks_per_s_today_pattern", round(today, 1))
             T.metric("ticks_per_s_step_ticks", round(step, 1))
             T.metric("ticks_per_s_bare_run", round(bare, 1))

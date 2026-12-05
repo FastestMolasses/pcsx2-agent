@@ -69,12 +69,21 @@ def emulator_missing() -> str | None:
 
 def game_inputs(a) -> tuple[dict | None, str | None]:
     """(profile keys the game tests use, None) or (None, why the test is skipped).
-    The disc image and the profile are the user's: --iso / PCSX2_AGENT_ISO and
-    --profile / PCSX2_AGENT_PROFILE (agent/docs/PROFILES.md)."""
+    With --iso / PCSX2_AGENT_ISO and --profile / PCSX2_AGENT_PROFILE the game is
+    the user's own (agent/docs/PROFILES.md).  With neither, it is the fork's own
+    test program: agent/tests/testprog/build.py writes an ELF, its profile and
+    its symbols into <scratch>/testprog, and `a` is pointed at them."""
     from pcsx2dbg.profile import Profile, ProfileError
     why = emulator_missing()
     if why:
         return None, why
+    if not a.iso and not a.profile:
+        from testprog import build as testprog
+        built = testprog.build(Path(os.path.realpath(a.scratch)) / "testprog")
+        a.iso, a.profile = built["elf"], built["profile"]
+        if getattr(a, "symbols", None) == []:
+            a.symbols = [built["symbols"]]
+        print(f"no --iso / --profile: using the fork's test program {built['elf']}", flush=True)
     if not a.iso:
         return None, "no disc image: pass --iso (or set PCSX2_AGENT_ISO) to your own dump of the game"
     if not Path(a.iso).is_file():
@@ -86,7 +95,29 @@ def game_inputs(a) -> tuple[dict | None, str | None]:
     if "loop_counter" not in p.memory:
         return None, (f"the profile {p.path} has no memory.loop_counter (a u32 the game increments once per "
                       "main-loop pass); these tests check it")
-    return {"tick_pc": f"0x{p.tick_pc:08x}", "loop_counter": f"0x{p.addr('loop_counter'):08x}", "profile": p}, None
+    # extra.reads_pad false (the test program): the game ignores the controller, so the
+    # tests that need a change in the game make it with a memory write to `poke` instead.
+    reads_pad = p.extra.get("reads_pad", True) is not False
+    poke = None if reads_pad else next((p.addr(n) for n in ("rng", "loop_counter") if n in p.memory), None)
+    return {"tick_pc": f"0x{p.tick_pc:08x}", "loop_counter": f"0x{p.addr('loop_counter'):08x}", "profile": p,
+            "reads_pad": reads_pad, "poke": poke}, None
+
+
+def make_state(a, prof: dict, label: str, ticks: int = 200) -> Path:
+    """A save state of the game in `a.iso` at tick `ticks`, written by this fork
+    into <scratch>/testprog/state.p2s (used when no --state is given and the
+    game is the test program, which needs no input to reach its main loop)."""
+    dest = Path(os.path.realpath(a.scratch)) / "testprog" / "state.p2s"
+    lock = None if getattr(a, "held_lock", None) else a.lock
+    with Session(scratch_base=a.scratch, lock=lock, held_lock=getattr(a, "held_lock", None), label=label) as sess:
+        inst = sess.launch("mkstate", LaunchConfig(iso=a.iso, renderer=a.renderer, unlimited=True, lease_s=300))
+        c = inst.client()
+        c.wait_vm(120)
+        c.call("set_tick_pc", pc=int(prof["tick_pc"], 16))
+        c.call("run", until={"ticks": ticks}, timeout_s=300)
+        c.call("state_save", path="state.p2s")
+        shutil.copy2(inst.root / "state.p2s", dest)
+    return dest
 
 
 def env_path(name: str) -> Path | None:

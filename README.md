@@ -53,9 +53,17 @@ Nothing about any game is built in.
 - **Platform risk**: that configuration depends on Rosetta 2, which Apple plans
   to phase out, and the layer lives in the x86-64 recompilers, so there is no
   native arm64 path yet ([agent/docs/ROADMAP.md](agent/docs/ROADMAP.md)).
-- **Untested**: Linux, Windows and Intel Macs (never built or run). The game
-  tests were run with one game only; run them with yours before you rely on
-  exact replay.
+- **CI** (GitHub Actions, no emulator, no BIOS, no game): the emulator-free
+  tests pass on Linux, macOS and Windows with Python 3.10 and 3.15; the
+  whole emulator with the engine builds on Linux (clang) and its sources are
+  also parsed by GCC; the Windows build job has not completed a run yet
+  ([agent/docs/TESTS.md](agent/docs/TESTS.md#continuous-integration)).
+- **The game tests need no game**: they run on a small test program the
+  repository generates (a BIOS is still required), 41/41, 8/8 and 11/11 on
+  macOS; with your own game they test far more of the emulator.
+- **Never run**: the emulator with this layer on Linux, Windows or an Intel
+  Mac. The game tests were run with one commercial game only; run them with
+  yours before you rely on exact replay.
 - **Known issues and gaps**: [agent/docs/ROADMAP.md](agent/docs/ROADMAP.md),
   [agent/docs/TROUBLESHOOTING.md](agent/docs/TROUBLESHOOTING.md).
 

@@ -10,8 +10,8 @@ actually built and run.
 |---|---|---|---|
 | macOS on Apple Silicon, x86_64 build under Rosetta 2 | **built** (this page's commands) | **run** (all test suites, during development) | the only verified platform |
 | macOS on Intel, x86_64 | expected to work, unverified | unverified | same commands |
-| Linux x86_64 | expected to work (upstream supports it), unverified | unverified: the launcher starts the executable directly and needs a virtual X display for hidden runs | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
-| Windows x86_64 | expected to work (upstream supports it), unverified | unverified: needs `psutil`; hidden start-up window | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
+| Linux x86_64 | **builds in CI** (2026-12-05, Ubuntu 22.04, clang 17, GCC's standard library, no precompiled header): the whole emulator with the engine compiles and links, and upstream's unit tests pass, the fork's `agent_path_tests` among them. The engine's sources are also parsed by GCC 12 on every engine change. Nobody has built it by hand with these docs ([TESTS.md](TESTS.md#continuous-integration)) | **never run.** CI passes the emulator-free tests there (Python client, sessions, MCP handshake) but starts no emulator; the launcher starts the executable directly and needs a virtual X display for hidden runs | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
+| Windows x86_64 | **not built yet**: a CI build job exists (MSVC through CMake); it has not completed a run so far (its first runs were still building the dependencies). Only the CMake build compiles the engine: the Visual Studio project files do not list its sources | **never run.** CI passes the emulator-free tests there; the launcher's hidden start-up window and the engine have not been run on Windows | [SETUP.md](SETUP.md#linux-and-windows-unverified) |
 | Native arm64 (any OS) | not attempted | not available | the probes, ticks and memory watches live in the x86-64 recompilers |
 
 "Run during development" means: the test suites in [TESTS.md](TESTS.md) passed
@@ -212,9 +212,16 @@ was moved aside ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md), section 6).
 
 ## Linux and Windows (unverified)
 
-Nobody has built or run this fork on Linux or Windows yet. The agent layer
-changes a handful of upstream files and adds portable C++ (BSD sockets /
-Winsock, standard library), so upstream's instructions are the starting point:
+Nobody has run this fork on Linux or Windows yet. CI
+([TESTS.md](TESTS.md#continuous-integration)) builds the whole emulator on
+Linux with clang through upstream's own build workflow (green on 2026-12-05)
+and has the same kind of job for Windows (MSVC through CMake), which has not
+completed a run yet; check the repository's Actions tab for the latest result
+before you start. The
+agent layer changes a handful of upstream files and adds portable C++ (BSD
+sockets / Winsock, standard library), so upstream's instructions are the
+starting point (on Windows use the CMake build: the Visual Studio projects do
+not include the engine's sources):
 
 - Linux: <https://github.com/PCSX2/pcsx2/wiki/10-Building-on-Linux>
 - Windows: <https://github.com/PCSX2/pcsx2/wiki/12-Building-on-Windows>

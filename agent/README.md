@@ -34,8 +34,12 @@ made on an earlier base load only with a build of that base). Built and run on
 (version 0.6.0) `test_offline.py` 59/59, `test_sessions.py` 35/35,
 `v1_smoke.py --full` 70/70, `test_bios.py` 131/131 and `test_mcp.py` 22/22
 pass, and with one commercial game `test_game.py` 39/39, `test_step.py` 8/8
-and `test_restore.py` 11/11 ([docs/TESTS.md](docs/TESTS.md)). Linux and Windows code paths exist in
-the launcher but are unverified; a native arm64 build is not available.
+and `test_restore.py` 11/11 ([docs/TESTS.md](docs/TESTS.md)). The three game tests
+also run on the fork's own test program, with no game (41/41, 8/8, 11/11). CI
+runs the emulator-free tests on Linux, macOS and Windows and builds the
+emulator on Linux (the Windows build job has not completed a run yet); it
+starts no emulator, so the launcher's Linux and Windows paths remain
+unverified. A native arm64 build is not available.
 Details: [docs/BUILD.md](docs/BUILD.md).
 
 ## Quick start
@@ -103,7 +107,7 @@ with Session() as s:                                   # takes the run lock
 | `python/pcsx2dbg/` | `client` (DebugServer v1/v2), `launcher` (hidden instances on scratch data, lock, lease), `sessions` (owner records, run lock, list / stop / reap / clean), `cleanup` (what a session leaves on disk and the only code that deletes it), `profile` (per-game profile), `symbols` (symbol lists to `.sym`), `pxfs` (frame-store reader, diff / history / diverge, PNG), `tables`, `audio` |
 | `profiles/example.json` | an example profile with made-up values |
 | `mcp.example.json` | an example `.mcp.json` |
-| `tests/` | `test_offline.py`, `test_sessions.py` (no emulator); `test_bios.py`, `test_mcp.py`, `v1_smoke.py` (your BIOS); `test_game.py`, `test_step.py`, `test_restore.py` (your game + profile) |
+| `tests/` | `test_offline.py`, `test_sessions.py`, `check_mcp_stdio.py`, `check_docs.py` (no emulator; these run in CI on Linux, macOS and Windows); `test_bios.py`, `test_mcp.py`, `v1_smoke.py` (your BIOS); `test_game.py`, `test_step.py`, `test_restore.py` (your BIOS and the fork's own test program in `tests/testprog/`, or your game + profile) |
 | `scripts/` | `build_deps_macos_x64.sh`, `sign_app.sh` |
 | `../pcsx2/DebugTools/Agent*.cpp`, `DebugServer.*` | the in-emulator engine (GPL-3.0+) |
 

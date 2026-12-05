@@ -1,0 +1,64 @@
+# agent-debug fork: this fork's own quick compiler check (not an upstream file).
+# Parses every translation unit of the engine, and the upstream files the fork
+# hooks, with the Linux compilers (clang and GCC, both with GCC's standard
+# library) without precompiled headers. No dependency build and no link: a few
+# minutes instead of the half hour of the full build (agent-build.yml), so it
+# can run on every engine change. It catches what Apple's clang with libc++ and
+# a precompiled header lets through: missing includes, constructs the other
+# library rejects. Nothing is built, started or downloaded besides system
+# packages. See agent/docs/TESTS.md, "Continuous integration".
+name: Agent engine syntax
+
+on:
+  push:
+    branches:
+      - agent-debug
+      - ci-and-testprog
+    paths:
+      - "pcsx2/DebugTools/**"
+      - "pcsx2/**/*.cpp"
+      - "pcsx2/**/*.h"
+      - ".github/workflows/agent-syntax.yml"
+      - "agent/scripts/engine_syntax_check.sh"
+  pull_request:
+    branches:
+      - agent-debug
+    paths:
+      - "pcsx2/DebugTools/**"
+      - "pcsx2/**/*.cpp"
+      - "pcsx2/**/*.h"
+      - ".github/workflows/agent-syntax.yml"
+      - "agent/scripts/engine_syntax_check.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-syntax-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  syntax:
+    name: "${{ matrix.compiler }} (parse only)"
+    if: github.repository != 'PCSX2/pcsx2'
+    runs-on: ubuntu-22.04      # the system upstream's Linux build job uses
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++-15, g++-12]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: System headers (compression libraries, X11, Wayland)
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends \
+            libzstd-dev zlib1g-dev liblz4-dev libx11-dev libwayland-dev libpng-dev
+
+      - name: Parse the engine and the hooked files
+        run: agent/scripts/engine_syntax_check.sh "${{ matrix.compiler }}"
