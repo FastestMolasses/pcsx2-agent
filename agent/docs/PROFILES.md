@@ -5,7 +5,9 @@ game-specific lives in a **profile**: a small JSON file that your project
 writes, keeps in its own repository and hands to the tools. This page is the
 schema and, since it is the first thing a new project needs, how to get one:
 [`profile discover`](#the-automated-way-profile-discover) proposes a draft in
-about a minute, and [the manual procedure](#by-hand) finds or checks each value.
+about a minute, [`profile verify`](#checking-a-profile-profile-verify) checks a
+finished profile field by field, and [the manual procedure](#by-hand) finds
+each value when the tools do not.
 
 An example with made-up values: [`../profiles/example.json`](../profiles/example.json).
 
@@ -57,8 +59,8 @@ strings.
 | `crc` | no | the disc's CRC as `hello.game.crc` reports it (a number or a `"0x..."` string): tells apart discs that share a serial (revisions, patched images). Compared too |
 | `memory` | no | named ranges: `{addr, len (default 4, up to 1 MiB), space ee\|iop\|spu2\|gs (default ee), note}`. `pcsx2_step_ticks {reads:"profile"}`, `pcsx2_table {spans:"profile"}` and `pcsx2_profile {action:"read"}` use all of them, in file order. Any names are allowed; four have a documented meaning (below) |
 | `pad.port` | no | controller port your inputs go to (default 0) |
-| `pad.latency_ticks` | no | how many ticks after a pad hold is set the game's own pad memory shows it. Informational: your scripts use it to line inputs up with what the game sees |
-| `pad.memory` | no | which `memory` entry holds the pad word (default `"pad"` when that entry exists) |
+| `pad.latency_ticks` | no | how many ticks after a pad hold is set the word named by `pad.memory` shows it, counting the tick that set it. Informational: your scripts use it to line inputs up with what the game sees. It belongs to that word: an earlier link of the pad chain (the pad library's buffer) has a smaller one ([the pad chain](#the-pad-chain)) |
+| `pad.memory` | no | which `memory` entry holds the pad word (default `"pad"` when that entry exists). Name the game's own button word, not the pad library's buffer |
 | `symbols` | no | symbol sets to load: `path` (relative to the profile file; `.sym`, `.csv` or a `name = 0xADDR;` list, see [FORMATS.md](FORMATS.md)), `tag`, optional `base`, `cpu`, and `when {addr, value, size}` for code that is only loaded at times (the set is active while that memory holds that value) |
 | `timing.probe_blocks` | no | `"split"` or `"whole"` (0.8.0). Applying the profile selects this probe block shape (`jit_reset {probe_blocks}`). Leave it out for a new project (the engine's default, whole, has no observer effect at a branch target). Set `"split"` when the project keeps recordings made by 0.4.0 to 0.7.x with the tick armed: they replay exactly only with split probe blocks ([DETERMINISM.md](DETERMINISM.md)) |
 | `extra` | no | your project's own keys (state-file prefixes, route names, anything). The fork's tools ignore it |
@@ -67,9 +69,9 @@ Well-known `memory` names:
 
 | Name | Meaning | Used by |
 |---|---|---|
-| `loop_counter` | a u32 the game adds 1 to once per main-loop pass | the game tests check "+1 per tick" with it ([TESTS.md](TESTS.md)); a good sanity column in any per-tick table |
+| `loop_counter` | a u32 the game adds 1 to once per main-loop pass (in main memory or in the scratchpad at `0x70000000`; a game usually has several, any one will do) | the game tests check "+1 per tick" with it ([TESTS.md](TESTS.md)); a good sanity column in any per-tick table |
 | `vsync_counter` | a u32 the game's vertical-blank handler counts | lag detection: ticks versus vsyncs |
-| `pad` | the button word the game stores after reading the controller | measuring `pad.latency_ticks`; checking what the game saw |
+| `pad` | the button word the game computes from the controller's data: 1 = pressed, on while the button is held | measuring `pad.latency_ticks`; checking what the game saw |
 | `rng` | the state of the game's random number generator | comparing two runs, seeding analysis |
 
 A wrong schema, a missing `tick.pc` or a malformed entry is refused with a
@@ -98,15 +100,89 @@ line: `python3 -m pcsx2dbg.discover --port 21512` for a running instance, or
 `--iso game.iso --settle-vsyncs 1800` to launch one.
 
 It proposes, each with its evidence and a confidence (`high`, `medium`, `low`)
-and never silently:
+and never silently. A value it cannot find is reported as not found, with what
+was searched; nothing is ever filled in by a guess.
 
 | Value | How it is found | What makes the confidence |
 |---|---|---|
 | `tick.pc` | Every loop head (the target of a backward branch) and every function entry in the code that is in EE RAM gets an inline count probe; the game runs two windows of vsyncs; the PCs that share the most common hit count are the once-per-frame code. A second pass counts each loop's back edge and logs the stack pointer. The main-loop top is the loop head that is entered through its back edge on every pass, never leaves, and has the most once-per-frame code running deeper on its stack. The first candidates are then armed as the tick, one after the other, and stepped 300 ticks: every stop must be a tick stop at that PC, with at least one vsync between two stops; the engine's `path_may_run_through` for that PC is recorded (true lowers `high` to `medium` and adds a note: arming such a PC is not timing-neutral) | `high`: a loop that never left, verified in the current state and in every state you gave (at least one), with no rival that has half as much code under it. `medium`: verified in one state only, or it did not tick in one of yours, or a rival exists. `low`: only a function entry qualified |
-| `memory.loop_counter` | u32 words that went up by exactly one on each of four ticks; then where in the frame each one changes, and who writes it (a write watch: how often, from which PC, on which stack) | `high`: one write per tick, on the main loop's stack, before the vsync |
-| `memory.vsync_counter` | the same search; a word written on another stack than the main loop's (an interrupt handler, another thread), or one that grows by the number of vsyncs a tick took when ticks take more than one | `high`: written on the kernel's stack after the vsync start, or the game runs slower than the field rate (the two kinds then count differently) |
-| `memory.pad`, `pad.latency_ticks` | a controlled experiment from a checkpoint: neutral pad, one button held for 8 ticks, released for 8, with a memory snapshot after every tick; then the same with a second button. A word counts when it differs from the neutral snapshot in exactly one bit, in the same way for both buttons (a different bit each). Roles: `held` (on from tick n of the hold to its end, off after the release), `pressed` and `released` (on for one or two ticks: edge-triggered words). The latency is n: the number of ticks, counting the one that set the pad, until the word shows the button | `high`: a held word, the same latency for both buttons, in a known bit order |
+| `memory.loop_counter` | Memory snapshots at five consecutive ticks, of EE main memory above the kernel **and the scratchpad**, give the u32 words that went up by one each time. Each is then read at every one of 64 ticks (`counter_ticks`) and must go up by exactly one on all of them; then one free run of 37 ticks must add exactly 37 (a prediction, and a run that is not stepped tick by tick); then the same 40-tick reading in every other state you gave. A word that misses a single tick is **rejected**, and the evidence says how many it kept ("+1 on 62 of 64 ticks"). A write watch then says who writes each survivor: how often, from which PC, on which stack | `high`: exact on every tick measured, one write per tick, **written on the main loop's stack**. Where the game lagged in some state (a tick took more than one vsync), counting alone decides the kind and the stack no longer matters. `low`: written by another thread, or no writer seen, while every tick took one vsync: such a word counts ticks and vsyncs alike, so it is listed under both kinds |
+| `memory.vsync_counter` | the same search and the same exactness, against the vsyncs each tick took | `high`: exact, one write per vsync, **written on the kernel's stack** (an interrupt handler), or separated by counting in a state that lags. `low`: as above |
+| `memory.pad`, `pad.latency_ticks` | [The pad chain](#the-pad-chain), from a controlled experiment out of a checkpoint: a neutral pad for 8 ticks (`settle_ticks`), then one button held for 8 ticks and released for 8, with a memory snapshot of main memory and the scratchpad after every tick; then the same with a second button. A word counts when it differs from the neutral snapshot in exactly one bit, in the same way for both buttons (a different bit each). The words found are then read at every tick of a **second run with another pad schedule** (one button, both, the other; a tick later than the first run) and must show exactly the history the first run predicts | `high`: the proposal is a held word in the game's own form (1 = pressed) in a known bit order, both buttons show after the same number of ticks, and its history in the second run was the predicted one. `medium`: the game's own bit order, or only raw words were found (the note says the proposal is then not the game's word). `low`: the second run was not as predicted |
 | `memory.rng` | words that change on every tick without a constant step; for the best ones a write watch over 6 ticks, and a fit of `new = old * a + c (mod 2^32)` to consecutive writes | `high`: four or more consecutive writes fit one (a, c). `low`: no fit, only "about half its bits flip every tick" (generators that are not linear congruential look like that), or a later copy of a fitted word |
+
+What is behind those rules:
+
+- **Counters need every tick.** A game is full of words that go up by one on
+  most frames (animation clocks, timers that skip a frame now and then). Four
+  or five ticks cannot tell them from a counter; sixty-four mostly can, and
+  the count is printed either way.
+- **Where a word changes in the frame says nothing about its kind.** A main
+  loop may wait for the vertical blank at its top, in the middle or at its
+  end, so its own counter can change before or after the vsync. The phase is
+  in the evidence (`changes`) and decides nothing.
+- **Who writes it does.** A vertical-blank handler runs in interrupt context,
+  on the kernel's stack; the main loop's own counter is written on the main
+  loop's stack. When every tick takes one vsync that is the only thing that
+  tells the two kinds apart, and a word written by another thread stays
+  undecided: the reply's `counters_note` says so, and a state in which the
+  game lags (give it with `states`) decides it by counting.
+  ("The main loop's stack" is the megabyte below the stack pointer at the tick
+  PC; `evidence.json` has each writer's PC to check a doubtful one.)
+- **Write watches are used for "who", never for "when".** They shift the
+  game's timing while armed ([EXACTNESS.md](EXACTNESS.md), OBS-10). Every
+  latency and every count comes from reads at tick stops, which change nothing.
+
+#### The pad chain
+
+A button does not reach one word; it travels. The controller reports its
+buttons as two bytes in which **a 0 bit means pressed**; the pad library
+copies those bytes into a buffer in the game's memory (Sony's library keeps
+two and fills them in turn, and the two raw words of the one game measured
+behave so); the game reads that buffer once per pass and
+computes **its own button word, in which 1 means pressed**, often keeps the
+word of the pass before next to it, and derives edge words (the buttons that
+went down in this pass). Each step can cost a tick, so "the pad latency" is a
+property of a word, not of the game.
+
+Discovery reports the chain as links, one per latency:
+
+```
+"chain": [{"link": 1, "latency_ticks": 2, "raw_words": 1, "game_words": 0, "edge_words": 0},
+          {"link": 2, "latency_ticks": 3, "raw_words": 1, "game_words": 1, "edge_words": 2},
+          {"link": 3, "latency_ticks": 4, "raw_words": 0, "game_words": 1, "edge_words": 1}]
+```
+
+and every word in `evidence.json` (`pad.words`) with its `kind` (`raw`: on
+while held, 0 = pressed; `game`: on while held, 1 = pressed; `edge`: on for a
+tick or two when a button goes down or up), `form` (these tools' masks, the
+byte-swapped order of Sony's library, or the game's own bit order), `link`,
+`latency_ticks` per button and `verified`.
+
+**Which word `pad.memory` should name: the first `game` word.** It is the
+word the game's logic reads (or builds its edge words from, in the same
+pass), so its latency is the one a script must allow for. A `raw` word shows
+a button earlier, before the game has looked at it; a later `game` word is a
+copy (the pass before). Both latencies are true; they belong to different
+links, and the reply says so (`first_shown_after_ticks`, `latency_note`).
+With no `game` word found, the proposal is a raw word at confidence `medium`
+with a note that it is not the game's own. Edge words are never proposed:
+they are zero almost always.
+
+Two things the experiment guards against, both met on a real game:
+
+- **A controller that is not neutral at the start.** A state saved in the
+  middle of a move keeps the pad it was saved with until something sets
+  another. The pad word then changes a few ticks after the experiment's first
+  neutral pad, and a version that settled for two ticks threw the game's word
+  out as noise. The pad is now neutral for `settle_ticks` (8) before anything
+  is measured, and `pad_before` shows what the controller held.
+- **A word without a single latency.** A buffer that is filled every other
+  tick follows one long hold perfectly and still has no fixed latency. The
+  second run catches it (`verified: false`, with the tick of the first
+  difference).
+
+#### Files, parameters, refusals
 
 The reply is a summary; the full record is in two files under the instance
 root (`discover/`, or the folder you name with `out`):
@@ -117,9 +193,10 @@ root (`discover/`, or the folder you name with `out`):
   **draft**: `pcsx2_profile {action:"load"}` loads it like any profile and
   shows `draft: true` until you remove `extra.draft`.
 - `evidence.json`: every candidate with its numbers (hit counts, back edges,
-  stack pointers, verification runs, writers, the pad words with role, bit
-  order and latency), so that a wrong proposal can be corrected from the list
-  instead of starting over.
+  stack pointers, verification runs; per counter the ticks it was exact on in
+  each state, the free run, the writer; the rejected words with their counts;
+  the pad words with kind, bit order, link and latency), so that a wrong
+  proposal can be corrected from the list instead of starting over.
 
 **Nothing is applied.** Discovery takes a checkpoint first and puts the machine
 back at the end (equal region hashes, checked by `agent/tests/test_discover.py`),
@@ -130,78 +207,182 @@ experiment presses two buttons (default `l2` and `r2`; `buttons: ["cross",
 write-watch log keeps discovery's records: read your own from `next_since` on.
 
 It refuses, with what to do, when no game runs, when write watches or log
-probes are armed (it uses their record files), or when the build has no probes.
+probes are armed (it uses their record files), when an input timeline or a
+replay owns the pad (the pad experiment could not press anything), or when the
+build has no probes.
 Parameters: `states` (save states of other moments of the same game, made by
-this build, to verify the tick in), `buttons`, `port` (controller port, 0),
-`verify_ticks` (300), `skip` (any of `counters`, `pad`, `rng`), `wide` (scan
-every non-empty page for code instead of the pages near a `jr ra`), `out`.
+this build, to verify the tick and the counters in: a menu, gameplay, and if
+you have one a loading screen, where the game lags), `buttons`, `port`
+(controller port, 0), `verify_ticks` (300), `counter_ticks` (64),
+`hold_ticks`, `release_ticks` and `settle_ticks` (8 each), `skip` (any of
+`counters`, `pad`, `rng`), `wide` (scan every non-empty page for code instead
+of the pages near a `jr ra`), `out`.
 
-What to check before you trust a draft:
+What to check before you trust a draft (then run
+[`profile verify`](#checking-a-profile-profile-verify) on it):
 
 - **The tick PC in every mode you will drive.** One state proves one mode. A
   movie or a loading loop that runs inside one main-loop pass does not tick
   (the reply says in which of your states it did not): run those stretches by
   vsyncs. A game with a different loop per mode needs a tick PC common to all,
   or a profile per mode.
-- **The counters.** `evidence.json` lists up to 64 candidates per kind; a game
-  has many words that count frames (animation timers, per-object clocks). The
-  first one is the one written closest to the main loop; pick the one your
-  project means.
-- **The pad word.** `words[]` lists every word that followed both buttons. The
-  proposal is the first held, active-high word (the game's own button word);
-  active-low words are the raw controller data or copies of it and usually
-  show the button a tick earlier. `layout` says whether the word uses these
-  tools' masks (`0x4000` = cross) or the byte-swapped order of Sony's pad
-  library (cross = `0x0040`). Measure the latency in gameplay, not only in a
-  menu.
+- **The counters.** Several words of a game are true counters of passes, and
+  the reply says how many share the first one's confidence
+  (`with_that_confidence`). The first is the one written closest to the main
+  loop; any of them does what a profile needs. Words at confidence `low` are
+  undecided between the two kinds, not wrong.
+- **The pad word.** Read `chain` and `words[]`. The proposal should be a
+  `game` word; if it is a `raw` one, the note says why, and the game's own
+  word has to be found in a state where the game takes input. `layout` says
+  whether the word uses these tools' masks (`0x4000` = cross) or the
+  byte-swapped order of Sony's pad library (cross = `0x0040`). Discover in
+  gameplay as well as in a menu.
 - **The generator.** A fit proves a linear congruential step, not that the
   game's randomness comes from that word.
 
-Measured: on the fork's test program the proposals equal the program's own
-profile (tick PC, both counters, the generator with its constants; "no pad
-block found", because the program has no pad code); about 15 s. That program
-cannot show a pad block being found, so the pad experiment's positive result
-has only ever been checked on a real game (the one run below), not by a test
-in this repository. On one
-commercial game (one run, from a gameplay state plus a state 30 s after a cold
-boot; 99 s): 3,655 PCs were probed (1,382 loop heads and 2,322 function
-entries in 313 code pages), 187 of them ran once per frame, and of 18 loop
-heads in that group the true main-loop top ranked first and was verified in
-gameplay; it did not tick in the cold-boot state and the reply said so
-(confidence `medium`). The pad experiment found seven words, among them the
-project's own pad word; the earliest word showed the button after 2 ticks, the
-project's word after 3. The project's two counters were not among the
-candidates that run listed (it listed 12 and 8 of 33 words and had writer
-evidence for 16); listing and ranking were changed after that run (every
-candidate gets a write watch, the lists hold 64, the writer's stack decides the
-kind) and the changed version was then run on the test program only. That
-project's profile names no generator; the tool proposed two linear
-congruential words.
+#### Measured
 
-Measured again with the changed version, by the repository test this time
-(`test_discover.py` with that game, its hand-made profile and one gameplay
-state; 0.11.0, 21 s): 11 of its 15 checks passed. The tick PC was the first
-of 21 loop heads and verified in that state (confidence `medium`: one state);
-nothing was applied and the machine state was put back; the draft loaded and
-drove the game. The four that failed are the comparison with the hand-made
-profile: its loop counter was not among the 2 words listed, its vsync counter
-was the 7th of 30, none of the 5 words that followed both buttons was its pad
-word, and the earliest of them showed a button after 2 ticks where the
-profile's word shows it after 3. So on this game the tool finds the tick PC
-and gives leads, not answers, for the rest: check every proposal by hand
-(below) before you rely on it ([EXACTNESS.md](EXACTNESS.md), DISC-02 to
-DISC-04).
+On the fork's test program the proposals equal the program's own profile
+(tick PC, both counters, the generator with its constants; "no pad block
+found", because that program has no pad code); about 15 s. On its **discovery
+variant** ([TESTS.md](TESTS.md#the-test-program)), which adds a counter
+reached through `$gp`, a counter in the scratchpad that is written after the
+vertical blank, a word that counts on 31 passes of 32 and a pad chain, every
+answer is right as well (`test_discover.py`, 36/36): the three true counters
+are the loop-counter proposals at confidence `high`, the decoy is rejected
+("+1 on 62 of 64 ticks"), and the chain is found link by link with the
+program's own word proposed. That program's chain is **simulated at its first
+link** (the test writes the word a pad library would fill; everything after it
+is the program's code), so what it proves is the chain analysis, not a
+controller reaching a game.
+
+On one commercial game, compared with its hand-made profile by the same test
+(`--iso --profile --state`; ranks and counts only), from three states (a menu
+reached 22 s after power-on, gameplay, and gameplay saved while the stick was
+held), 12 to 28 s each:
+
+| | before (0.11.0) | now |
+|---|---|---|
+| checks passed | 13 of 15 and 11 of 15 (the two gameplay states) | 18 of 18 in each of the three states |
+| tick PC | first of 10 and of 21 loop heads | the same; confidence `high` when a second state is given |
+| loop counter | not among the 3 or 2 proposals | first of 28, 24 and 22; 1 to 3 words share its confidence (`high`) |
+| vsync counter | 20th and 6th of 30 | first of 28, 22 and 20; the only one at `high` |
+| pad word | first of 7 in one state, not among 5 in the other | first of 7 in all three; the chain has three links (2, 3 and 4 ticks) |
+| pad latency | 3 in one state, 2 in the other (profile: 3) | 3 in all three, with "the first link shows a button after 2" |
+| `profile verify` on the hand-made profile | did not exist | every field passes in all three states |
+
+Why the old version missed, each established by measurement:
+
+1. **The loop counter is in the scratchpad.** It was searched and found among
+   the words that go up by one, but write watches were only placed on main
+   memory, so it had no writer evidence; and with every tick taking one vsync
+   the kind was then decided by "changes after the vsync start, so a vsync
+   counter". This game's loop does its counting after the vertical blank. It
+   was listed last among the vsync counters and never as a loop counter.
+2. **The vsync counter** was found with the right evidence (one write per
+   vsync, on the kernel's stack) and sorted behind some twenty words written
+   by another thread, because the order ignored the writer and put larger
+   values first.
+3. **The pad word** was thrown out as noise in the state that had been saved
+   with the stick held: its last change after the pad went neutral fell into
+   the two-tick window that measured noise.
+4. **The latency** was never wrong: 2 ticks is the first raw word, 3 ticks is
+   the game's own word, which the profile names. With the game's word thrown
+   out, the old version proposed the raw one and reported its latency with
+   confidence `high`.
+
+What the new version shows on that game that nobody had asked for: in the
+two gameplay states 4 and 9 of the 33 and 32 words that went up by one on
+five ticks were not counters over 64 (a step of 4 now and then, a jump), and
+4 more stopped counting in the other state given (in the menu all 29 were
+exact); the two raw pad words do not show the predicted history in the
+second run (they are filled in turn), while both game words and all three
+edge words do. Between 19 and 27 words written by another thread stay
+undecided between the two kinds in every state measured, because that game
+never took more than one vsync per pass there; they are listed under both at
+confidence `low`.
+
+This is one game. A game that runs at half the field rate, one whose logic
+runs in a thread, and one with a different loop per mode have not been
+measured ([ROADMAP.md](ROADMAP.md)).
+
+### Checking a profile: profile verify
+
+```
+pcsx2_profile {action: "load", path: "/path/profile.json"}
+pcsx2_profile {action: "verify"}                                # about 10 s
+```
+
+Python: `pcsx2dbg.discover.verify_profile(client, inst.root, Profile.load(path))`.
+Command line: `python3 -m pcsx2dbg.discover --port 21512 --verify /path/profile.json`.
+
+It takes a finished profile (a reviewed draft, a hand-made one) and runs one
+experiment per field against the running game, pass or fail, with what was
+measured:
+
+| Field | Experiment | Passes when |
+|---|---|---|
+| `tick.pc` | armed and stepped 120 ticks (`verify_ticks`) | every stop is a tick stop at that PC, with at least one vsync between two stops. `path_may_run_through` is reported |
+| `memory.loop_counter` | read at every one of those ticks, then over one free run of 37 ticks | +1 on every tick, +37 over the run |
+| `memory.vsync_counter` | the same readings | + the vsyncs each tick took, on every tick and over the run |
+| `pad` (`pad.memory`, `pad.latency_ticks`) | from a checkpoint: a neutral pad for 8 ticks, then each of two buttons held 8 ticks and released for 8, the pad memory read after every tick | a 2-byte word of the pad memory changes in one bit per button (a different bit each), keeps it while the button is held, drops it after the release, and shows it `pad.latency_ticks` ticks after the pad was set |
+| `memory.rng` and your own names | none | listed under `not_checked` |
+
+```
+"fields": {"tick.pc": {"ok": true, "ticks": 120, "vsyncs_per_tick": {"1": 120}, "path_may_run_through": false},
+           "memory.loop_counter": {"ok": true, "ticks": 120, "as_expected": 120, "free_run": {"ticks": 37, "step": 37, "ok": true}},
+           "memory.vsync_counter": {"ok": true, "ticks": 120, "as_expected": 120, "note": "every tick took one vsync here, so this cannot tell a counter of ticks from a counter of vsyncs: ..."},
+           "pad": {"ok": true, "measured_latency_ticks": 2, "profile_latency_ticks": 2}},
+"ok": true, "passed": ["tick.pc", "memory.loop_counter", "memory.vsync_counter", "pad"], "failed": [],
+"not_checked": ["rng", ...], "path": "<root>/verify/verify.json"
+```
+
+(That reply is from the test program's discovery variant, through Python,
+because its pad chain needs the test's stand-in for a pad library. Through
+the MCP server the same call was run on the plain test program, launched with
+its profile: the three fields without the pad passed, and again for the draft
+that `discover` wrote in that session.)
+
+A failure says what was measured instead: `"as_expected": 116` of 120 ticks
+for a word that is not a counter, `"the word shows a button 2 tick(s) after
+the pad was set; the profile says 3"`, `"the tick PC was not passed within 15
+s"` (the rest is then `ok: null`, not checked). The pad word's history per
+button is in `verify.json`.
+
+It reads memory at tick stops only: no write watch, no probe besides the
+tick, so nothing it measures is shifted by the measuring. Nothing is applied
+and the machine is put back (a checkpoint), as with discovery. Run it
+
+- after editing a draft, in every mode you will drive (one state proves one
+  mode: a pad word can fail in a scene that takes no input and pass in
+  gameplay);
+- after an emulator update, before trusting old numbers;
+- in a state where the game lags, if you have one: only there do the two
+  counters differ, and the reply's note says when it could not tell.
 
 ### By hand
 
 The manual procedure: the fallback when discovery finds nothing or the wrong
-thing, and the way to check a proposal. Status: steps 1, 2, 4 and 6 were run
+thing, and the way to check a proposal. In short, per field:
+
+| Field | When discovery did not find it | By hand |
+|---|---|---|
+| `tick.pc` | "no candidate stopped exactly once per frame": the game is loading or plays a movie, or its loop is in code that was not scanned | bring the game to a menu or gameplay and run again (`wide: true` scans every page); else step 1: the outermost return address of a backtrace taken at a vsync, the backward branch around it, a count probe on its target (one hit per frame) |
+| `memory.loop_counter` | `found: false`: no aligned u32 in main memory or the scratchpad went up by one on every tick (the reply says how many did on some); or only `low` proposals | step 2 with dumps of main memory **and** `0x70000000` (16 KiB) at 5 ticks, then read the survivors at 60 more (`pcsx2_step_ticks {ticks: 1, reads: [...]}`); a counter narrower than 32 bits needs a search by byte or half word. A profile works without this entry, but the game tests need it |
+| `memory.vsync_counter` | the same; or every proposal is `low` because the game never lags in your states | a write watch on a candidate with a record file (`pcsx2_memwatch {action: "add", path}`): each 96-byte record holds the writer's stack pointer ([FORMATS.md](FORMATS.md)); in kernel memory (below `0x00100000`, usually seen as `0x8...`) it is an interrupt handler. Or compare candidates across a loading screen, where ticks take several vsyncs |
+| `memory.pad`, `pad.latency_ticks` | "no pad block found": the state takes no input, the game ignores the two buttons there, or the controller is in the other port | another state (gameplay), other `buttons`, `port: 1`, a longer `hold_ticks`; else step 3. A proposal of kind `raw` means the game's own word was not seen: repeat in a state where the game reacts to buttons |
+| `memory.rng` | no linear congruential word | step 4: there is no generic search |
+
+Then check the result with [`profile verify`](#checking-a-profile-profile-verify).
+
+Status: steps 1, 2, 4 and 6 were run
 end to end, through the MCP server, on the fork's own test program; the calls
 and replies are in [the worked example](#a-worked-example-the-test-program)
-below, and you can repeat them with nothing but a build and a BIOS. The test
-program ignores the pad, so step 3 (the pad word and its latency) is written
-from how it was done for one commercial game by hand; the automated experiment
-above is the one that was run on a game with this version. On a real game the
+below, and you can repeat them with nothing but a build and a BIOS. Step 3
+(the pad word and its latency) is written from how it was done for one
+commercial game by hand; the automated experiment above is the one that was
+run on a game with this version, and on the test program's discovery variant,
+whose pad chain is simulated at its first link. On a real game the
 outputs (disassembly, memory) are the game's own code and data: keep them out
 of repositories ([LEGAL.md](LEGAL.md)). All addresses in the steps are
 placeholders.
@@ -298,9 +479,26 @@ print([hex(a) for a in hits[:50]])
 ```
 
 Repeat with more ticks until few candidates remain; prefer one that also
-advances in other game modes. The same method across `{vsyncs: 1}` steps finds
-`vsync_counter`. (Some games keep such counters in the scratchpad at
-`0x70000000`: dump that range too.)
+advances in other game modes. Three or five ticks are not enough to call a
+word a counter: read the survivors at 60 more ticks (`pcsx2_step_ticks {ticks:
+1, reads: [["0x00200000", 4], ...]}`) and drop every word that misses one.
+The same method across `{vsyncs: 1}` steps finds `vsync_counter`.
+
+**Dump the scratchpad too.** Games keep hot variables in the 16 KiB at
+`0x70000000`, and a main-loop counter is a likely one (the one commercial game
+measured keeps it there): `pcsx2_mem {action: "read", space: "ee", addr:
+"0x70000000", len: 16384, path: "sp0.bin"}` next to each RAM dump, compared
+the same way.
+
+**Telling the two counters apart.** While every tick takes one vsync they
+count alike. A write watch on a candidate (`pcsx2_memwatch`, as in the worked
+example) shows its writer; with a record file (`path`) each record also holds
+the stack pointer ([FORMATS.md](FORMATS.md)). A vertical-blank handler is
+called by the kernel, so its stack pointer is in kernel memory; the main
+loop's counter is written on the main loop's stack. Where in the frame a word
+changes does not tell
+(a loop may count before or after it waits for the vertical blank). A loading
+screen, where a pass takes several vsyncs, tells by counting.
 
 #### Step 3: the pad word and its latency
 
@@ -316,13 +514,24 @@ advances in other game modes. The same method across `{vsyncs: 1}` steps finds
    ```
 
 2. Release (`pad: {clear: true}`), step, and keep the addresses that returned
-   to the neutral value; repeat with another button until one address tracks
-   the pad. That is `memory.pad`.
+   to the neutral value; repeat with another button until few addresses track
+   the pad. Several will ([the pad chain](#the-pad-chain)): the ones that show
+   the inverted mask are the pad library's buffer (0 = pressed), the ones that
+   show the mask itself, or its two bytes swapped, are the game's own word and
+   its copies. `memory.pad` is the first of the game's own words: the one that
+   shows the button earliest among those that read 1 for pressed and stay on
+   while it is held.
 3. `pad.latency_ticks` is the number of `step_ticks` calls, counting the one
    that set the hold, until `memory.pad` shows the button. New input reaches
    the controller at the next vsync start and the game reads it on a later
-   pass, so values of 1 to 3 are typical. Measure it in gameplay, not only in
-   a menu, and after a state load as well.
+   pass, so values of 1 to 3 are typical; the pad library's buffer shows it a
+   tick earlier than the game's word in the one game measured. Measure it in
+   gameplay, not only in a menu, and after a state load as well.
+
+Before step 1, hold a neutral pad for some ticks (`pcsx2_step_ticks {ticks: 8,
+pad: {buttons: 0}}`): a state saved in the middle of a move keeps that pad
+until something sets another, and the pad words then change on their own for
+a few ticks.
 
 #### Step 4: the random number generator (optional)
 
@@ -342,6 +551,10 @@ and give it a `when` condition on the memory word that identifies the loaded
 module. Check with `pcsx2_symbols {action: "resolve", addr: "0x00100000"}`.
 
 #### Step 6: verify the profile
+
+[`profile verify`](#checking-a-profile-profile-verify) runs the checks below,
+and the pad's, in one call: `pcsx2_profile {action: "verify"}` after the load.
+By hand:
 
 ```
 pcsx2_profile {action: "load", path: "/path/profile.json"}     # validates, sets the tick, loads symbols
@@ -496,7 +709,10 @@ before it is removed fails: its file is complete only after `remove`.)
 
 **The same from `discover`.** In the same session, with no profile loaded and
 no tick set, after saving a state and running 300 vsyncs further (so that
-there are two states to verify in):
+there are two states to verify in). The replies are those of 0.9.0; since the
+change that added the pad chain the reply has more keys (`with_that_confidence`
+and `why` on the counters, `counters_note`, the pad's `chain`), shown for the
+discovery variant further down; the values for this program are the same:
 
 ```
 pcsx2_state {action: "save", path: "earlier.p2s"}
@@ -551,6 +767,64 @@ pcsx2_profile {action: "load", path: "<root>/discover/profile.draft.json"}
 pcsx2_step_ticks {ticks: 1, reads: "profile"}
   -> "stop": {"reason": "tick", "pc": "0x0010008c", "exact": true}, "read_names": ["loop_counter", "vsync_counter", "rng"], "reads": ["36080000", "36080000", "6f952d07"]
 ```
+
+**The discovery variant: counters in three places, a decoy, a pad chain.**
+`build.py OUT --discover` writes a second program, `tq.elf`, with what
+discovery meets on a real game and known answers
+([TESTS.md](TESTS.md#the-test-program)). Its pad chain starts at a word that a
+test writes in place of a pad library, so this run went through Python
+(`pcsx2dbg.discover.discover` with `testprog.build.SimulatedPad` as the
+client, two states; the current version), not through the MCP server:
+
+```
+"tick": {"pc": "0x0010009c", "confidence": "high", "kind": "loop", "verified_in_states": 2, ...},
+"loop_counter": {"addr": "0x00101000", "confidence": "high", "candidates": 3, "with_that_confidence": 3,
+                 "why": ["+1 on 104 of 104 ticks", "+37 over a free run of 37 ticks (37 vsyncs), as predicted",
+                         "one write per tick from 0x001000a4 on the main loop's stack"]},
+"vsync_counter": {"addr": "0x00101004", "confidence": "high", "candidates": 1, "with_that_confidence": 1,
+                  "why": ["+1 on 104 of 104 ticks", "+37 over a free run of 37 ticks (37 vsyncs), as predicted",
+                          "one write per tick from 0x001001d4 on the kernel's stack (an interrupt handler)"]},
+"rng": {"addr": "0x00101008", "kind": "lcg", "confidence": "high", "multiplier": 1664525, "increment": 1013904223},
+"counters_note": "every tick took one vsync in every state measured, so a counter of ticks and a counter of vsyncs count alike: ...",
+"pad": {"chosen": "0x00101814", "block": {"addr": "0x00101810", "len": 10}, "latency_ticks": 2, "confidence": "high",
+        "port": 0, "link_kind": "game", "first_shown_after_ticks": 1, "verified": true,
+        "chain": [{"link": 1, "latency_ticks": 1, "raw_words": 2, "game_words": 0, "edge_words": 0},
+                  {"link": 2, "latency_ticks": 2, "raw_words": 0, "game_words": 1, "edge_words": 1},
+                  {"link": 3, "latency_ticks": 3, "raw_words": 0, "game_words": 1, "edge_words": 0}],
+        "latency_note": "the first word of the chain shows a button after 1 tick(s), the proposed word after 2: both are true, of different links"}
+```
+
+From `evidence.json`: the three loop counters (104 ticks = 64 in the current
+state and 40 in the other), the rejected word, and the pad words:
+
+```
+memory.loop_counter:  {"addr": "0x00101000", "region": "ee_ram",     "confidence": "high", "why": [..., "one write per tick from 0x001000a4 on the main loop's stack"]}
+                      {"addr": "0x00101804", "region": "ee_ram",     "confidence": "high", "why": [..., "one write per tick from 0x001000b0 on the main loop's stack"]}   <- reached through gp
+                      {"addr": "0x70000100", "region": "ee_scratch", "confidence": "high", "why": [..., "one write per tick from 0x001001b8 on the main loop's stack"]}   <- the scratchpad
+memory.rejected:      {"addr": "0x00101800", "why": "+1 on 62 of 64 ticks in state current (steps seen: {'1': 62, '0': 2}): not a counter"}                           <- the decoy
+pad.words:            {"addr": "0x00101814", "kind": "game", "role": "held",    "form": "byteswapped", "polarity": "active_high", "latency_ticks": [2, 2], "link": 2, "verified": true}   <- the proposal
+                      {"addr": "0x00101810", "kind": "raw",  "role": "held",    "form": "direct",      "polarity": "active_low",  "latency_ticks": [1, 1], "link": 1, "verified": true}
+                      {"addr": "0x00101812", "kind": "raw",  "role": "held",    "form": "direct",      "polarity": "active_low",  "latency_ticks": [1, 1], "link": 1, "verified": true}
+                      {"addr": "0x00101816", "kind": "game", "role": "held",    "form": "byteswapped", "polarity": "active_high", "latency_ticks": [3, 3], "link": 3, "verified": true}
+                      {"addr": "0x00101818", "kind": "edge", "role": "pressed", "form": "byteswapped", "polarity": "active_high", "latency_ticks": [2, 2], "link": 2, "verified": true}
+```
+
+And `verify_profile` on the program's own profile, in the same session:
+
+```
+"fields": {"tick.pc": {"ok": true, "ticks": 120, "vsyncs_per_tick": {"1": 120}, "twice_in_a_frame": 0, "path_may_run_through": false, "problems": []},
+           "memory.loop_counter": {"ok": true, "ticks": 120, "as_expected": 120, "steps": {"1": 120}, "expected": "+1 on every tick",
+                                   "free_run": {"ticks": 37, "vsyncs": 37, "step": 37, "ok": true}, "note": "every tick took one vsync here, ..."},
+           "memory.vsync_counter": {"ok": true, "ticks": 120, "as_expected": 120, ...},
+           "pad": {"ok": true, "port": 0, "buttons": ["0100", "0200"], "measured_latency_ticks": 2, "profile_latency_ticks": 2}},
+"ok": true, "passed": ["tick.pc", "memory.loop_counter", "memory.vsync_counter", "pad"], "failed": [],
+"not_checked": ["rng", "mix", "timer", "band_rng", "gp_counter", "scratch_counter", "decoy", "pad_prev", "pad_pressed", "pad_raw", "pad_raw_copy"]
+verify.json, pad word +0:  l2: "history": "0 0 0 0 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0"    r2: "history": "0 0 0 0 2 2 2 2 2 2 2 2 0 0 0 0 0 0 0"
+```
+
+(The history is the word against its neutral value after each tick, from
+three ticks before the button went down: the button shows on the second tick
+of the hold and goes two ticks after the release.)
 
 ## The profile is checked against the running game
 

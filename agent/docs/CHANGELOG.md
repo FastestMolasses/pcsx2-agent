@@ -5,6 +5,124 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## Discovery on a real game: exact counters, the pad chain, `profile verify` (2026-12-05; Python side, engine unchanged)
+
+`profile discover` scored 11 of 15 against the hand-made profile of the one
+commercial game available (0.11.0): the tick PC was right, the loop counter
+was not among its proposals, the vsync counter was 6th of 30, the pad word
+was missing and the pad latency was 2 where the profile says 3. Each miss was
+diagnosed by measurement first ([PROFILES.md](PROFILES.md#measured)), then
+discovery was changed in general terms, and a variant of the test program now
+holds each case without any game. The engine is unchanged, so the version
+number stays 0.11.0.
+
+**What was wrong, and the general rule that replaces it.**
+
+- *The loop counter was in the scratchpad.* It was searched and found, but
+  write watches were placed on main memory only, and without a writer the
+  kind was decided by where in the frame the word changes ("after the vsync
+  start, so a vsync counter"). A main loop may wait for the vertical blank
+  anywhere, so the phase says nothing: it is evidence now, not a criterion.
+  Write watches cover the scratchpad (the engine always could). The kind is
+  decided by the writer's stack (the main loop's, or the kernel's in an
+  interrupt handler) while every tick takes one vsync, and by counting in a
+  state that lags; a word written by another thread is listed under both
+  kinds at confidence low instead of being called a vsync counter.
+- *Five ticks do not make a counter.* Each candidate is read at every one of
+  64 ticks (`counter_ticks`), over one free run of 37 ticks whose length
+  predicts the value, and for 40 ticks in every other state given. A word
+  that misses one tick is rejected and the evidence carries its count
+  (`memory.rejected`: "+1 on 62 of 64 ticks"). On the measured game 4 and 9
+  of the 33 and 32 five-tick candidates of two gameplay states were such
+  words.
+- *The vsync counter was sorted by value.* The order now puts the best
+  evidence first (confidence, one write per tick, the kernel's stack).
+- *The pad word was thrown out as noise.* The state had been saved with the
+  stick held, a loaded state keeps its pad until something sets another, and
+  the game's word changed on the third tick after the experiment's first
+  neutral pad, inside the two-tick window that measured noise. The pad is now
+  neutral for `settle_ticks` (8) before anything is measured, and
+  `pad_before` reports what the controller held.
+- *"The" pad latency does not exist.* A button passes through a chain: raw
+  words (0 = pressed, the pad library's buffer), the game's own word (1 =
+  pressed), its copies and edge words, each possibly a tick later. The reply
+  lists the chain as links with a latency each ([PROFILES.md](PROFILES.md#the-pad-chain)),
+  proposes the first game word as `pad.memory` (the word the game's logic
+  reads) with that word's latency, and says what the first link's is. The old
+  version, having lost the game's word, proposed a raw one and its latency of
+  2 at confidence high; both numbers were true, of different links. A
+  raw-only result is now at most confidence medium and says that it is not
+  the game's own word.
+- *A second, independent run.* Every pad word found is read through another
+  pad schedule (one button, both, the other; a tick later) and must show the
+  history the first run predicts (`verified`). On the game both raw words
+  fail it (they are filled in turn, so they have no single latency) and the
+  game's words pass.
+- *Not found is said as not found*, with what was searched (`scanned`,
+  `not_scanned`, the buttons and ticks of the pad experiment). Discovery also
+  refuses, with what to do, while an input timeline or a replay owns the pad.
+
+**`profile verify` (new).** `pcsx2_profile {action:"verify"}`, Python
+`pcsx2dbg.discover.verify_profile(client, root, profile)`, command line
+`python3 -m pcsx2dbg.discover --port N --verify profile.json`: a finished
+profile against the running game, pass or fail per field with what was
+measured (the tick PC stops once per pass; the counters count exactly on
+every tick and over a free run; the pad word shows each of two buttons in one
+bit, `pad.latency_ticks` after the pad was set, and lets go). Memory reads at
+tick stops only, so nothing it measures is shifted by measuring; nothing is
+applied. For use after editing a draft and again after an emulator update
+([PROFILES.md](PROFILES.md#checking-a-profile-profile-verify)).
+
+**The test program's discovery variant (new).** `build.py OUT --discover`
+writes a second ELF (`tq.elf`; the plain program keeps its bytes, its CRC and
+every number measured on it): a counter reached through `$gp`, a counter in
+the scratchpad written after the vertical blank, a word that counts on 31
+passes of 32, and a pad chain of five words at three latencies. The program
+still has no pad code: the chain's first word is written by the test
+(`testprog.build.SimulatedPad`, a proxy around the client), everything after
+it is the program's own code ([TESTS.md](TESTS.md#the-discovery-variant)).
+
+**Changed in replies and files.** `evidence.json`: counter rows carry `runs`
+(per state: ticks, `plus_one`, `plus_vsyncs`, `lagged`), `free_run`, `counts`,
+`region`, `why` (the evidence in words) and no longer `per`; `memory` gains
+`scanned`, `not_scanned`, `exact`, `rejected`, `rejected_count`; `pad` gains
+`chain`, `link`, `link_kind`, `verified`, `verification`, `pad_before`,
+`settle_ticks`, `which_word`, and per word `kind`, `link`, `pulse`, `region`,
+`verified`. The proposal is still `pad.words[0]`. The summary reply gains
+`with_that_confidence` and `why` on the counters and `link_kind`,
+`first_shown_after_ticks`, `verified`, `chain` on the pad. New parameters:
+`counter_ticks`, `settle_ticks`, `release_ticks`.
+
+**Tests.** `test_discover.py` runs on the discovery variant (36 checks: the
+old ones, the new cases, `profile verify` right and wrong, discovery started
+with buttons held, "no pad block found" without the stand-in) and, with a
+game, prints ranks, counts and classes (where the profile's word is, how its
+row was judged, why it was rejected) and runs `profile verify` on the
+hand-made profile. Several words of a game are true counters of passes, so
+its counter checks ask that the profile's word is among the proposals that
+share the first one's confidence, and print the rank. `test_offline.py` holds
+the classification, the chain, the prediction and the choice as pure
+functions (112 checks); `test_mcp.py` one refusal of the new action (35).
+
+**Measured** (one machine; the game runs print no addresses). The discovery
+variant: 36/36. The plain test program through the same test: 16/16, the
+proposals as before. The game, three states (a menu, gameplay, gameplay
+saved with the stick held), compared with its hand-made profile: 18/18 in
+each; loop counter first of 22 to 28 (1 to 3 at its confidence), vsync
+counter first of 20 to 28 and alone at high, pad word first of 7 with
+latency 3 and "first link after 2"; `profile verify` passes every field of
+that profile in each state. With L1/R1 and with cross/square in place of
+L2/R2 (one gameplay state each) the pad result is the same. Through the MCP
+server on the plain test program: `verify` on its profile, `discover`, then
+`verify` on the loaded draft, all passing. Before, on the two gameplay states: 13/15
+and 11/15.
+
+**Not done.** No measured state lagged, so on that game 19 to 27 words
+written by another thread stay undecided between the two kinds. Counters
+that are not an aligned u32 are not searched. A controller's way through the
+BIOS's pad modules has no repository test (the variant's first link is
+simulated). One game is one game ([ROADMAP.md](ROADMAP.md)).
+
 ## 0.11.0 (2026-12-05): awkward moments, state bytes that compare across processes, pads on several slots
 
 The follow-up to the exactness audit: its first open items measured on a game

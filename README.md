@@ -47,14 +47,15 @@ Nothing about any game is built in.
   [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
 - **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
   build under Rosetta 2. On this base (version 0.11.0): `test_offline.py`
-  106/106, `test_sessions.py` 35/35, `test_cleanup.py --emulator` 82/82 (66/66
+  112/112, `test_sessions.py` 35/35, `test_cleanup.py --emulator` 82/82 (66/66
   without `--emulator`), `test_client.py` 40/40, `v1_smoke.py --full` 70/70,
-  `test_bios.py` 158/158, `test_mcp.py` 34/34 (BIOS boot, no game); the five
+  `test_bios.py` 158/158, `test_mcp.py` 35/35 (BIOS boot, no game); the five
   game tests on the fork's test program (`test_game.py` 43/43, `test_step.py`
   8/8, `test_restore.py` 11/11, `test_observer.py` 27/27, `test_discover.py`
-  20/20) and with one commercial game (41/41, 8/8, 11/11, 25/25;
-  `test_discover.py` 11/15 there: the tick PC is found, its counter and pad
-  proposals are not the hand-made profile's); `test_exactness.py` 82/82 and 82/82 on the two; and
+  36/36 on its discovery variant) and with one commercial game (41/41, 8/8,
+  11/11, 25/25; `test_discover.py` 18/18 there in each of three states: the
+  tick PC, counters, pad word and pad latency it proposes are the hand-made
+  profile's); `test_exactness.py` 82/82 and 82/82 on the two; and
   `test_moments.py` 48/48 on a BIOS boot and 83/83 on that game over
   8,750 vsyncs from power-on: tick stepping, exact save/load (also in the
   middle of a disc read, a movie, a memory-card access and with voices
@@ -74,7 +75,7 @@ Nothing about any game is built in.
   ([agent/docs/TESTS.md](agent/docs/TESTS.md#continuous-integration)).
 - **The game tests need no game**: they run on a small test program the
   repository generates (a BIOS is still required): five tests, 43/43, 8/8,
-  11/11, 27/27 and 20/20 on macOS; with your own game they test far more of
+  11/11, 27/27 and 36/36 on macOS; with your own game they test far more of
   the emulator.
 - **Never run**: the emulator with this layer on Linux, Windows or an Intel
   Mac. The game tests were run with one commercial game only; run them with

@@ -34,14 +34,15 @@ image and a small per-game **profile** (JSON). See [docs/LEGAL.md](docs/LEGAL.md
 Base: PCSX2 v2.9.217 ([docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md); states
 made on an earlier base load only with a build of that base). Built and run on
 **macOS on Apple Silicon, as an x86_64 build under Rosetta 2**; on this base
-(version 0.11.0) `test_offline.py` 106/106, `test_sessions.py` 35/35,
+(version 0.11.0) `test_offline.py` 112/112, `test_sessions.py` 35/35,
 `test_cleanup.py --emulator` 82/82 (66/66 without `--emulator`),
 `test_client.py` 40/40, `v1_smoke.py --full` 70/70, `test_bios.py` 158/158
-and `test_mcp.py` 34/34 pass; the five game tests pass on the fork's own test
+and `test_mcp.py` 35/35 pass; the five game tests pass on the fork's own test
 program, with no game (`test_game.py` 43/43, `test_step.py` 8/8,
-`test_restore.py` 11/11, `test_observer.py` 27/27, `test_discover.py` 20/20),
-and four of them with one commercial game (41/41, 8/8, 11/11, 25/25;
-`test_discover.py` 11/15 there; [docs/TESTS.md](docs/TESTS.md)); `test_exactness.py` 82/82 and 82/82 on the two,
+`test_restore.py` 11/11, `test_observer.py` 27/27, `test_discover.py` 36/36
+on its discovery variant), and with one commercial game (41/41, 8/8, 11/11, 25/25;
+`test_discover.py` 18/18 there in each of three states: its proposals are the
+hand-made profile's; [docs/TESTS.md](docs/TESTS.md)); `test_exactness.py` 82/82 and 82/82 on the two,
 `test_moments.py` 48/48 on a BIOS boot and 83/83 on that game from power-on. What they
 prove and what they do not, claim by claim: [docs/EXACTNESS.md](docs/EXACTNESS.md). CI
 runs the emulator-free tests on Linux, macOS and Windows and builds the
