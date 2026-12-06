@@ -777,6 +777,128 @@ def input_ports_checks(c, inst, T: Checks):
     c.call("checkpoint_drop", name="in0")
 
 
+def step_pads_checks(c, inst, T: Checks):
+    """step_ticks {pads} (0.11.0): holds on several pad slots at once, on an
+    instance with two controllers."""
+    def now_of(r):
+        return {p["port"]: (int(p["now"]["buttons"], 16), p["now"]["lx"], p["now"]["ly"], p["now"]["rx"], p["now"]["ry"])
+                for p in r.get("pads", [])}
+    c.call("halt")
+    c.call("input_timeline", mode="clear")
+    c.call("run", until={"vsyncs": 2})
+    c.call("checkpoint_save", name="sp0")
+    A, B = {"buttons": 0x4000, "lx": 0x10, "ly": 0xF0}, {"buttons": 0x0010, "rx": 0x01, "ry": 0xFE}
+    r = c.call("step_ticks", until={"vsyncs": 2}, pads={"0": A, "1": B})
+    st = {p["port"]: (int(p["buttons"], 16), p["lx"], p["ly"], p["rx"], p["ry"]) for p in c.call("input_status")["pads"]}
+    want = {0: (0x4000, 0x10, 0xF0, 0x7F, 0x7F), 1: (0x0010, 0x7F, 0x7F, 0x01, 0xFE)}
+    T.ok("step_ticks pads: two slots held at once, and both controllers carry their own state after a vsync",
+         now_of(r) == want and st == want and all(p["holding"] for p in r["pads"]), r.get("pads"))
+    c.call("checkpoint_save", name="sp1")
+    r = c.call("step_ticks", until={"vsyncs": 2}, pads={"1": {"clear": True}})
+    T.ok("step_ticks pads: clearing one slot releases it (neutral) and leaves the other slot's hold",
+         now_of(r) == {0: want[0], 1: (0, 0x7F, 0x7F, 0x7F, 0x7F)}
+         and [p["holding"] for p in r["pads"]] == [True, False], r.get("pads"))
+    r = c.call("step_ticks", until={"vsyncs": 2})
+    T.ok("step_ticks without pads keeps the holds and still reports them", now_of(r) == {0: want[0]}, r.get("pads"))
+    c.call("checkpoint_restore", name="sp1")
+    r = c.call("step_ticks", until={"vsyncs": 2})
+    T.ok("checkpoint_restore brings back every slot's hold", now_of(r) == want, r.get("pads"))
+    # v1 pad_set takes its slot over; the other slot's hold stays.
+    c.call("pad_set", port=1, buttons=0x8000, lx=0x33)
+    r = c.call("step_ticks", until={"vsyncs": 2})
+    T.ok("a v1 pad_set on a slot takes that slot over; the other slot keeps its hold",
+         now_of(r) == {0: want[0], 1: (0x8000, 0x33, 0x7F, 0x7F, 0x7F)} and r["pad"]["port"] == 1 and r["pad"]["holding"],
+         {"pads": r.get("pads"), "pad": r.get("pad")})
+    for bad, wanted in (({"pad": {"buttons": 1}, "pads": {"0": {"buttons": 1}}}, "not both"),
+                        ({"pads": {"9": {"buttons": 1}}}, "slot"), ({"pads": {"0": {"lx": 256}}}, "out of range"),
+                        ({"pads": []}, "pads:")):
+        try:
+            c.call("step_ticks", until={"vsyncs": 1}, **bad)
+            T.ok(f"step_ticks rejects {bad}", False)
+        except AgentDebugError as e:
+            T.ok(f"step_ticks rejects {bad}", wanted in str(e), str(e))
+    # The same two-slot script through step_ticks {pads} and through an input timeline,
+    # from one checkpoint: the holds reach the controllers at the same vsync starts.
+    script = [({"buttons": 0x4000 if i % 3 == 0 else 0, "lx": (i * 37) & 0xFF, "ly": 0x7F},
+               {"buttons": 0x0020 if i % 4 == 1 else 0, "rx": (i * 53) & 0xFF, "ry": (255 - i) & 0xFF}) for i in range(16)]
+
+    def as_entry(i, d):
+        return [i, d.get("buttons", 0), d.get("lx", 0x7F), d.get("ly", 0x7F), d.get("rx", 0x7F), d.get("ry", 0x7F)]
+    c.call("checkpoint_restore", name="sp0")
+    c.call("input_log", on=True, path="sp_step.inputs")
+    by_step = []
+    for p0, p1 in script:
+        r = c.call("step_ticks", until={"vsyncs": 1}, pads={"0": p0, "1": p1}, hash=True)
+        by_step.append((r["stop"]["ee_cycle"], r["stop"]["iop_cycle"], r["root_hash"], tuple(sorted(now_of(r).items()))))
+    c.call("input_log", on=False)
+    c.call("step_ticks", until={"vsyncs": 2}, pads={"0": {"clear": True}, "1": {"clear": True}})
+    c.call("checkpoint_restore", name="sp0")
+    c.call("input_log", on=True, path="sp_line.inputs")
+    c.call("input_timeline", ports={"0": [as_entry(i, x[0]) for i, x in enumerate(script)],
+                                    "1": [as_entry(i, x[1]) for i, x in enumerate(script)]})
+    by_line = []
+    for _ in script:
+        r = c.call("run", until={"vsyncs": 1})
+        h = c.call("hash_regions")
+        pads = {p["port"]: (int(p["buttons"], 16), p["lx"], p["ly"], p["rx"], p["ry"]) for p in c.call("input_status")["pads"]}
+        by_line.append((r["stop"]["ee_cycle"], r["stop"]["iop_cycle"], h["root_hash"], tuple(sorted(pads.items()))))
+    c.call("input_log", on=False)
+    c.call("input_timeline", mode="clear")
+    c.call("run", until={"vsyncs": 2})
+    T.ok("step_ticks {pads} == a two-slot input timeline (16 vsyncs from a checkpoint: cycles, region hashes and both "
+         "controllers at every vsync)", by_step == by_line,
+         next((i for i in range(len(script)) if by_step[i] != by_line[i]), None))
+    ls, ll = input_logs.read_log(inst.root / "sp_step.inputs"), input_logs.read_log(inst.root / "sp_line.inputs")
+    same = [{k: (p["buttons"], p["lx"], p["ly"], p["rx"], p["ry"]) for k, p in r["pads"].items()} for r in ls.records] == \
+           [{k: (p["buttons"], p["lx"], p["ly"], p["rx"], p["ry"]) for k, p in r["pads"].items()} for r in ll.records]
+    T.ok("the input logs of both runs hold the same pads per vsync; the step_ticks holds are logged as source v1 on "
+         "both slots, the timeline as timeline", same and ls.summary()["sources"] == ["v1"]
+         and ll.summary()["sources"] == ["timeline"], [ls.summary()["sources"], ll.summary()["sources"]])
+    c.call("checkpoint_drop", name="sp0")
+    c.call("checkpoint_drop", name="sp1")
+
+
+def renderer_warning_checks(sess, c_sw, T: Checks):
+    """0.11.0: GS reads say when the renderer is not the software renderer (they
+    are then approximate and not neutral for the GS: EXACTNESS.md, GS-03)."""
+    sw = [c_sw.call("gs_field", path="rw/f.png"), c_sw.call("gs_vram", path="rw/v.bin"),
+          c_sw.call("mem_hash", space="gs", addr=0, len=4096)]
+    T.ok("software renderer: GS reads carry no renderer_warning", all("renderer_warning" not in r for r in sw),
+         [r.get("renderer_warning") for r in sw])
+    # A hardware renderer this platform has: Metal on macOS, Vulkan elsewhere.  (The Null renderer
+    # cannot stand in: on this base it aborts at the first primitive that asks for coverage alpha.)
+    hw = 17 if sys.platform == "darwin" else 14
+    try:
+        inst = sess.launch("hwrender", LaunchConfig(bios_only=True, unlimited=True, lease_s=120, renderer=hw,
+                                                    rtc="2026-01-01 00:00:00"))
+        c = inst.client()
+        c.wait_vm(60)
+        c.call("run", until={"vsyncs": 300}, timeout_s=120)
+    except Exception as e:  # noqa: BLE001
+        print(f"[SKIP] renderer {hw} did not start here ({type(e).__name__}): the renderer_warning of a hardware "
+              "renderer was not checked", flush=True)
+        T.metric("renderer_warning_checked", False)
+        return
+    got = {"gs_field": c.call("gs_field", path="rw/f.png"), "gs_vram": c.call("gs_vram", path="rw/v.bin"),
+           "mem_hash": c.call("mem_hash", space="gs", addr=0, len=4096),
+           "mem_read": c.call("mem_read", space="gs", addr=0, len=16),
+           "capture_start": c.call("capture_start", dir="rw/cap", fields=True, contents=False)}
+    c.call("capture_stop")
+    plain = c.call("capture_start", dir="rw/cap2", fields=False, contents=False)
+    c.call("capture_stop")
+    T.ok(f"a hardware renderer ({hw}): gs_field, gs_vram, GS memory reads and hashes and a capture with fields each "
+         "carry renderer_warning; a capture without fields does not",
+         all("software renderer" in str(r.get("renderer_warning")) for r in got.values())
+         and got["gs_field"]["renderer"] == hw and "renderer_warning" not in plain,
+         {k: r.get("renderer_warning") for k, r in got.items()})
+    ref = c.call("config")["config"]["reference"]
+    T.ok("... and the reference configuration check names the renderer",
+         ref["conforms"] is False and [d["key"] for d in ref["deviations"]] == ["gs.renderer"]
+         and c.call("hello")["emulator"]["reference_config"] is False, ref)
+    T.metric("renderer_warning_checked", True)
+    sess.shutdown("hwrender")
+
+
 def busy_checks(c, inst, T: Checks):
     """0.7.0: a request that outlives the client's timeout says busy, with the
     run to wait for; the late reply is never read; a client that gives up while
@@ -888,11 +1010,13 @@ def main() -> int:
         fast.client().wait_vm(60)
         fast.client().call("run", until={"vsyncs": 600}, timeout_s=120)   # the BIOS menu: it reads the pad
         input_ports_checks(fast.client(), fast, T)
+        step_pads_checks(fast.client(), fast, T)
         busy_checks(fast.client(), fast, T)
         fast_instance_checks(fast.client(), fast, T)
         report["shutdown_after_stops"] = sd = sess.shutdown("fast")
         T.ok("shutdown command ends the emulator within 5 s after 1,500 stops",
              sd.get("clean_exit") and sd.get("exit_s", 99) < 5, sd)
+        renderer_warning_checks(sess, inst.client(), T)
     except Exception as e:  # noqa: BLE001
         T.ok("no exception", False, f"{type(e).__name__}: {e}\n{traceback.format_exc()}")
     finally:

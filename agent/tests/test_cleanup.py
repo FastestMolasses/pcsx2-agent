@@ -682,13 +682,21 @@ def main() -> int:
                 from pcsx2dbg.launcher import DEFAULT_LOCK
                 a.lock = str(DEFAULT_LOCK)
             os.environ["PCSX2_SESSIONS_REGISTRY"] = str(root / "emu-registry")
+            # A keep root of its own, like the registry, and where the default layout
+            # puts it (<scratch base>/keep, the root `clean --only <base>` lists).  With
+            # the caller's PCSX2_AGENT_KEEP (a folder other sessions keep things in)
+            # `clean` listed and tidied their folders too while this test's sessions
+            # lived, the check "clean leaves a running session alone" failed on them,
+            # and the last checks did not find this test's own keep folders.
+            os.environ["PCSX2_AGENT_KEEP"] = str(root / "emu" / "keep")
             try:
                 emulator_part(a)
             finally:
-                if saved["PCSX2_SESSIONS_REGISTRY"] is None:
-                    os.environ.pop("PCSX2_SESSIONS_REGISTRY", None)
-                else:
-                    os.environ["PCSX2_SESSIONS_REGISTRY"] = saved["PCSX2_SESSIONS_REGISTRY"]
+                for k in ("PCSX2_SESSIONS_REGISTRY", "PCSX2_AGENT_KEEP"):
+                    if saved[k] is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = saved[k]
     if own:
         shutil.rmtree(root, ignore_errors=True)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed"

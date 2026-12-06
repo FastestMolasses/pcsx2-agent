@@ -92,6 +92,13 @@ def main():
         T.ok("step_ticks (one request: pad, 2 ticks, read, hash)", not err and r["ticks_run"] == 2 and r["paused"]
              and len(r["reads"]) == 1 and "ee_ram" in r["hashes"], r)
         m.tool("pcsx2_step_ticks", until={"vsyncs": 1}, pad={"clear": True})
+        err, r = m.tool("pcsx2_step_ticks", until={"vsyncs": 2}, pads={"0": {"buttons": 0x4000, "lx": 9}})
+        T.ok("step_ticks pads (0.11.0): a hold per slot, reported with the controller's state", not err
+             and [(x["port"], x["holding"], x["now"]["lx"]) for x in r.get("pads", [])] == [(0, True, 9)], r)
+        m.tool("pcsx2_step_ticks", until={"vsyncs": 2}, pads={"0": {"clear": True}})
+        err, r = m.tool("pcsx2_state_info", activity=True)
+        T.ok("state_info activity (0.11.0): what the devices are doing, next to where the VM stands", not err
+             and r["paused"] and {"cdvd", "ipu", "dma", "memcard", "spu2", "events"} <= set(r.get("activity", {})), r)
         m.tool("pcsx2_tick", pc=0)
         err, r = m.tool("pcsx2_capture", action="start", dir="s", keyframe_every=30, fields=True)
         T.ok("capture start", not err, r)

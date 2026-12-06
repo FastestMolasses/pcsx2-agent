@@ -57,6 +57,55 @@ INTERNALS = "PCSX2 Internal Structures.dat"
 CODE_AFTER_TAG = 0x20 + 0x2AC      # cpuRegs.code: the 32-byte "cpuRegs" tag, then the struct (cpuRegs.pc is the 4 bytes before)
 
 
+class EndState:
+    """The END instrument (agent/docs/EXACTNESS.md): a digest of every entry of
+    a save state, and of GS local memory.  `masked` counts the states read
+    ("states") and those in which cpuRegs.code was found next to the PC and
+    left out ("cpuRegs.code"): the two must be equal."""
+
+    def __init__(self):
+        self.masked: dict = {}
+
+    def of_file(self, path: Path, pc: int) -> dict:
+        """{entry name: digest} of the state file `path`, saved while the EE stood at `pc`."""
+        out = {}
+        self.masked["states"] = self.masked.get("states", 0) + 1
+        with zipfile.ZipFile(path) as z:
+            for i in z.infolist():
+                if i.filename in SKIP_ENTRIES:
+                    continue
+                data = z.read(i.filename)
+                if i.filename == INTERNALS:
+                    # cpuRegs.code ("current instruction") follows cpuRegs.pc.  The recompiler uses it as
+                    # a scratch variable while it compiles, so its value depends on when code was last
+                    # compiled; nothing reads it before writing it.  Zeroed here, and only when the four
+                    # bytes before it are the PC, so that a layout change cannot hide other bytes.
+                    at = data.find(b"cpuRegs\0")
+                    k = at + CODE_AFTER_TAG
+                    if at >= 0 and int.from_bytes(data[k - 4:k], "little") == pc:
+                        data = data[:k] + bytes(4) + data[k + 4:]
+                        self.masked["cpuRegs.code"] = self.masked.get("cpuRegs.code", 0) + 1
+                out[i.filename] = hashlib.sha1(data).hexdigest()[:16]
+        return out
+
+    def take(self, c, root: Path, tag: str) -> dict:
+        """Digest of every entry of a save state made now, and of GS local memory."""
+        name = f"end_{tag}.p2s"
+        # Twice: a state carries each GIF path's `readAmount` (bytes the GS thread has still to
+        # take from the host-side packet buffer), which a save itself changes and a load zeroes.
+        # It is not machine state; after one save it is settled, so the second file is canonical.
+        c.call("state_save", path=name, compression="store", timeout=120)
+        c.call("state_save", path=name, compression="deflate", timeout=120)
+        pc = c.call("state")["pc"]
+        out = self.of_file(Path(root) / name, int(pc, 16) if isinstance(pc, str) else pc)
+        (Path(root) / name).unlink()
+        side = Path(root) / (name + ".json")
+        if side.is_file():
+            side.unlink()
+        out["(gs local memory)"] = c.call("mem_hash", space="gs", addr=0, len=4 << 20)["xxh3"]
+        return out
+
+
 def first_diff(a: list, b: list):
     n = min(len(a), len(b))
     i = next((i for i in range(n) if a[i] != b[i]), None)
@@ -111,7 +160,6 @@ def main() -> int:
     only = set(a.only.split(",")) if a.only else None
     rnd = random.Random(a.seed)
     findings: dict = {}
-    masked: dict = {}
     try:
         lock = None if a.held_lock else a.lock
         with Session(scratch_base=a.scratch, lock=lock, held_lock=a.held_lock, label="test_exactness") as sess:
@@ -157,36 +205,11 @@ def main() -> int:
                     raise RuntimeError(f"unexpected stop {r['stop']}")
                 return record(r["stop"])
 
+            ES = EndState()
+            masked = ES.masked
+
             def end_state(tag: str) -> dict:
-                """Digest of every entry of a save state made now, and of GS local memory."""
-                name = f"end_{tag}.p2s"
-                # Twice: a state carries each GIF path's `readAmount` (bytes the GS thread has still to
-                # take from the host-side packet buffer), which a save itself changes and a load zeroes.
-                # It is not machine state; after one save it is settled, so the second file is canonical.
-                c.call("state_save", path=name, compression="store", timeout=120)
-                c.call("state_save", path=name, compression="deflate", timeout=120)
-                out = {}
-                pc = c.call("state")["pc"]
-                pc = int(pc, 16) if isinstance(pc, str) else pc
-                with zipfile.ZipFile(root / name) as z:
-                    for i in z.infolist():
-                        if i.filename in SKIP_ENTRIES:
-                            continue
-                        data = z.read(i.filename)
-                        if i.filename == INTERNALS:
-                            # cpuRegs.code ("current instruction") follows cpuRegs.pc.  The recompiler uses it as
-                            # a scratch variable while it compiles, so its value depends on when code was last
-                            # compiled; nothing reads it before writing it.  Zeroed here, and only when the four
-                            # bytes before it are the PC, so that a layout change cannot hide other bytes.
-                            at = data.find(b"cpuRegs\0")
-                            k = at + CODE_AFTER_TAG
-                            if at >= 0 and int.from_bytes(data[k - 4:k], "little") == pc:
-                                data = data[:k] + bytes(4) + data[k + 4:]
-                                masked["cpuRegs.code"] = masked.get("cpuRegs.code", 0) + 1
-                        out[i.filename] = hashlib.sha1(data).hexdigest()[:16]
-                (root / name).unlink()
-                out["(gs local memory)"] = c.call("mem_hash", space="gs", addr=0, len=4 << 20)["xxh3"]
-                return out
+                return ES.take(c, root, tag)
 
             def stepped(setup=None, each=None, teardown=None, tag="v", count: int = n):
                 reset()
@@ -201,8 +224,10 @@ def main() -> int:
                     teardown()
                 return recs, end_state(tag)
 
-            def freerun(setup=None, during=None, teardown=None, tag="f", chunks=(n,)):
-                """Runs with no stop inside each chunk; `during` runs on another thread while the VM runs."""
+            def freerun(setup=None, during=None, teardown=None, tag="f", chunks=(n,), blocking=True):
+                """Runs with no stop inside each chunk; `during` runs on another thread, on its own
+                connection, while the VM runs.  blocking False: the run is started `async` and awaited
+                with `run_wait` in slices."""
                 reset()
                 if setup:
                     setup()
@@ -213,10 +238,11 @@ def main() -> int:
                     th.start()
                 try:
                     for k in chunks:
-                        if not during:
+                        if not during or blocking:
+                            # One blocking `run`: the other client's requests are answered by the server
+                            # thread of its own connection while this one waits for the stop.
                             r = c.call("run", until={"vsyncs": k}, timeout_s=600)
                             continue
-                        # async, so that the server is free to answer the other client while the VM runs
                         seq = c.call("run", until={"vsyncs": k}, **{"async": True})["run_seq"]
                         while True:
                             r = c.call("run_wait", run_seq=seq, timeout_s=0.2)
@@ -254,7 +280,7 @@ def main() -> int:
             T.metric("baseline_last_record", U[-1])
             T.metric("state_entries_compared", len(U_end))
             T.ok("the end-state instrument found cpuRegs.code next to the PC (the one field it leaves out)",
-                 masked.get("cpuRegs.code", 0) >= 2, masked)
+                 masked.get("cpuRegs.code", 0) == masked.get("states") >= 2, masked)
             U_set = {tuple(r) for r in U}
 
             def end_diff(end: dict) -> list:
@@ -311,7 +337,12 @@ def main() -> int:
             # ---------------------------------------------------------------- hot PCs, sampled
             hot_ee: dict = {}
             hot_iop: dict = {}
-            c2 = inst.client()
+            # A second connection of its own.  (Before 0.11.0 this was `inst.client()`, which returns the
+            # instance's one Client: the "second client" shared the first one's connection and lock, so its
+            # requests ran between the first one's, never during them.)
+            from pcsx2dbg.client import Client
+            c2 = Client(inst.port)
+            T.ok("the second client is a connection of its own", c2 is not c, None)
 
             def sampler(stop_flag):
                 while not stop_flag.is_set():
@@ -336,8 +367,16 @@ def main() -> int:
                 T.ok(f"{what}: after {long_n} vsyncs the end record equals the run without it", d is None, d)
                 T.ok(f"{what}: ... and every save-state entry and GS local memory", not ed, ed)
             recs, end = freerun(during=sampler, tag="poll_state", chunks=(long_n,))
+            polls_blocking = sum(hot_ee.values())
             if want("poll_state"):
-                compare_long("poll_state", "`state` polled from a second client while running", recs, end)
+                compare_long("poll_state", "`state` polled from a second connection during one blocking `run`", recs, end)
+                T.ok("a blocking `run` on one connection does not keep another connection's `state` waiting "
+                     "(it was answered while the VM ran)", polls_blocking > 0, polls_blocking)
+            T.metric("state_polls_during_blocking_run", polls_blocking)
+            recs, end = freerun(during=sampler, tag="poll_state_async", chunks=(long_n,), blocking=False)
+            if want("poll_state"):
+                compare_long("poll_state_async", "`state` polled from a second connection during an `async` run "
+                             "awaited with `run_wait`", recs, end)
             T.metric("state_polls_while_running", sum(hot_ee.values()))
 
             def as_int(v):
