@@ -644,16 +644,94 @@ def discover_checks(T: Checks, tmp: Path):
          and role("01000000", "00000000") == ("pressed", 2) and role("00000000", "01000000") == ("released", 2)
          and role("01011010", "00000000") is None and role("01111111", "11111111") is None
          and role("00000000", "00000000") is None)
+    # Counters: exact over every tick or rejected; the kind by counting where a run lagged, else by the writer.
+    run = lambda vals, dv, state="current": D.counter_run(vals, dv, state)  # noqa: E731
+    even = run(list(range(100, 141)), [1] * 40)
+    lag = [1, 2] * 20
+    vs_vals = [500]
+    for v in lag:
+        vs_vals.append(vs_vals[-1] + v)
+    mkc = lambda addr, runs, **kw: {"addr": addr, "value": 1000, "runs": runs, **kw}  # noqa: E731
+    decoy = list(range(40))
+    decoy[20:] = [v - 1 for v in decoy[20:]]
+    rows = [mkc(0x10, [even], stack="main", writes_per_tick=1, depth_below_loop=16),
+            mkc(0x14, [even], stack="main", writes_per_tick=1, depth_below_loop=0),
+            mkc(0x20, [even], stack="kernel", writes_per_tick=1),
+            mkc(0x30, [even], stack="other", writes_per_tick=1),
+            mkc(0x34, [even], stack=None),
+            mkc(0x40, [run(decoy, [1] * 39)], stack="main", writes_per_tick=1),
+            mkc(0x44, [even], stack="main", writes_per_tick=1, free_run={"ticks": 37, "vsyncs": 37, "step": 36})]
+    lp, vc, rj, note = D.classify_counters(rows)
+    T.ok("discover counters, every tick one vsync: the main loop's stack makes a loop counter (the one written "
+         "closest to the loop first), the kernel's a vsync counter, another thread's or no writer both at confidence "
+         "low; a word that missed one tick of 39, or the free run by one, is rejected with the count",
+         [(r["addr"], r["confidence"]) for r in lp] == [(0x14, "high"), (0x10, "high"), (0x30, "low"), (0x34, "low")]
+         and [(r["addr"], r["confidence"]) for r in vc] == [(0x20, "high"), (0x30, "low"), (0x34, "low")]
+         and [r["addr"] for r in rj] == [0x40, 0x44] and "+1 on 38 of 39 ticks" in rj[0]["why"]
+         and "+36 over a free run of 37 ticks" in rj[1]["why"] and "count alike" in note
+         and all(r.get("either") for r in lp[2:]) and "+1 on 40 of 40 ticks" in lp[0]["why"][0], [lp, vc, rj, note])
+    rows = [mkc(0x10, [even, run(list(range(7, 48)), lag, "loading.p2s")], stack="other", writes_per_tick=1),
+            mkc(0x20, [even, run(vs_vals, lag, "loading.p2s")], stack="other", writes_per_tick=1),
+            mkc(0x30, [even, run([5] * 41, lag, "loading.p2s")], stack="main", writes_per_tick=1)]
+    lp, vc, rj, note = D.classify_counters(rows)
+    T.ok("discover counters, a state that lags: counting decides (the writer's stack no longer matters), and a word "
+         "that stands still there is rejected",
+         [(r["addr"], r["counts"], r["confidence"]) for r in lp] == [(0x10, "ticks", "high")]
+         and [(r["addr"], r["counts"], r["confidence"]) for r in vc] == [(0x20, "vsyncs", "high")]
+         and [r["addr"] for r in rj] == [0x30] and "loading.p2s" in rj[0]["why"] and note is None, [lp, vc, rj])
+    # The pad chain: prediction, links, the word to name.
+    A, B = 0x0100, 0x0200
+    sched = D.pad_schedule([A, B])
+    pw = lambda role, lat, forms=(1, 2), pulse=(1, 1): {"role": role, "latency_ticks": [lat, lat], "forms": list(forms),  # noqa: E731
+                                                        "pulse": list(pulse)}
+    T.ok("discover pad prediction: a held word shows the pad of latency - 1 ticks earlier, an edge word the tick a "
+         "button went down or up; the schedule presses on odd and even ticks and overlaps",
+         sched == [A, A, A, A | B, A | B, B, B]
+         and D.predict_pad_word(pw("held", 1), [A, B], sched, 9) == [1, 1, 1, 3, 3, 2, 2, 0, 0]
+         and D.predict_pad_word(pw("held", 3), [A, B], sched, 11) == [0, 0, 1, 1, 1, 3, 3, 2, 2, 0, 0]
+         and D.predict_pad_word(pw("pressed", 2), [A, B], sched, 9) == [0, 1, 0, 0, 2, 0, 0, 0, 0]
+         and D.predict_pad_word(pw("pressed", 1, pulse=(2, 2)), [A, B], sched, 9) == [1, 1, 0, 2, 2, 0, 0, 0, 0]
+         and D.predict_pad_word(pw("released", 1), [A, B], sched, 9) == [0, 0, 0, 0, 0, 1, 0, 2, 0])
+    mkw = lambda addr, kind, lat, **kw: {"addr_int": addr, "addr": hex(addr), "kind": kind, "latency_ticks": [lat, lat],  # noqa: E731
+                                         "role": "held" if kind != "edge" else "pressed", "form": "byteswapped",
+                                         "verified": True, **kw}
+    words = [mkw(0x100, "raw", 2, form="direct"), mkw(0x104, "raw", 3, form="direct", verified=False),
+             mkw(0x200, "game", 3), mkw(0x202, "game", 4), mkw(0x210, "edge", 3)]
+    best, conf, note = D.choose_pad_word(words)
+    T.ok("discover pad chain: links by latency with their raw, game and edge words; the word to name is the first "
+         "held word in the game's own form, not the raw one that shows a button earlier and not its later copy",
+         D.pad_chain(words) == [{"link": 1, "latency_ticks": 2, "raw_words": 1, "game_words": 0, "edge_words": 0},
+                                {"link": 2, "latency_ticks": 3, "raw_words": 1, "game_words": 1, "edge_words": 1},
+                                {"link": 3, "latency_ticks": 4, "raw_words": 0, "game_words": 1, "edge_words": 0}]
+         and best["addr_int"] == 0x200 and conf == "high" and note is None, [best, conf, note])
+    raw_only = [w for w in words if w["kind"] != "game"]
+    best, conf, note = D.choose_pad_word(raw_only)
+    b2, c2, n2 = D.choose_pad_word([dict(words[2], verified=False), words[3]])
+    T.ok("discover pad chain: with raw words only the proposal is a raw word at confidence medium and says it is not "
+         "the game's own (the edge words tell when the game looks); a game word that failed the second run is not "
+         "preferred; edge words alone give no proposal",
+         best["addr_int"] == 0x100 and conf == "medium" and "NOT the word the game's logic reads" in note
+         and "after 3 tick(s)" in note and b2["addr_int"] == 0x202 and c2 == "high"
+         and D.choose_pad_word([words[4]]) == (None, "low", None), [best, conf, note])
+    T.ok("discover pad: neutral means no button and centred sticks",
+         D.pad_is_neutral({"buttons": "0x00000000", "lx": 127, "ly": 128, "rx": 127, "ry": 127}) and D.pad_is_neutral(None)
+         and not D.pad_is_neutral({"buttons": "0x00000000", "lx": 127, "ly": 0, "rx": 127, "ry": 127})
+         and not D.pad_is_neutral({"buttons": "0x00004000", "lx": 127, "ly": 127, "rx": 127, "ry": 127}))
     T.ok("discover buttons: names and one-bit masks; anything else says what is allowed",
          D.button_mask("L2") == 0x0100 and D.button_mask("0x4000") == 0x4000 and D.button_mask(8) == 8
          and _raises(lambda: D.button_mask("fire"), D.DiscoverError, "one-bit libpad mask")
          and _raises(lambda: D.button_mask(0x4100), D.DiscoverError, "one-bit libpad mask"))
     ev = {"version": "9.9.9", "game": {"kind": "disc", "serial": "SLUS-00000", "crc": "0x12345678"},
           "tick": {"chosen": {"pc": "0x00100010", "confidence": "high"}},
-          "memory": {"loop_counter": [{"addr": "0x00200000", "confidence": "high"}, {"addr": "0x00200040", "confidence": "low"}],
-                     "vsync_counter": [], "rng": {"candidates": [{"addr": "0x00200020", "confidence": "low", "evidence": "e"}]}},
-          "pad": {"found": True, "port": 0, "latency_ticks": 3, "confidence": "high",
-                  "words": [{"addr": "0x00200010", "role": "held", "form": "byteswapped", "polarity": "active_high"}]}}
+          "memory": {"loop_counter": [{"addr": "0x00200000", "confidence": "high", "why": ["+1 on 64 of 64 ticks"]},
+                                      {"addr": "0x00200040", "confidence": "low"}],
+                     "vsync_counter": [], "exact_ticks": 64, "rejected_count": 3,
+                     "rng": {"candidates": [{"addr": "0x00200020", "confidence": "low", "evidence": "e"}]}},
+          "pad": {"found": True, "port": 0, "latency_ticks": 3, "confidence": "high", "link": 2, "link_kind": "game",
+                  "first_shown_after_ticks": 2, "verified": True, "chain": [{"link": 1}, {"link": 2}],
+                  "latency_note": "both are true, of different links",
+                  "words": [{"addr": "0x00200010", "role": "held", "form": "byteswapped", "polarity": "active_high",
+                             "kind": "game"}]}}
     d = D.build_draft(ev)
     (tmp / "draft.json").write_text(json.dumps(d))
     pr = Profile.load(tmp / "draft.json")
@@ -663,15 +741,21 @@ def discover_checks(T: Checks, tmp: Path):
          and pr.pad == {"port": 0, "latency_ticks": 3, "memory": "pad"} and pr.extra["draft"] is True
          and pr.extra["discover"]["confidence"] == {"tick.pc": "high", "memory.loop_counter": "high", "memory.pad": "high",
                                                     "pad.latency_ticks": "high", "memory.rng": "low"}
-         and "DRAFT" in pr.name and pr.summary().get("draft") is True, d)
+         and "DRAFT" in pr.name and pr.summary().get("draft") is True
+         and "the game's own button word" in pr.memory["pad"]["note"] and "link 2 of 2" in pr.memory["pad"]["note"]
+         and "after 2 tick(s)" in pr.memory["pad"]["note"] and "0 of them with the same confidence" in pr.memory["loop_counter"]["note"], d)
     T.ok("discover draft: no verified tick PC, no draft; an ELF booted directly gets the crc alone",
          D.build_draft({"tick": {"chosen": None}}) is None
          and "serial" not in D.build_draft({"game": {"kind": "elf", "serial": "tp", "crc": "0xa342189b"},
                                             "tick": {"chosen": {"pc": "0x0010008c", "confidence": "medium"}}}))
     sm = D.summarize(ev)
     T.ok("discover summary: the short form names each proposal or says it was not found",
-         sm["tick"]["pc"] == "0x00100010" and sm["loop_counter"] == {"addr": "0x00200000", "confidence": "high", "candidates": 2}
-         and sm["vsync_counter"] == {"found": False} and sm["pad"]["latency_ticks"] == 3 and sm["rng"]["addr"] == "0x00200020", sm)
+         sm["tick"]["pc"] == "0x00100010" and sm["loop_counter"] == {"addr": "0x00200000", "confidence": "high", "candidates": 2,
+                                                                   "with_that_confidence": 1, "why": ["+1 on 64 of 64 ticks"]}
+         and sm["vsync_counter"]["found"] is False and "every one of 64 ticks" in sm["vsync_counter"]["note"]
+         and "3 did so on some" in sm["vsync_counter"]["note"]
+         and sm["pad"]["latency_ticks"] == 3 and sm["pad"]["link_kind"] == "game" and sm["pad"]["first_shown_after_ticks"] == 2
+         and "both are true" in sm["pad"]["latency_note"] and sm["rng"]["addr"] == "0x00200020", sm)
 
 
 def synth_take(dirpath: Path, name: str, n: int = 40, start_vsync: int = 0, start_tick: int = 0, shift_from: int | None = None,

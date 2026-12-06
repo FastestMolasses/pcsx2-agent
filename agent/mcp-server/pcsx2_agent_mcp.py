@@ -403,12 +403,29 @@ def t_profile(a):
         if root is None:
             raise ValueError("discover writes its draft and evidence under the instance root, and this instance "
                              "reports none: launch the game with pcsx2_launch")
-        kw = {k: v for k, v in _pick(a, "states", "verify_ticks", "buttons", "hold_ticks", "skip", "wide",
-                                     "restore").items() if v is not None}
+        kw = {k: v for k, v in _pick(a, "states", "verify_ticks", "buttons", "hold_ticks", "release_ticks",
+                                     "settle_ticks", "counter_ticks", "skip", "wide", "restore").items() if v is not None}
         if a.get("port") is not None:
             kw["port"] = int(a["port"])
         return profile_discover.discover(c, root, out=str(a.get("out") or "discover"), **kw)
-    raise ValueError("action: load | show | check | apply | read | unload | discover")
+    if act == "verify":
+        # The loaded profile against the running game, by experiment (PROFILES.md "profile verify").
+        prof = _profile()
+        name, c = BRIDGE.client(a.get("instance"))
+        root = BRIDGE.root(name)
+        if root is None:
+            raise ValueError("verify writes verify.json under the instance root, and this instance reports none: "
+                             "launch the game with pcsx2_launch")
+        prof.require_game(c.call("hello"), allow)
+        kw = {k: v for k, v in _pick(a, "buttons", "hold_ticks", "release_ticks", "settle_ticks", "restore").items()
+              if v is not None}
+        if a.get("verify_ticks") is not None:
+            kw["ticks"] = int(a["verify_ticks"])
+        r = profile_discover.verify_profile(c, root, prof, out=str(a.get("out") or "verify"), **kw)
+        for f in r["fields"].values():        # the per-word histories stay in verify.json
+            f.pop("words", None)
+        return r
+    raise ValueError("action: load | show | check | apply | read | unload | discover | verify")
 
 
 def t_run_wait(a):
@@ -962,20 +979,20 @@ TOOLS = [
      "implementation, tests, roadmap, changelog. A long page is cut and the reply names its file. Needs nothing.",
      obj({"topic": S}, instance=False)),
     ("pcsx2_profile", t_profile,
-     "The per-game profile (JSON: tick PC, named memory, symbols; pcsx2_help {topic:'profiles'} explains how to "
-     "make one). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets "
+     "The per-game profile (JSON: tick PC, named memory, symbols; how to make one: pcsx2_help {topic:'profiles'}). "
+     "load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets "
      "the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that "
-     "comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 "
-     "bytes); show; unload. load, show and unload work without an instance. With a profile loaded, "
+     "comparison alone; apply {symbols, reset}; read {names?} = the named memory now; show; unload. load, show "
+     "and unload work without an instance. With a profile loaded, "
      "pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover (game in a "
-     "menu or in gameplay; about a minute) proposes tick PC, counters, pad word and latency (it presses two "
-     "buttons) and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root "
-     "and applies nothing; review the draft, then load it.",
-     obj({"action": enum("load", "show", "check", "apply", "read", "unload", "discover"),
+     "menu or in gameplay; about a minute; presses two buttons) proposes tick PC, counters, the pad word with "
+     "latency and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root "
+     "and applies nothing; review, load, then verify: pass/fail per field of the loaded profile by experiment.",
+     obj({"action": enum("load", "show", "check", "apply", "read", "unload", "discover", "verify"),
           "path": d("default PCSX2_AGENT_PROFILE", **S), "apply": B, "symbols": B, "reset": B, "names": ARR,
           "allow_profile_mismatch": B,
-          "states": d("discover: other .p2s of the game to verify the tick in", **ARR),
-          "buttons": d("discover: two buttons (default l2, r2)", **ARR), "port": N, "verify_ticks": N,
+          "states": d("discover: other .p2s of the game", **ARR),
+          "buttons": d("two buttons (default l2, r2)", **ARR), "port": N, "verify_ticks": N,
           "skip": d("discover: counters, pad, rng", **ARR), "wide": B, "out": S})),
     # ---------------------------------------------------------------- run control
     ("pcsx2_run", t_run,

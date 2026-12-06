@@ -86,6 +86,9 @@ def main():
         err, r = m.tool("pcsx2_profile", action="discover")
         T.ok("profile discover on a BIOS boot is refused and says what to do first", err
              and "no game is running" in str(r) and "pcsx2_run" in str(r), r)
+        err, r = m.tool("pcsx2_profile", action="verify")
+        T.ok("profile verify without a loaded profile says to load one", err and "pcsx2_profile" in str(r)
+             and "load" in str(r), r)
         err, r = m.tool("pcsx2_tick", pc=0x80000200)
         err, r = m.tool("pcsx2_step_ticks", ticks=2, pad={"buttons": 0x4000}, reads=[[0x80000200, 4]],
                         read_format="base64", hash=["ee_ram"])

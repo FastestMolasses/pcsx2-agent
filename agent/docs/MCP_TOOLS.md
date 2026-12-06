@@ -3,7 +3,7 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 33973 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 33961 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
@@ -45,7 +45,7 @@ Parameters: `topic`
 
 ## `pcsx2_profile`
 
-The per-game profile (JSON: tick PC, named memory, symbols; pcsx2_help {topic:'profiles'} explains how to make one). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that comparison alone; apply {symbols, reset}; read {names?} = the named memory now (hex, and the value up to 8 bytes); show; unload. load, show and unload work without an instance. With a profile loaded, pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover (game in a menu or in gameplay; about a minute) proposes tick PC, counters, pad word and latency (it presses two buttons) and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root and applies nothing; review the draft, then load it.
+The per-game profile (JSON: tick PC, named memory, symbols; how to make one: pcsx2_help {topic:'profiles'}). load {path} validates it and, when an instance runs, checks its serial/crc against the disc, sets the tick PC and loads its symbols (another game is an error; allow_profile_mismatch overrides); check = that comparison alone; apply {symbols, reset}; read {names?} = the named memory now; show; unload. load, show and unload work without an instance. With a profile loaded, pcsx2_step_ticks takes reads:'profile' and pcsx2_table spans:'profile'. No profile yet: discover (game in a menu or in gameplay; about a minute; presses two buttons) proposes tick PC, counters, the pad word with latency and RNG with evidence and confidence, writes profile.draft.json and evidence.json under the root and applies nothing; review, load, then verify: pass/fail per field of the loaded profile by experiment.
 
 Parameters: `action`, `path`, `apply`, `symbols`, `reset`, `names`, `allow_profile_mismatch`, `states`, `buttons`, `port`, `verify_ticks`, `skip`, `wide`, `out`
 
