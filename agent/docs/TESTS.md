@@ -329,6 +329,9 @@ engine files and the 14 hooked upstream files with `clang++-15` and
 x86_64 (MSVC through CMake), run 47588704403. The emulator was still never
 started on Windows or Linux.
 
+On the discovery follow-up's commits (no engine source changed, so only Agent
+CI ran): green on six jobs, run 47596364637.
+
 ### History
 
 The sections below are earlier measurements, oldest base first; they stay for
