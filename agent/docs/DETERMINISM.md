@@ -178,9 +178,12 @@ as upstream compiles them and still split blocks while armed.
 | Halting at any stop probe (EE or IOP) against not halting, same probes armed | identical at every vsync, also at a PC a path runs through (`test_observer.py`) |
 | Inline probes (`count`, `log`, table triggers) | 1,200 armed on function entries: hash log identical to the free run over 600 frames, speed unchanged (237 vs 238 vsyncs/s); 0.8.0: 6 on the test program (59 million hits in 60 vsyncs) and one on a game: every vsync's ee_cycle, iop_cycle and hash equal the unarmed run |
 | Captures without state keyframes (`state_every: 0`), with contents and fields | identical to the free run over 600 frames |
-| Watch tables, audio tap, GS reads (software renderer), memory reads including the hardware-register arrays, status queries; at every stop and from a second client while running (0.10.0) | each on against off from one checkpoint: every vsync's ee_cycle, iop_cycle and all-region hash, and at the end every save-state entry and GS local memory (`test_exactness.py`) |
+| Watch tables, audio tap, GS reads (software renderer), memory reads including the hardware-register arrays, status queries; at every stop and on a second connection during a blocking `run` (0.10.0; the second connection since 0.11.0) | each on against off from one checkpoint: every vsync's ee_cycle, iop_cycle and all-region hash, and at the end every save-state entry and GS local memory (`test_exactness.py`) |
 | A run with no stop inside against the same run stopped and hashed at every vsync (0.10.0) | the end record and the whole end state are equal: the stepping in every other test is itself neutral (`test_exactness.py`) |
 | Captures, with state keyframes too; saves that are never restored; `restore_frame` then on; presentation on; symbols; a GS dump; `halt` at random host times (0.10.0) | as above (`test_exactness.py`) |
+| A state saved in the middle of a disc read, while the IPU decodes, while a memory card is addressed, with voices sounding: restored in the same process (`state_load`, `checkpoint_restore`) and in a fresh one (0.11.0) | against a process that never restored: every vsync's ee_cycle, iop_cycle and all-region hash over 240 vsyncs and the whole end state, at six moments of one game's run from power-on and three of a BIOS boot; from the earliest state every one of 8,475 vsyncs (`test_moments.py`, [EXACTNESS.md](EXACTNESS.md#awkward-moments-measured)) |
+| Two cold boots with a fixed clock; `activity`; an input log; saves that are never restored at those moments (0.11.0) | 8,750 vsyncs of one game and 2,800 of the BIOS: every vsync's record equal, end state equal (`test_moments.py`) |
+| An input due on the first vsync after a load; input logs with sticks and two pad slots (0.11.0) | the replay equals the uninterrupted run; the same inputs one vsync late differ after 2 vsyncs (`test_moments.py`) |
 | Replay from a state saved by this fork (including the pad it was saved with) | live run vs loaded state: byte-identical over 120 frames (BIOS, MTVU on and off) and 240 frames (game); 4 separate processes replaying one state file: identical; `restore_frame` verified at 8 random frames |
 | Same checkpoint, same run, twice | identical over 600 frames |
 | Closed-loop pad stepping, `step_ticks` (0.3.0) or `pad_set` sent while paused + `run {ticks:1}` | 600 gameplay ticks with a pad script from one fork state: 6 `step_ticks` runs (3 idle, 3 under 10 `yes` processes, host load average up to 38) and 2 `pad_set` + `run` runs: every per-tick ee_cycle, iop_cycle, vsync and region hash identical (`test_step.py`). The pad set while paused reaches the controller at the next vsync start; `step_ticks` refuses a running VM, so it cannot land a vsync early or late |
@@ -251,6 +254,25 @@ without it load exactly as upstream; the entry's layout is in
    and after presses all verify and leave the recorded pad; `state_load` and
    `checkpoint_restore` restore a held UP after the pad was released; two runs
    from one state with different pads before the load are identical.
+
+**State bytes do not depend on the process (0.11.0).** A PCSX2 save state also
+holds host state that no load reads back: the address of each GIF path's
+packet buffer and its two `readAmount` counters, the address each SPU2 voice's
+`SBuffer` points at, and the PS1 CD-ROM's `pTransfer` address (null in a
+process that never loaded a state, an address after any load). They made two
+states of the same emulated instant differ between two processes, between a
+run that had loaded a state and one that had not, and for `readAmount`
+between two saves in a row, with every cycle count and region hash equal
+(found by comparing end states across processes, `agent/tests/test_moments.py`).
+Since 0.11.0 the fork writes them as zero when it saves (the live structures
+are untouched; a load ignores them as before; the PS1 field only while no PS1
+sector is being transferred). Equal machines now give equal state entries
+across processes, with one field left for the comparing tool to leave out:
+`cpuRegs.code`, a scratch word of the recompiler
+([EXACTNESS.md](EXACTNESS.md#what-the-instruments-cover)). Measured: the
+entries of states saved at the same vsync by two processes are equal, on a
+BIOS boot and on one commercial game at six moments of a run from power-on.
+States saved by older engines, or by upstream, still hold those addresses.
 
 ## Recordings across emulator versions
 

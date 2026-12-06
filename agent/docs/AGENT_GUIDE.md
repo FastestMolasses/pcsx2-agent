@@ -218,7 +218,7 @@ fields:
 | `ini` | `PCSX2_AGENT_INI`, else a generated minimal one | base `PCSX2.ini`; only read |
 | `app` | `PCSX2_AGENT_APP`, else this checkout's build output | the emulator `.app` bundle or executable |
 | `visible` | false | show the window; only when the human asked |
-| `renderer` | 13 | 13 software, 11 null, 14 Vulkan, 12 OpenGL, 17 Metal (macOS), 3 / 15 Direct3D 11 / 12 (Windows) |
+| `renderer` | 13 | 13 software, 14 Vulkan, 12 OpenGL, 17 Metal (macOS), 3 / 15 Direct3D 11 / 12 (Windows); 11 null aborts on this base at the first primitive with coverage alpha. Only 13 gives exact, read-only GS reads (the others add `renderer_warning`) |
 | `unlimited` | false (MCP: true) | no frame limiter |
 | `present` | false | copy frames to the window; when on, speed is capped at the display's refresh rate |
 | `rtc` | none (MCP: `2026-01-01 00:00:00`) | a fixed real-time clock, so cold boots repeat |

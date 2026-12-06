@@ -28,11 +28,11 @@ New files (the engine; GPL-3.0+ like PCSX2):
 | `pcsx2/DebugTools/AgentInput.cpp` | Input timeline (one track per pad slot), applied-input log (the 32-byte record of one port and the every-slot record), replay application, memory-card re-seat and seat snapshot. |
 | `pcsx2/DebugTools/AgentStore.cpp` | Frame store (hash pool, compressor thread, keyframes, state keyframes, fields), `restore_frame`, `hash_regions`. |
 | `pcsx2/DebugTools/AgentWatch.cpp` | Watch tables, logging memwatches. |
-| `pcsx2/DebugTools/AgentTaps.cpp` | Audio tap, GS field/VRAM reads, GS dumps. |
+| `pcsx2/DebugTools/AgentTaps.cpp` | Audio tap, GS field/VRAM reads (with `renderer_warning` when the renderer is not the software renderer), GS dumps, and `activity` (0.11.0): a read-only sample of the devices' own state (CDVD, IPU, DMA start bits, memory cards, SPU2 voices, scheduled events). |
 | `pcsx2/DebugTools/AgentSymbols.cpp` | Symbol sets, resolve/symbolize, import into the symbol database. |
 | `pcsx2/DebugTools/AgentConfig.cpp` | Configuration provenance (0.10.0): the effective emulation-affecting configuration as flat keys with one fingerprint, the reference configuration and its deviations, the `config` command, the provenance side files and the recorded-against-live comparison. Reads `EmuConfig` (after the game database was applied), the BIOS identity globals and the active patch count; changes nothing. |
 
-Upstream files the fork changes (15; the list is what
+Upstream files the fork changes (18; the list is what
 `git diff --name-status ed0665a5cbd3166bd9b1b5a4a50d5f7722b7f880 -- pcsx2 pcsx2-qt`
 prints). Every edit carries the comment `agent-debug fork` (two one-line edits
 in the recompilers say `Fork:`):
@@ -44,6 +44,7 @@ in the recompilers say `Fork:`):
 | `pcsx2/x86/ix86-32/iR5900.cpp` | `dynarecCheckBreakpoint` (block probes), `dynarecMemcheck` (memwatch), `recompileNextInstruction` (inline probe call), `recRecompile` (canonical block shapes). |
 | `pcsx2/x86/iR3000A.cpp` | `psxDynarecCheckBreakpoint` (block probes), `psxRecompileNextInstruction` (inline probe call), `iopRecRecompile` (canonical block shapes). |
 | `pcsx2/SPU2/spu2.cpp` | `spu2Output`: audio tap. |
+| `pcsx2/SPU2/spu2freeze.cpp`, `pcsx2/Gif_Unit.cpp`, `pcsx2/CDVD/Ps1CD.cpp` | Process-independent state bytes (0.11.0): the host state that upstream writes into a save state and never reads back (each voice's `SBuffer` address, each GIF path's `buffer` address and its two `readAmount` counters, the PS1 CD-ROM's `pTransfer` address while no PS1 sector is being transferred) is saved as zero. The live structures are not touched. |
 | `pcsx2/GS/Renderers/Common/GSRenderer.cpp` | `VSync`: skip presentation when `g_skipPresent`, with the present path's housekeeping (`AgePool`, `AgentSubmitWithoutPresent`: below). |
 | `pcsx2/SaveState.{h,cpp}` | `AgentDebugExact.bin` entry (`SavestateEntry_AgentExact`, listed after the SPU2 entry); `g_AgentDebugExactLoad`; `PreLoadPrep` / `PostLoadPrep`; `SaveState_AddToZip` takes an explicit compression; new `SaveState_ZipToDiskEx`, `SaveState_ZipToMemory`, `SaveState_UnzipFromMemory` (`SaveState_UnzipFromDisk` split into `SaveState_UnzipFromZip`). |
 | `pcsx2/Counters.cpp`, `pcsx2/IopCounters.cpp` | `rcntFreeze` / `psxRcntFreeze`: keep the saved scheduling on exact loads. |
@@ -225,6 +226,17 @@ in `applyV1Pad` at the next `OnVSync`, exactly like `pad_set`);
 `Input_ReadPad` (AgentInput.cpp) while parked. The pad is deliberately not
 written into the controller at request time: that would let the game see it
 before the next vsync, unlike `pad_set` + `run` and unlike a real controller.
+
+`pads` (0.11.0) goes through `DebugServer::SetPadHoldSlot()`, once per named
+slot inside the same transaction. The v1 injection state keeps its one slot
+(`s_pad`, untouched, so `pad_set` and `pad_press` behave and reply as
+before); the other slots have holds of their own (`s_slotHold[8]`, a mask of
+slots with a hold or a pending release frame), applied by `applySlotHolds`
+right after `applyV1Pad` in `OnVSync` and skipped for the slot the v1
+injection is active on. `SetPadHoldSlot` on the slot the v1 hold is on changes
+the v1 hold; a v1 `pad_set` drops that slot's own hold. `SnapshotPadInject` /
+`RestorePadInject` (checkpoints) carry both, and the input log marks both as
+source v1.
 
 ## Memory-card re-seat (0.5.0)
 

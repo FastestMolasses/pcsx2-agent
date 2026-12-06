@@ -5,6 +5,88 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## 0.11.0 (2026-12-05): awkward moments, state bytes that compare across processes, pads on several slots
+
+The follow-up to the exactness audit: its first open items measured on a game
+from power-on, and the defects that turned up. No timing changed (the timing
+model is still 3; recordings of the previous base replay as before:
+[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured)).
+The ledger, [EXACTNESS.md](EXACTNESS.md), has the numbers: 111 claims now.
+
+**Saves at awkward moments are exact (measured).** New test
+`agent/tests/test_moments.py`: one scripted run from power-on in four kinds
+of process; states saved in the middle of a disc read, while the IPU decodes
+a movie, while a memory card is addressed and while voices sound; each
+restored in the saving process (`state_load`, `checkpoint_restore`) and in a
+fresh one, and compared with a process that never restored anything in every
+vsync's cycle counts and all-region hashes and in the whole end state; from
+the earliest state every vsync to the end of the script (8,475 on one game);
+inputs replayed from a log with sticks and two pad slots, also when an input
+is due on the first vsync after the load. Everything was equal on a BIOS boot
+and on one commercial game ([EXACTNESS.md](EXACTNESS.md#awkward-moments-measured)).
+
+**`activity` (new command).** What the emulated devices are in the middle of:
+a disc read in flight, the IPU, DMA channels started, memory cards being
+addressed and upstream's write guard, SPU2 voices sounding, scheduled events
+([API.md](API.md#discovery-and-instance)). Read-only (measured: asked at every
+vsync of a whole run against never). MCP: `pcsx2_state_info {activity:true}`.
+It is how the test finds its moments on any game.
+
+**State bytes no longer depend on the process (changed, save path only).** A
+save state held host addresses that no load reads back (each GIF path's
+buffer, each SPU2 voice's `SBuffer`, the PS1 CD-ROM's `pTransfer`, which only
+becomes non-null at the first load) and the GIF paths' `readAmount` counters.
+Two states of the same emulated instant therefore differed between two
+processes and between a run that had loaded a state and one that had not,
+with every cycle count and hash equal: the audit's end-state instrument could
+not be used across processes. The fork now saves those fields as zero (three
+marked edits in upstream's freeze functions, [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md));
+the live state and what a load does are unchanged. Equal machines give equal
+state entries, with one field left to the comparing tool (`cpuRegs.code`).
+
+**`step_ticks {pads}` (new).** Holds on several pad slots in one step:
+`{"0": {buttons, lx, ly, rx, ry}, "1": {clear:true}}`; the reply lists every
+held slot in `pads`. Applied at the same vsync start as an input timeline's
+entries (measured against one, BIOS). `pad_set`, `pad_press` and `step_ticks
+{pad}` are unchanged. Python: `Client.step_ticks(pads=...)`.
+
+**GS reads say when they are not exact (new reply key).** `gs_field`,
+`gs_vram`, `mem_read` and `mem_hash` on space `gs`, and `capture_start` with
+`fields`, carry `renderer_warning` when the renderer is not the software
+renderer: such a read is approximate and changes the GS entry of a later
+save state (measured in 0.10.0).
+
+**Corrected.**
+
+- The audit's "second client" was the first client's connection
+  (`Instance.client()` returns one shared `Client`), and its finding that a
+  blocking `run` does not answer a second connection was that client's lock,
+  not the server: the server answered 455,220 `state` requests during one
+  blocking run. `test_exactness.py` now uses a connection of its own, during
+  a blocking run and during an `async` one; `Instance.new_client()` is new.
+- PROFILES.md's "check exactness" step and `profile discover` checked the
+  stop field `exact`, which is a constant. Both now use `set_tick_pc`'s
+  `path_may_run_through`; a discovered tick PC that a path runs through gets
+  a note and at most `medium` confidence.
+- The capture tool's description said state keyframes have an observer effect
+  ("0 = no rewind and no observer effect"); 0.10.0 measured that they have
+  none.
+- `test_cleanup.py --emulator` acted on other sessions' folders when
+  `PCSX2_AGENT_KEEP` pointed at a shared keep root, and failed there; its
+  emulator part now has a keep root of its own.
+- A boot-rooted recording stored only the configuration fingerprint of
+  power-on; PCSX2 changes the game-fix set when the game's executable starts.
+  It now also stores the fingerprint at `finish` (`engine.fingerprint_end`),
+  and regeneration compares it.
+
+- `test_bios.py` +14 checks (158): `step_ticks {pads}`, `renderer_warning`
+  with a hardware renderer. `test_exactness.py` +4 (82). The MCP tool list
+  stays within its 34,000 characters (33,984). Three more upstream files
+  carry a marked edit (18 in all).
+- Not done: a stop probe at a PC a path runs through still ends that path's
+  block; [ROADMAP.md](ROADMAP.md#an-exact-stop-probe-inside-a-block-design-note)
+  now says what an exact one needs.
+
 ## 0.10.0 (2026-12-05): the exactness audit: configuration provenance, cycle-verified restores, a ledger
 
 0.10.0 is the engine after two lanes that both worked as 0.9.0 were merged:

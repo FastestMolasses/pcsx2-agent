@@ -8,14 +8,19 @@ not evidence. A sentence in a doc or a comment is a claim; only a check that
 would fail if the claim were false counts as proof, and a claim that cannot
 be made true is rewritten until it says exactly what holds.
 
-State of this page: engine 0.10.0, after the exactness audit of 2026-12-05
-(branch `exactness-audit`). Measured on one machine (Apple M1 Pro, macOS, the
-x86_64 build under Rosetta 2, base PCSX2 v2.9.217), on the fork's test
-program and on one commercial game from a gameplay state. Nothing here was
-run on Linux, Windows or a native x86-64 host, and no emulator test runs in
-CI: every result is a hand run of a repository test
-([TESTS.md](TESTS.md)). Rerun `agent/tests/test_exactness.py` with your own
-game, profile and state before you rely on a row for that game.
+State of this page: engine 0.11.0, after the exactness audit of 2026-12-05
+(0.10.0) and the follow-up that took its first open items (0.11.0: saves at
+awkward moments, input replay on a game, long horizons, states across
+processes, [measured below](#awkward-moments-measured)). Measured on one
+machine (Apple M1 Pro, macOS, the x86_64 build under Rosetta 2, base PCSX2
+v2.9.217), on the fork's test program, on a BIOS boot and on one commercial
+game: from a gameplay state (the audit) and over one scripted run from
+power-on (the follow-up). Nothing here was run on Linux, Windows or a native
+x86-64 host, on a second game, or with a hardware renderer except where a row
+says so, and no emulator test runs in CI: every result is a hand run of a
+repository test ([TESTS.md](TESTS.md)). Rerun
+`agent/tests/test_exactness.py` and `agent/tests/test_moments.py` with your
+own game before you rely on a row for that game.
 
 What "exact" can mean here. PCSX2 is not cycle-accurate hardware emulation:
 it runs code in blocks, checks events at block ends and rounds cycle counts
@@ -30,12 +35,19 @@ ground-truth capture uses and the recording carries it.
 
 | Status | Claims |
 |---|---|
-| proven | 12 |
-| proven with limits | 45 |
-| disproved, fixed | 4 |
-| disproved, documented | 13 |
-| untested | 19 |
-| total | 93 |
+| proven | 13 |
+| proven with limits | 60 |
+| disproved, fixed | 6 |
+| disproved, documented | 12 |
+| untested | 20 |
+| total | 111 |
+
+At 0.10.0 the page had 93 rows (12, 45, 4, 13, 19). 0.11.0 added 18 (saves at
+awkward moments, long horizons and fresh processes, input on the vsync of a
+load, sticks and two pad slots, process-independent state bytes, `activity`,
+`step_ticks {pads}`, and the claims of `profile discover` and of boot-rooted
+recordings, which had no rows) and moved two: cold boots repeat (untested to
+proven with limits) and byte-identical state files (documented to fixed).
 
 Statuses:
 
@@ -43,7 +55,7 @@ Statuses:
 |---|---|
 | **proven** | a repository test compares the property directly, in cycles and state, on the test program and on one commercial game |
 | **proven with limits** | as above, under a limit the row states (one PC, one renderer, a short horizon, the test program only) |
-| **disproved, fixed** | the claim was false or its check could not see a violation; the engine or the tools were changed in 0.10.0 and a test with a failing control now holds it |
+| **disproved, fixed** | the claim was false or its check could not see a violation; the engine or the tools were changed (0.10.0 or 0.11.0, the row says) and a test with a failing control now holds it |
 | **disproved, documented** | the claim was false and cannot be made true; the docs now say what holds |
 | **untested** | asserted, or supported only by reading the code; the row says what experiment would decide it |
 
@@ -89,17 +101,42 @@ COP0, both RAMs, hardware registers, timers and the event schedule,
 DMA/GIF/VIF/SIF/IPU, VU0 and VU1 with their registers, SPU2 with its voices,
 CDVD, SIO and pads, memory-card seats, the GS with its local memory (16
 entries with the software renderer). It is the widest instrument the
-emulator offers, at one instant. Two fields in it are not machine state and
-are neutralised, each with a guard:
+emulator offers, at one instant.
 
-| Field | Why it is not machine state | How the instrument treats it |
-|---|---|---|
-| each GIF path's `readAmount` | bytes the GS thread has still to take from a host-side packet buffer; a save itself changes it and a load zeroes it. Two saves in a row with nothing run in between differ in it | the state is saved twice and the second file is compared (after one save the value is settled) |
-| `cpuRegs.code` ("current instruction") | the EE recompiler uses it as a scratch variable while it compiles, so its value depends on when code was last compiled; no code path reads it before writing it (by reading the recompiler: every interpreter call is preceded by a store of the opcode) | zeroed, and only when the four bytes before it equal the PC, so a layout change cannot hide other bytes |
+A state also holds **host state that is not machine state**: no load reads it
+back, and it can differ between two states of the same emulated instant. The
+audit found two such fields inside one process; comparing end states between
+processes (0.11.0) found three more, all host addresses:
 
-Both were found by this audit as END differences with identical REC; they
-are the reason a byte comparison of two state files is not by itself a
-divergence test.
+| Field | Why it is not machine state | Differs between | Since 0.11.0 |
+|---|---|---|---|
+| each GIF path's two `readAmount` counters | bytes the GS thread has still to take from a host-side packet buffer; a save itself changes one and a load zeroes both | two saves in a row with nothing run in between | saved as zero. The instrument still saves twice and compares the second file, which also covers states from older engines |
+| each GIF path's `buffer` | the address of that packet buffer; a load keeps the live one | two processes | saved as zero |
+| each SPU2 voice's `SBuffer` | an address inside the ADPCM decode cache; a load recomputes it | two processes | saved as zero |
+| the PS1 CD-ROM's `pTransfer` | an address inside its sector buffer: null in a process that never loaded a state, the buffer's address after any load, and discarded by a load while no PS1 sector is being transferred | a run that loaded a state and one that did not; two processes | saved as zero while no PS1 sector is being transferred (always, for a PS2 game) |
+| `cpuRegs.code` ("current instruction") | the EE recompiler uses it as a scratch variable while it compiles, so its value depends on when code was last compiled; no code path reads it before writing it (by reading the recompiler: every interpreter call is preceded by a store of the opcode) | runs whose code was compiled at different times | unchanged in the file. The instrument zeroes it, and only when the four bytes before it equal the PC, so a layout change cannot hide other bytes; it counts how often it did and the tests require that count to equal the number of states read |
+
+All five were found as END differences with identical REC. They are the
+reason a byte comparison of two state files was not a divergence test; since
+0.11.0 it is one, entry by entry, with `cpuRegs.code` and the screenshot
+entry left out (`EndState.of_file` in `test_exactness.py` is that
+comparison). States saved
+by engines before 0.11.0, or by upstream, still hold the addresses.
+
+**RUN, the whole run from power-on** (`test_moments.py`, 0.11.0): four kinds
+of process play one script from power-on. The first stops at every vsync,
+asks `activity` there and logs its inputs: its records are the uninterrupted
+run and its activity picks the moments. The second repeats it without
+`activity` or a log and saves states at the moments, at the vsync and at the
+first tick stop after it, and an end state N vsyncs after each: REC against
+the first for the whole run, END at the end. The third reaches each moment in
+one run with no stop inside, saves there and runs N vsyncs three times:
+straight on, after `state_load`, after `checkpoint_restore`. The others are
+fresh processes booted from the second one's state files and driven by slices
+of the first one's input log. REC and END are always against a process that
+never restored anything, which is what `test_exactness.py` cannot do: there
+every variant, and the baseline, begins with a `checkpoint_restore` in one
+process.
 
 **FREE, the run with no stop inside**: one `run {vsyncs:N}` must end at the
 stepped baseline's last record and END. Every other reference in the test
@@ -116,7 +153,9 @@ status), `iop_hw` (IOP interrupt status) and `cpu_ee`; RAM regions equal
 
 `agent/tests/test_exactness.py`: one hidden instance, every variant from one
 `checkpoint_restore` with the code caches dropped, against the run that used
-nothing. "REC" = every vsync's record equal; "END" = every save-state entry
+nothing. (The table is as re-run on 0.11.0, where the second client is a
+connection of its own; at 0.10.0 its requests went out on the first client's
+connection between `run_wait` slices: defect 12.) "REC" = every vsync's record equal; "END" = every save-state entry
 and GS local memory equal at the end; "end record" = the last record equal
 (the variant has no stops inside to record at).
 
@@ -124,8 +163,8 @@ and GS local memory equal at the end; "end record" = the last record equal
 |---|---|---|
 | one `run` of N vsyncs, no stop inside | end record and END equal | end record and END equal |
 | the run cut into pieces of 1 to 9 vsyncs | end record and END equal | end record and END equal |
-| `state` polled from a second client while running (20 x N vsyncs on the game, 300 x N on the test program) | end record and END equal | end record and END equal |
-| reads of both hardware-register arrays, SPU2 and GS registers, scratchpad, VU memory; all-region hashes; GS local memory; `card_status`, `probe_list`, `input_status` and other status queries; a memory search: from a second client while running | end record and END equal | end record and END equal |
+| `state` polled on a second connection during one blocking `run`, and during an `async` run awaited with `run_wait` (20 x N vsyncs on the game, 300 x N on the test program) | end record and END equal | end record and END equal |
+| reads of both hardware-register arrays, SPU2 and GS registers, scratchpad, VU memory; all-region hashes; GS local memory; `card_status`, `probe_list`, `input_status` and other status queries; a memory search: on a second connection during one blocking `run` | end record and END equal | end record and END equal |
 | GS field and VRAM reads, hardware-register reads, `card_status`, `state`, `input_status` at every vsync stop | REC and END equal | REC and END equal |
 | a hash-only capture | REC and END equal | REC and END equal |
 | ... free running | end record and END equal | end record and END equal |
@@ -163,7 +202,50 @@ store whose recorded `ee_cycle` is off by one (`restore_frame` does not
 verify); a recording made under another configuration (the differing keys are
 named).
 
-## Defects found by the audit
+## Awkward moments, measured
+
+`agent/tests/test_moments.py` (the RUN instrument above), software renderer,
+MTVU off, the launcher's generated ini, N = 240 vsyncs after each save or
+restore. The moments are chosen from what `activity` reported at the vsync
+stops of the first process: the middle of the longest stretch with a disc
+read in flight, with the IPU busy and with a memory card being addressed; the
+stop with the most voices sounding; the stop with the most of these at once;
+and a vsync on which a scripted input changes, so that after a load the
+change is due on the very first vsync. "Equal" is against the uninterrupted
+run: every vsync's ee_cycle, iop_cycle and hash of all 14 regions (REC), and
+every save-state entry plus GS local memory (END).
+
+| | A BIOS boot with two controllers, 2,800 vsyncs | One commercial game, 8,750 vsyncs from power-on (BIOS, a movie, menus, loads, 3D play with stick input; a second controller moving its sticks) |
+|---|---|---|
+| What the vsync stops of the run held | voices sounding at 2,673 (22 at most), a memory card addressed during 2; no disc read, no IPU | a disc read in flight at 869, the IPU busy at 233, a memory card addressed during 2, voices sounding at 5,001 (13 at most); no memory-card write |
+| Moments | 3: card access; 22 voices; an input on the load vsync | 6: card access; the IPU decoding with a disc read in flight and its DMA started; a disc read in flight with the IPU busy; 13 voices; a disc read with 8 voices; an input on the load vsync |
+| Two cold boots, REC at every vsync | equal, 2,800 of 2,800 | equal, 8,750 of 8,750 |
+| ... END at the end of the script (the second boot saved states at every moment and end states after them; the first asked `activity` at every stop and logged its inputs) | equal | equal |
+| The state saved at a moment by two processes, entry by entry | equal at 3 of 3 | equal at 6 of 6 |
+| One run with no stop inside from the previous moment (or power-on): the record there | equal at 3 of 3 | equal at 6 of 6 |
+| Saved, then on: REC over 240 vsyncs, END after them | equal at 3 of 3 | equal at 6 of 6 |
+| `state_load`, then on | equal at 3 of 3 | equal at 6 of 6 |
+| `checkpoint_restore`, then on | equal at 3 of 3 | equal at 6 of 6 |
+| After all those restores, one run to the end of the script: last record and END | equal (305 vsyncs after the last restore) | equal (668 vsyncs after the last restore) |
+| A fresh process booted from the state file, inputs from the slice of the first boot's input log: it stands at the saved cycle counts; REC over 240 vsyncs, END | equal at 3 of 3 (states saved at the vsync: the BIOS has no tick PC) | equal at 6 of 6 (four states saved at a tick stop; the two inside the movie at the vsync, because the game passes no tick there) |
+| Long horizon: the earliest moment's fresh process stepped to the end of the script | every one of 2,742 vsyncs and END equal | every one of 8,475 vsyncs and END equal |
+| Control: the inputs re-armed one vsync late after the load | seen in the records, 2 vsyncs after the load | seen in the records, 2 vsyncs after the load |
+| Control: one pad slot's left stick one step off from the vsync of the load on | both slots: only in the end state's controller entry (the BIOS does not read the sticks) | slot 0: in the records; slot 1: only in the end state's controller entry (this game does not read a second controller) |
+| Control: one flipped bit in RAM after the load | not run (needs a profile's address) | seen in the records |
+
+What this is and is not. It is one game, one route and one BIOS; a game with
+other disc access patterns, VU1 programs or sound streaming may behave
+differently, and the test takes any game with a script. Every instant here is
+a vsync boundary or a tick stop, that is, a block start with the event test
+done: a stop in the middle of a block does not exist in this engine (a stop
+probe at a PC a path runs through ends that path's block, OBS-06). No route
+wrote to a memory card: upstream refuses a state load for 300 vsyncs after a
+card write and a state does not carry the card image (CARD-03). Nothing was
+compared with a hardware renderer, with MTVU, or by ear: the SPU2 entry and
+sound RAM are in the instruments, the mixed samples across a load are not
+(AUD-01).
+
+## Defects found by the audit and by the follow-up
 
 | # | Defect | Severity for a decompilation project | What was done | Held by |
 |---|---|---|---|---|
@@ -176,7 +258,11 @@ named).
 | 7 | **A stop probe at a PC a path runs through changes timing silently** (the documented open point after 0.8.0) | medium: the tick PC of a new profile may be such a PC, and nothing said so | `set_tick_pc` replies `path_may_run_through`, `probe_add {action:"stop"}` replies `run_through_pcs`, with a `timing_note`; measured drift below. Making it exact would need a second kind of block entry in the recompilers; not attempted | `test_exactness.py`: the flag on the test program's two PCs; two armed runs agree |
 | 8 | **The launcher's generated ini left every emulation setting to PCSX2's built-in defaults, unrecorded**, and a cold boot from the Python client read the host clock (the MCP bridge fixed it) | medium: a default changing in a later PCSX2 would have changed captures silently | the reference values are written explicitly (same values, no timing change), the clock is fixed by default with the generated ini, and everything is recorded | `test_exactness.py`: the generated ini conforms to the reference, no deviation |
 | 9 | **Two fields of a save state are not machine state** (`readAmount` of each GIF path, `cpuRegs.code`): two state files of the same machine can differ in them | low for users (nothing reads them), but any byte comparison of state files reports a false divergence | documented; the END instrument neutralises both with guards | `test_exactness.py`: "the end-state instrument found cpuRegs.code next to the PC" |
-| 10 | **The stop field `exact` is a constant** (`true` for every stop but a timed-out halt), and "with no agent connected the emulator behaves like upstream" was false as written (the fork's timing model is always on) | low: misleading labels | documented here and in CONTRIBUTING.md; `exact` left as is (removing it would break clients) | none |
+| 10 | **The stop field `exact` is a constant** (`true` for every stop but a timed-out halt), and "with no agent connected the emulator behaves like upstream" was false as written (the fork's timing model is always on) | low: misleading labels | documented here and in CONTRIBUTING.md; `exact` left as is (removing it would break clients). 0.11.0: PROFILES.md's "check exactness" step and `profile discover` checked that constant; both now use `path_may_run_through` | none |
+| 11 | **State bytes depended on the process and on whether a state had been loaded** (0.11.0). Three host addresses are written into a save state (GIF path buffers, SPU2 voices' `SBuffer`, the PS1 CD-ROM's `pTransfer`, which only becomes non-null at the first load). The audit's END instrument never saw them: all its variants, and its baseline, ran in one process after a `checkpoint_restore` | medium: END, or any comparison of state files, between two processes or between a run that restored and one that did not reported differences in two entries although the machines were equal; it was the reason nobody could compare end states across processes | the fork saves those fields as zero (three marked edits in upstream's freeze functions; the live state and what a load does are unchanged); the timing model is unchanged and the reference digests are equal before and after | `test_moments.py`: the state two processes save at the same instant is equal entry by entry; END across processes and across loads in every variant. Before the change the same test failed in `PCSX2 Internal Structures.dat` and `SPU2.bin` with every REC equal |
+| 12 | **The audit's "second client" was the first client's connection** (0.11.0). `Instance.client()` returns the instance's one `Client`; a `Client` holds a lock per request. The rows that said "from a second client while the VM runs" measured requests sent between `run_wait` slices on one connection, and the reported "a blocking `run` does not answer a second connection's `state` (0 polls)" was that lock, not the server | low for the engine (it always answered: one thread per connection; 455,220 `state` replies during one blocking run of 4,000 BIOS vsyncs, the slowest after 10 ms); medium for the ledger: three rows claimed more than was run | `test_exactness.py` uses a connection of its own and polls during a blocking `run` and during an `async` one; `Instance.new_client()`; `Instance.client()` says that it is shared; API.md | `test_exactness.py`: "the second client is a connection of its own", and the poll count during a blocking run must be above zero |
+| 13 | **`test_cleanup.py --emulator` used the caller's keep root** (0.11.0). With `PCSX2_AGENT_KEEP` set to a folder other sessions keep things in, the test's `clean` listed and tidied their folders while its own sessions lived, one check failed on them, and the last checks then could not find the test's own keep folders | low: no keeper was ever deleted (the cleanup rules held), but a test acted on folders that were not its own | the emulator part runs with a keep root of its own, where the default layout puts it | run with `PCSX2_AGENT_KEEP` pointing at a folder with two other sessions' keep folders: 82/82, the folder's 70 files unchanged; before: one failed check and an exception |
+| 14 | **The provenance of a recording begun at power-on is the BIOS-phase configuration** (0.11.0). PCSX2 forces one game fix on while the BIOS runs and applies the game database's fixes when the game's executable starts, so `config` changes at that point (measured on one game: one key, `gamefixes`). An input log or a boot-rooted recording begun at power-on stored only the earlier one | low: the stored keys were true for the instant they were taken at, and two recordings begun the same way still compare; but the fixes the game ran under were not in the recording, and a check of a later instance against the log's side file named a difference that is not one | documented with the reference configuration; a boot-rooted recording now also stores the fingerprint at `finish` and regeneration compares it | `test_moments.py` reports the keys that change between power-on and the end of the script as a metric, and compares a fresh process's fingerprint with the saving process's at the same moment |
 
 ## The reference configuration
 
@@ -215,6 +301,18 @@ floating-point control words (`clamp.*`, `fp.*`), `speedhack.wait_loop`,
 `gs.framerate_*`, the software renderer's options, and the BIOS identity
 (`bios.*`: two captures on different BIOS versions are different machines;
 the keys say so, the reference does not pick one).
+
+**The configuration changes once during a boot.** PCSX2 applies the game
+database's fixes, and the clamp and round modes they select, when the game's
+executable starts; while the BIOS runs it forces one fix of its own on
+(`InstantDMA`). `config` reports what is in force at the moment it is asked,
+so its fingerprint at power-on is not the one the game runs under (measured
+on one game: the `gamefixes` key differs, nothing else). A side file written
+at power-on (an input log started there, a boot-rooted recording's
+`engine.fingerprint`) therefore names the BIOS-phase configuration; a state
+or a store made later names the game's. Compare like with like: two
+recordings begun at power-on, or two instants after the game started
+(a boot-rooted recording stores both since 0.11.0: `engine.fingerprint_end`).
 
 **The launcher.** With its generated minimal ini (no base ini of your own)
 the launcher writes the reference values into the ini explicitly
@@ -269,8 +367,8 @@ is stated and how it stood at 0.8.0.
 | STEP-04 | a timed-out run halts at a vsync boundary and can go on | **untested** | no test forces a timeout mid-script and compares the continuation |
 | STEP-05 | one tick = one pass of the main loop | **proven with limits** | `test_game.py`: one counter word, 200 ticks; true for a tick PC that is the loop top |
 | STEP-06 | halting at a stop probe equals not halting | **proven with limits** | `test_observer.py` (set membership of vsync records); the stepped baseline itself is now tied to a free run by STEP-01 |
-| STEP-07 | `step_ticks` is deterministic under host load and equals `pad_set` + `run` | **proven with limits** | `test_step.py`, 600 ticks, per-tick cycles and hashes; on the test program the pad is ignored |
-| STEP-08 | a stop's `exact` field says whether the stop is exact | **disproved, documented** | the engine writes `exact: true` for every stop except a halt that timed out; it is a constant, not a measurement. Rely on the rows of this page, not on the field. PROFILES.md still describes a check on it that cannot fail (left for the profile lane) |
+| STEP-07 | `step_ticks` is deterministic under host load and equals `pad_set` + `run` | **proven with limits** | `test_step.py`, 600 ticks, per-tick cycles and hashes; on the test program the pad is ignored. `step_ticks {pads}` (0.11.0): PAD-03 |
+| STEP-08 | a stop's `exact` field says whether the stop is exact | **disproved, documented** | the engine writes `exact: true` for every stop except a halt that timed out; it is a constant, not a measurement. Rely on the rows of this page, not on the field. 0.11.0: PROFILES.md and `profile discover` no longer check it; they use `set_tick_pc`'s `path_may_run_through` |
 | STEP-09 | stops at a PC or stop probe are exact | **proven with limits** | as STEP-06 for agent stop probes. A v1 breakpoint on the IOP is checked inline by upstream and a halt there drops the block's earlier cycles: untested, avoid v1 IOP breakpoints in compared runs |
 | STEP-10 | state-changing commands on a running VM apply at the next vsync | **untested** | by reading the code; which vsync is decided by host time, so only a paused VM makes a write reproducible (documented in API.md) |
 | OBS-01 | inline `count` probes on the EE have no observer effect | **proven** | `test_exactness.py`: count probes on up to 24 sampled hot block PCs and the three instructions after each (mid-block), REC and END equal; `test_observer.py` |
@@ -281,7 +379,7 @@ is stated and how it stood at 0.8.0.
 | OBS-06 | a stop probe at a PC a path runs through: bounded, and the same in every armed run | **proven with limits** | `test_exactness.py`: two armed runs agree; the difference against the unarmed run is reported as a metric (test program: no difference, +0 EE and +0 IOP cycles at the last vsync; one game: no difference, +0 EE and +0 IOP cycles at the last vsync). No bound is proven. Since 0.10.0 `set_tick_pc` and `probe_add` flag such a PC (`path_may_run_through`, `run_through_pcs`) |
 | OBS-07 | a capture with contents and fields equals the free run | **proven** | `test_exactness.py`: hash-only and contents+fields captures, stepped and free running: REC and END equal; the store's per-frame cycles are the stops' own |
 | OBS-08 | state keyframes in a capture do not perturb | **proven** | `test_exactness.py`: state keyframes every 8 frames, stepped and free running: REC and END equal (END after the two non-machine fields above; before that neutralisation this row looked false) |
-| OBS-09 | tables, the audio tap, GS reads and memory reads are read-only | **proven** | `test_exactness.py`: each on against off, REC and END; GS field and VRAM reads and hardware-register reads at every stop; the same reads, hashes and status queries from a second client while the VM runs. GS reads: software renderer only (GS-03) |
+| OBS-09 | tables, the audio tap, GS reads and memory reads are read-only | **proven** | `test_exactness.py`: each on against off, REC and END; GS field and VRAM reads and hardware-register reads at every stop; the same reads, hashes and status queries on a second connection during one blocking `run` (0.11.0; at 0.10.0 they ran on the first client's connection between `run_wait` slices, defect 12). GS reads: software renderer only (GS-03) |
 | OBS-10 | memory watches have no observer effect | **disproved, documented** | false, and README no longer says so. Measured (`test_exactness.py`, metric): a log-only memwatch on 16 bytes that are never written moves ee_cycle by 2 (test program) and 5 (game) at the first vsync and the run leaves the baseline's path |
 | OBS-11 | presentation on or off has no effect on emulation | **proven with limits** | `test_exactness.py`: presentation on, REC and END equal. Limits: software renderer, hidden window |
 | OBS-12 | the hidden, input-less, silent launch changes no emulation | **untested** | no instance in any test runs visible (windows are shown only when the human asks). Host-load and frame-limiter runs gave the same machine history (table above) |
@@ -289,29 +387,35 @@ is stated and how it stood at 0.8.0.
 | OBS-14 | arming or disarming mid-run: the cache drop is timing-neutral | **proven with limits** | `test_exactness.py` (OBS-04's mid-run variant), at a branch target |
 | OBS-15 | with no agent connected the emulator behaves like upstream | **disproved, documented** | false as written: the fork's timing model 3 is on with or without a client. CONTRIBUTING.md now says so. That timing model 1 with the engine idle equals an unmodified upstream build is an assumption: no build without the hooks exists to compare with |
 | OBS-16 | v1 breakpoints, memchecks and split probe blocks perturb | **proven with limits** | split blocks: required control. Memwatch: OBS-10. A v1 breakpoint at a PC that is never executed: no difference in REC or END (`test_exactness.py`, metric) |
-| SAVE-01 | a state saved by this fork replays exactly | **proven with limits** | `test_restore.py` (per tick, both cycle counts, 500 ticks). The frame counts and four-process figure quoted in DETERMINISM.md were hand runs, not repository checks |
-| SAVE-02 | restore-then-run equals the straight run (checkpoint, state file, `jit_reset`) | **proven with limits** | `test_restore.py`; its upstream-blocks control is a metric |
+| SAVE-01 | a state saved by this fork replays exactly | **proven with limits** | `test_restore.py` (per tick, both cycle counts, 500 ticks); 0.11.0, `test_moments.py`: states saved at six moments of one game's run from power-on and at three of a BIOS boot, loaded in the saving process and in fresh ones: REC and END equal ([Awkward moments](#awkward-moments-measured)). The frame counts and four-process figure quoted in DETERMINISM.md were hand runs, not repository checks |
+| SAVE-02 | restore-then-run equals the straight run (checkpoint, state file, `jit_reset`) | **proven with limits** | `test_restore.py`; its upstream-blocks control is a metric. `test_moments.py`: `state_load` and `checkpoint_restore` at each moment against the run of a process that never restored anything, REC over 240 vsyncs and END |
 | SAVE-03 | the same after `restore_frame` | **proven** | `test_exactness.py`: restore to a frame, then on: cycles and hashes at the restored vsync are the baseline's, every later record equal, END equal |
 | SAVE-04 | `exact:false` saves continue identically | **proven** | `test_exactness.py`: a checkpoint, an `exact:false` state and an exact state saved mid-run and never restored: REC and END equal |
 | SAVE-05 | a state restores the pad it was saved with | **proven with limits** | `test_game.py`: the emulator's pad object, not a guest read; DualShock 2 only; pressure reduced to pressed or not |
 | SAVE-06 | `checkpoint_restore` restores the v1 pad hold | **proven with limits** | `test_restore.py`: a reply field |
-| SAVE-07 | exact loads restore SPU2 voice decoding | **proven with limits** | `test_exactness.py` on the game: the SPU2 state entry is in END for every restore variant (SAVE-03, OBS-08). No sample-by-sample audio comparison across a load |
+| SAVE-07 | exact loads restore SPU2 voice decoding | **proven with limits** | `test_exactness.py` on the game: the SPU2 state entry is in END for every restore variant (SAVE-03, OBS-08). `test_moments.py`: a state saved with 13 voices sounding (the game) and with 22 (the BIOS), loaded in the same process and in a fresh one: REC (with SPU2 registers and sound RAM hashed) and END (with the SPU2 entry) equal 240 vsyncs on. No sample-by-sample audio comparison across a load |
 | SAVE-08 | exact loads keep the saved event scheduling; vsync timing is rescaled when frame-rate settings differ | **untested** | the rescale path has no test; since 0.10.0 a state's side file and `state_load` name a differing `gs.framerate_*` |
 | SAVE-09 | a game state loaded into a VM that never booted the game diverges, and `state_load` warns | **proven with limits** | `test_game.py` checks only the good case |
 | SAVE-10 | `restore_frame` is verified on every replayed frame | **disproved, fixed** | `verified` compared root hashes only; the cycle counters are in no hash. 0.10.0: every replayed frame's ee_cycle and iop_cycle must equal the recorded ones (`cycles_verified`); `test_exactness.py` control: a store with one cycle count off by one does not verify |
 | SAVE-11 | a state carries no block shapes | **proven with limits** | `test_observer.py` |
-| REPLAY-01 | a start state plus the applied pad per vsync replays a run exactly | **proven with limits** | `test_bios.py` (BIOS menus, replay against replay, no iop_cycle before 0.10.0's `diverge`). No input-log replay test on a game: the open item with the highest value |
+| SAVE-12 | a state saved at an awkward moment carries everything the machine needs | **proven with limits** | `test_moments.py` on one game, states at: a disc read in flight with the IPU busy (two moments inside a movie), a memory card being addressed, 13 voices sounding, a disc read with 8 voices: saved and run on, `state_load` and `checkpoint_restore` in the saving process, and a fresh process from the file: REC over 240 vsyncs and END equal each time ([table](#awkward-moments-measured)). Limits: one game, one route, 240 vsyncs per moment; the instants are vsync boundaries and tick stops (block starts), never the middle of a block; inside the movie the game passes no tick, so those two are vsync states; software renderer; no memory-card write |
+| SAVE-13 | a state saved by one process continues identically in a fresh process | **proven with limits** | `test_moments.py`: a fresh process booted from each of the six states (four saved at a tick stop) stands at the saved cycle counts under the saving process's configuration, and with the logged inputs equals the uninterrupted run in REC and END; the same at three BIOS moments. `test_regen.py` (chain) on the test program. Limit: both processes are the same build on the same machine; a fresh unformatted memory card in both |
+| SAVE-14 | a restore stays exact for thousands of vsyncs | **proven with limits** | `test_moments.py`: from the earliest state in a fresh process, every one of 8,475 vsyncs (one game) and 2,742 (BIOS) to the end of the script equals the uninterrupted run, and END there; in the process that restored three times at each of six moments, the last record and END after the final 668 vsyncs. The audit's horizon was 120 vsyncs |
+| REPLAY-01 | a start state plus the applied pad per vsync replays a run exactly | **proven with limits** | `test_bios.py` (BIOS menus); 0.11.0, `test_moments.py` on one game: the slice of an input log recorded from power-on (two pad slots, 63 stick entries on the slot the game reads), replayed from six states in fresh processes: REC over 240 vsyncs and END equal, and from the earliest state every one of 8,475 vsyncs. Limits: one game and one route; button pressure is pressed or not; the log's own provenance is the configuration at its start (see the reference configuration) |
 | REPLAY-02 | recordings made before 0.8.0 replay exactly with split probe blocks | **untested** | hand runs only; no fixture in the repository |
 | REPLAY-03 | `restore_frame` and `inputs.replay()` select the recording's timing model | **proven with limits** | `test_observer.py`, `test_offline.py`; the switch is not undone afterwards |
 | REPLAY-04 | a replay arms the store's stop probes | **disproved, documented** | it does not: `restore_frame` compares and warns, `inputs.replay()` warns on a tick-PC mismatch. FORMATS.md now says `restore_frame` warns |
 | REPLAY-05 | same checkpoint, same run, twice: identical | **proven** | `test_exactness.py` baseline: REC and END, twice; `test_game.py`, `test_observer.py` |
 | REPLAY-06 | instances launched the same way from one state replay identically in parallel | **proven with limits** | `test_game.py`: two instances, per-vsync root and ee_cycle |
-| REPLAY-07 | a fixed RTC makes cold boots repeat | **untested** | no test compares two cold boots. 0.10.0 fixes the clock by default with the generated ini and records it (`rtc.*`) |
+| REPLAY-07 | a fixed RTC makes cold boots repeat | **proven with limits** | `test_moments.py`: two processes from power-on, every vsync's ee_cycle, iop_cycle and all-region hash equal over 8,750 vsyncs of one game and 2,800 of the BIOS, END equal at the end; `test_regen.py` replays boot-rooted recordings on fresh instances. Limits: one machine, the launcher's generated ini, the same BIOS and NVRAM files, a fresh unformatted memory card in both |
 | REPLAY-08 | the input log holds the pad actually applied, whatever set it | **proven with limits** | `test_bios.py` for timeline, v1 and replay sources. Host input: by reading, the record is written before that vsync's host poll, so a host-played take may replay one vsync late; untested (the launcher turns host input off) |
 | REPLAY-09 | engine versions moved no timing | **proven with limits** | 0.8.0 to 0.10.0: `test_exactness.py`'s baseline digest on the test program and on the game is the same on both engines. Earlier versions: hand runs |
+| REPLAY-10 | an input that lands on the first vsync after a load is applied there | **proven with limits** | `test_moments.py`: a state saved on the vsync before a scripted pad change; after `state_load`, `checkpoint_restore` and in a fresh process the change arrives on the first vsync (REC and END equal the uninterrupted run). Control: the same inputs re-armed one vsync late are seen in the records (on the game after 2 vsyncs). One game and the BIOS |
+| REPLAY-11 | input logs and timelines with analog sticks and two pad slots at once replay exactly | **proven with limits** | `test_moments.py`: the log's applied pads equal the script's at every one of 8,750 vsyncs on both slots (63 stick entries on slot 0 from the script, 147 on a second controller the test adds); replays of its slices equal the uninterrupted run (REPLAY-01). Controls per slot, left stick one step off from the vsync of the load on: slot 0 is seen in the records; slot 1 only in the end state's controller entry, because this game does not read a second controller. So two slots at once are proven at the emulator's side (applied, logged, saved, restored), and reach a program's memory only where it reads both; `test_bios.py` holds the BIOS case |
 | PAD-01 | input applies at a vsync start | **proven with limits** | `test_bios.py`: the emulator's pad object; when the game sees it is game-specific |
 | PAD-02 | injected frames are deterministic regardless of host input | **untested** | holds only because the launcher disables host input; untested with host input on |
-| MEM-01 | v2 reads have no side effects | **proven** | `test_exactness.py`: 64 KiB reads of both hardware-register arrays, SPU2 registers, GS privileged registers, the scratchpad and VU memory, at every stop and from a second client while running: REC and END equal |
+| PAD-03 | `step_ticks {pads}` holds several pad slots, applied at the same vsync start as a timeline's entries | **proven with limits** | `test_bios.py` (0.11.0): a 16-vsync script on two slots through `step_ticks {pads}` and through `input_timeline {ports}` from one checkpoint: every vsync's ee_cycle, iop_cycle, root hash and both controllers equal; holds survive `checkpoint_restore`; the input log names them as source v1. BIOS only |
+| MEM-01 | v2 reads have no side effects | **proven** | `test_exactness.py`: 64 KiB reads of both hardware-register arrays, SPU2 registers, GS privileged registers, the scratchpad and VU memory, at every stop and on a second connection during a blocking `run`: REC and END equal |
 | MEM-02 | segment spellings fold; unmapped bytes read as 0 and clear `all_mapped` | **proven with limits** | `test_exactness.py`: one RAM word through the 0x2, 0x3, 0x8 and 0xA spellings; unaligned and partial reads; a read across the end of RAM; unmapped memory. Addresses are folded by fixed rules, not through the guest's TLB |
 | MEM-03 | `mem_write` drops stale compiled code | **untested** | never tested on code. By reading: an IOP write while the IOP's cache-isolation bit is set is dropped yet counted; EE writes through the 0x2/0x3 spellings bypass the checked path; register-array and VU writes are raw stores |
 | MEM-04 | writes count as external mutations and flag the frame | **proven with limits** | `test_exactness.py`: the count (`external_writes`) rises by one per `mem_write` and is recorded with every recording since 0.10.0. The frame flag and its position are untested |
@@ -321,7 +425,7 @@ is stated and how it stood at 0.8.0.
 | MEM-08 | equal root hashes mean equal machine state | **disproved, documented** | false: the hash covers the regions above. AGENT_GUIDE, RECIPES and the tool text now say "equal contents of the hashed regions; compare the cycle counts too" |
 | GS-01 | GS reads are exact | **proven with limits** | true as "the bytes in GS local memory, software renderer" (GS-02). README wording now carries the renderer. No pixel is compared with an independent reference |
 | GS-02 | software renderer: fields and `gs_vram` are the exact GS memory | **proven with limits** | `test_exactness.py`: END includes GS local memory, equal across every read variant; by reading, the read flushes the rasteriser and copies local memory |
-| GS-03 | GS reads are read-only | **proven with limits** | software renderer: proven (`test_exactness.py`, reads at every stop, REC and END with GS local memory). Hardware renderers: measured on one game with the Metal renderer, 60 vsyncs (baseline repeats: yes): GS field and VRAM reads at every stop: REC equal, END differs in `GS.bin`; a capture with fields: REC equal, END differs in `GS.bin`; presentation on: REC and END equal. By reading, a hardware renderer's read downloads render targets into GS local memory, so treat hardware-renderer GS reads as approximate and not neutral for the GS |
+| GS-03 | GS reads are read-only | **proven with limits** | software renderer: proven (`test_exactness.py`, reads at every stop, REC and END with GS local memory). Hardware renderers: measured on one game with the Metal renderer, 60 vsyncs (baseline repeats: yes): GS field and VRAM reads at every stop: REC equal, END differs in `GS.bin`; a capture with fields: REC equal, END differs in `GS.bin`; presentation on: REC and END equal. By reading, a hardware renderer's read downloads render targets into GS local memory, so treat hardware-renderer GS reads as approximate and not neutral for the GS. 0.11.0: the engine says so: `renderer_warning` in the replies of `gs_field`, `gs_vram`, `mem_read` and `mem_hash` on space `gs` and `capture_start` with fields (`test_bios.py`, with the Metal renderer) |
 | GS-04 | field rectangles and parity | **untested** | sizes only; no reply carries the field parity |
 | GS-05 | a GS dump is complete and replayable | **proven with limits** | `test_exactness.py`: taking a dump changes nothing (REC, END). Its content is not replayed or compared |
 | GS-06 | software renderer output does not depend on the presentation device | **untested** | not run |
@@ -330,7 +434,7 @@ is stated and how it stood at 0.8.0.
 | AUD-03 | the tap does not change emulation | **proven** | `test_exactness.py`: tap on against off, REC and END (with the SPU2 entry) |
 | CARD-01 | `card_reseat` is deterministic and recorded | **untested** | no repository test |
 | CARD-02 | states carry each card's seat | **untested** | no repository test |
-| CARD-03 | `card_status` and the unused card change nothing | **proven with limits** | `card_status` at every stop and while running: REC and END equal (`test_exactness.py`). A state does not carry the card image: a replay across a save to the card starts from a different card |
+| CARD-03 | `card_status` and the unused card change nothing | **proven with limits** | `card_status` at every stop and while running: REC and END equal (`test_exactness.py`). A state does not carry the card image: a replay across a save to the card starts from a different card. A state saved while a memory card was being addressed (read) restores exactly (`test_moments.py`, SAVE-12); no route here writes to a card, and upstream refuses `state_load` for 300 vsyncs after a card write (`activity.memcard.busy`): untested |
 | CFG-01 | MTVU did not cause divergence | **proven with limits** | one game, one state, 120 vsyncs: the machine history with MTVU on equals MTVU off, VU1 memory hashed (table above). Not a guarantee: the reference keeps it off |
 | CFG-02 | the game tests pass on the generated minimal ini | **proven with limits** | one game. 0.10.0: that ini is now the reference configuration, written out and recorded |
 | CFG-03 | applying a profile sets the tick PC and loads symbols | **disproved, documented** | it can also select the probe block shape and zeroes the tick counter (PROFILES.md is the profile lane's) |
@@ -351,43 +455,72 @@ is stated and how it stood at 0.8.0.
 | FMT-03 | a replay is checked with the recording's end hash | **disproved, documented** | an input log holds no hash; record one yourself or replay under a capture |
 | FMT-04 | frame flag bits | **untested** | FORMATS.md and `pxfs.py` disagree about bit 7 |
 | NEW-01 | a frame record equals a stop at the same vsync | **disproved, documented** | it does not, in `ee_hw`, `iop_hw` and `cpu_ee` (the vsync's interrupt bits); RAM regions equal. Found by `test_exactness.py`, which now holds exactly that; FORMATS.md says it |
-| NEW-02 | two state files of one machine are byte-identical | **disproved, documented** | not in two fields that are not machine state (`readAmount`, `cpuRegs.code`): see the instruments section |
+| NEW-02 | two state files of one machine are byte-identical | **disproved, fixed** | at 0.10.0 not in two fields that are not machine state (`readAmount`, `cpuRegs.code`), and, found at 0.11.0, not across processes or after a load (host addresses: NEW-07). 0.11.0 saves all of them but `cpuRegs.code` as zero; `test_moments.py` compares the entries of states saved at the same instant by two processes: equal at every moment, with `cpuRegs.code` left out by the instrument |
 | NEW-03 | the divergence finder reports any difference between two stores | **disproved, fixed** | it ignored iop_cycle and the stores' lengths; 0.10.0 compares the first and reports the second (`same_length`) |
 | NEW-04 | a recording says which configuration it was made under | **disproved, fixed** | CFG-04 |
 | NEW-05 | host speed and host load do not change the machine | **proven with limits** | one game, 120 vsyncs: under 10 CPU hogs and with the frame limiter on, the baseline's history equals the idle unlimited run (table above); `test_step.py`, `test_restore.py` under load |
-| NEW-06 | a second client can observe a running VM | **proven with limits** | yes for `async` runs (`test_exactness.py`: hundreds of `state` polls per run). While a blocking `run` is in progress the server did not answer the second connection's `state` in this audit's first attempt (0 polls); not investigated further: use `async` + `run_wait` when another client must observe |
+| NEW-06 | a second client can observe a running VM | **proven with limits** | yes, during a blocking `run` too: each connection has its own server thread. `test_exactness.py` (0.11.0) polls `state` on a second connection during one blocking `run` (the count is a metric and must be above zero) and during an `async` run: end record and END equal. The audit's "0 polls during a blocking run" was its own test: `Instance.client()` returns the instance's one `Client`, so its second client shared the first one's connection and lock (defect 12). Limit: what a running VM answers is a sample, not a stop |
+| NEW-07 | equal machines give equal state bytes, whichever process saved them and whatever it loaded before | **disproved, fixed** | false up to 0.10.0: a state held three kinds of host address (each GIF path's buffer, each SPU2 voice's `SBuffer`, the PS1 CD-ROM's `pTransfer`, which is null until the first load) and the `readAmount` counters. Found as END differences between processes with every REC equal (defect 11). 0.11.0 saves them as zero; `test_moments.py`: states saved at the same instant by two processes are equal entry by entry, and END is compared across processes and across loads in every one of its variants |
+| NEW-08 | `activity` reports the devices without changing them | **proven with limits** | `test_moments.py`: one process asks `activity` at every vsync stop of a whole run, another never: REC equal at all 8,750 vsyncs (game) and 2,800 (BIOS), END equal at the end. What it reports is PCSX2's device state as it stands (a disc read in flight, the IPU, DMA start bits, card addresses, voices, scheduled events); that those fields mean what their names say is by reading the emulator |
+| DISC-01 | `profile discover` applies nothing and puts the machine back | **proven with limits** | `test_discover.py` on the test program: tick PC, probes, write watches and checkpoints as before, equal region hashes and EE cycle before and after; the draft is marked as a draft and carries the running program's crc. Limits: hashes and the EE cycle at one instant, not END; while it works it is not neutral (it arms write watches, OBS-10, and presses buttons from a checkpoint) |
+| DISC-02 | the tick PC it proposes is the main-loop top | **proven with limits** | test program: the true loop top, verified by stepping in two states, confidence high (`test_discover.py`). One commercial game: one run by hand ranked the true top first of 18 loop heads ([PROFILES.md](PROFILES.md#the-automated-way-profile-discover)); `test_discover.py` was not run on it. 0.11.0: the verification records `path_may_run_through` and lowers the confidence when it is true; it no longer looks at the constant `exact` |
+| DISC-03 | its counters and generator proposals | **proven with limits** | test program only: loop counter, vsync counter and the generator with its constants are the first proposals (`test_discover.py`). On the one game run by hand the project's two counters were not among the listed candidates; ranking was changed afterwards and re-run on the test program only |
+| DISC-04 | its pad word and latency proposals | **untested** | the test program has no pad code, so no repository test can show a pad block being found; one hand run on one game found the project's pad word among seven |
+| REC-01 | a boot-rooted recording replays on the same build to the same machine | **proven with limits** | `test_regen.py`: the BIOS with two controllers (800 vsyncs), the test program (1,199 vsyncs, 1,189 ticks), a three-take chain with one take recorded in another process. What the comparison sees: per vsync ee_cycle, iop_cycle and the hashes of the default 12 regions; per tick the profile's words and the EE cycle. What it does not: VU1 memory, GS memory, device internals, END |
+| REC-02 | recordings made on the previous base regenerate identically on this one | **proven with limits** | `test_regen.py --record-app` in full, 18/18 (2026-12-05, engine 0.10.0): recorded by the v2.9.114 build, regenerated by it and by this build: BIOS 800 of 800 vsyncs, test program 1,199 of 1,199 vsyncs and 1,189 of 1,189 ticks, one game 8,749 of 8,749 vsyncs and 8,197 of 8,197 ticks, by vsync and by tick ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured)). "Identical" is REC-01's instrument: states of two save versions cannot be compared entry by entry |
+| REC-03 | the comparison can fail | **proven** | `test_regen.py`: another button at vsync 260 of the BIOS recording is seen within three vsyncs; the test program under the other timing model differs by 1 EE cycle at vsync 10 and in its timer word at tick 1 |
+| REC-04 | every state of a recording is saved again at its instant | **proven with limits** | `test_regen.py`: same tick and vsync in the take, the replaying build's save version, the file exists; each take starts where the previous replay ended (cycle counts, hashes, words). The regenerated state's content is not compared with the original's (across bases it cannot be; on one build it could be since 0.11.0 and is not yet) |
+| REC-05 | the `tick` alignment keeps a replay on the game's logic when emulated timing differs | **untested** | both alignments were only ever run where timing did not differ (they then give the same run); no pair of builds with a measured timing difference was replayed |
+| REC-06 | a recording says which configuration it was made under | **proven with limits** | the launch settings, BIOS and disc identity and the engine's configuration fingerprint are stored and compared at regeneration. The fingerprint at `begin` is the power-on one, and PCSX2 changes the game-fix set when the game's executable starts (measured on one game: one key, `gamefixes`); 0.11.0 also stores the fingerprint at `finish` (`engine.fingerprint_end`) and compares it. Memory-card contents written during a take are not carried |
 
 ## Where the next audit continues
 
-In order of value for a project that cites this tool:
+Done since the audit (0.11.0): input-log replay on a game with sticks and two
+slots, saves at awkward moments, thousands of vsyncs after a restore, a state
+file across processes, cold-boot repeatability. What is still open, in order
+of value for a project that cites this tool:
 
-1. **Input-log replay on a game that reads the pad** (REPLAY-01): record a log
-   and a hash-only capture during play, replay from the start state, compare
-   REC and END; with analog sticks, two controllers, and inputs landing on the
-   vsync of a load. Today's evidence is BIOS menus. Button pressure is
-   recorded as pressed or not (an admitted format limit).
-2. **Awkward-moment saves**: a save and restore in the middle of a disc read,
-   a movie (IPU), a memory-card write, with voices sounding; minutes of game
-   time after the restore; a state file across process restarts. The audit's
-   restore evidence is one gameplay state and at most 120 vsyncs after it.
-3. **Idle equals upstream** (OBS-15): needs a build with the hooks compiled
-   out, then timing model 1 against it by END at the same vsync.
-4. **`mem_write` on code, and register writes** (MEM-03): self-modifying
+1. **A second game, and other moments.** Everything on this page about a
+   game is one game and one route. Run `test_moments.py` with another game
+   and script: one that streams sound from the disc, runs heavy VU1 programs,
+   and **writes to a memory card** (upstream refuses a state load for 300
+   vsyncs after a card write, and a state does not carry the card image: both
+   untested here; CARD-01, CARD-02, CARD-03).
+2. **A program that reads two controllers** (REPLAY-11): on the measured game
+   the second pad's input never reached memory, so two slots at once are
+   proven only at the emulator's side and on the BIOS.
+3. **A stop inside a block** (OBS-06): a stop probe at a PC a path runs
+   through still ends that path's block (0 to 1 EE cycle measured). The design
+   that would make it exact is in [ROADMAP.md](ROADMAP.md#an-exact-stop-probe-inside-a-block-design-note);
+   it was not attempted.
+4. **Idle equals upstream** (OBS-15): needs a build with the hooks compiled
+   out, then timing model 1 against it by END at the same vsync. Since 0.11.0
+   three of the hooks also change what a save writes (not what the machine
+   computes): a state file is no longer byte-equal to upstream's in those
+   fields.
+5. **`mem_write` on code, and register writes** (MEM-03): self-modifying
    consistency through each address spelling and on the IOP during a cache
    flush; v1 `write_register` and `set_pc` run on the client thread.
-5. **Memory cards** (CARD-01, CARD-02): `card_reseat` recorded and replayed.
-6. **Audio content** (AUD-01, AUD-02): two taps of one span byte-compared;
-   marks against IOP cycles.
+6. **Audio content** (AUD-01, AUD-02): two taps of one span byte-compared,
+   and a tap across a state load against the uninterrupted tap; marks against
+   IOP cycles.
 7. **GS**: fields against an independent rendering of a GS dump; field parity
-   in replies; hardware renderers.
-8. **A visible window** (OBS-12), a second machine, Linux, Windows, a native
-   x86-64 host: nothing here was run there.
-9. **Emulator tests in CI**: every row is a hand run.
-10. Smaller: the tick counter across restores (NUM-04), a timed-out run
-    (STEP-04), cold-boot repeatability (REPLAY-07), frame flag bit 7 (FMT-04),
-    the 0.7.0 recording fixture (REPLAY-02), host input (REPLAY-08, PAD-02),
-    PROFILES.md's `exact` check and the capture tool text "0 = no rewind and
-    no observer effect" (both in files of the profile lane).
+   in replies; hardware renderers (GS-03 is one renderer, one game, 60
+   vsyncs); the Null renderer aborts on this base (an upstream assertion at
+   the first primitive that asks for coverage alpha).
+8. **Recordings**: the `tick` alignment under a real timing difference
+   (REC-05); regenerated states compared entry by entry with the originals on
+   one build (REC-04); `profile discover`'s pad experiment in a repository
+   test (DISC-04) and the whole of it on more games (DISC-02, DISC-03).
+9. **A visible window** (OBS-12), a second machine, Linux, Windows, a native
+   x86-64 host, MTVU and a full base ini: nothing here was run there.
+10. **Emulator tests in CI**: every row is a hand run.
+11. Smaller: the tick counter across restores (NUM-04), a timed-out run
+    (STEP-04), frame flag bit 7 (FMT-04), the 0.7.0 recording fixture
+    (REPLAY-02), host input (REPLAY-08, PAD-02), the frame-rate rescale on
+    load (SAVE-08), `cpuRegs.code` saved as zero like the other host fields
+    (it would end the instrument's last mask, and needs the proof that no
+    path reads it after a load).
 
 
 ## The inventory as found at 0.8.0

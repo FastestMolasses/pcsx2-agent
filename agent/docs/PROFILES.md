@@ -102,7 +102,7 @@ and never silently:
 
 | Value | How it is found | What makes the confidence |
 |---|---|---|
-| `tick.pc` | Every loop head (the target of a backward branch) and every function entry in the code that is in EE RAM gets an inline count probe; the game runs two windows of vsyncs; the PCs that share the most common hit count are the once-per-frame code. A second pass counts each loop's back edge and logs the stack pointer. The main-loop top is the loop head that is entered through its back edge on every pass, never leaves, and has the most once-per-frame code running deeper on its stack. The first candidates are then armed as the tick, one after the other, and stepped 300 ticks: every stop must be exact, at that PC, with at least one vsync between two stops | `high`: a loop that never left, verified in the current state and in every state you gave (at least one), with no rival that has half as much code under it. `medium`: verified in one state only, or it did not tick in one of yours, or a rival exists. `low`: only a function entry qualified |
+| `tick.pc` | Every loop head (the target of a backward branch) and every function entry in the code that is in EE RAM gets an inline count probe; the game runs two windows of vsyncs; the PCs that share the most common hit count are the once-per-frame code. A second pass counts each loop's back edge and logs the stack pointer. The main-loop top is the loop head that is entered through its back edge on every pass, never leaves, and has the most once-per-frame code running deeper on its stack. The first candidates are then armed as the tick, one after the other, and stepped 300 ticks: every stop must be a tick stop at that PC, with at least one vsync between two stops; the engine's `path_may_run_through` for that PC is recorded (true lowers `high` to `medium` and adds a note: arming such a PC is not timing-neutral) | `high`: a loop that never left, verified in the current state and in every state you gave (at least one), with no rival that has half as much code under it. `medium`: verified in one state only, or it did not tick in one of yours, or a rival exists. `low`: only a function entry qualified |
 | `memory.loop_counter` | u32 words that went up by exactly one on each of four ticks; then where in the frame each one changes, and who writes it (a write watch: how often, from which PC, on which stack) | `high`: one write per tick, on the main loop's stack, before the vsync |
 | `memory.vsync_counter` | the same search; a word written on another stack than the main loop's (an interrupt handler, another thread), or one that grows by the number of vsyncs a tick took when ticks take more than one | `high`: written on the kernel's stack after the vsync start, or the game runs slower than the field rate (the two kinds then count differently) |
 | `memory.pad`, `pad.latency_ticks` | a controlled experiment from a checkpoint: neutral pad, one button held for 8 ticks, released for 8, with a memory snapshot after every tick; then the same with a second button. A word counts when it differs from the neutral snapshot in exactly one bit, in the same way for both buttons (a different bit each). Roles: `held` (on from tick n of the hold to its end, off after the release), `pressed` and `released` (on for one or two ticks: edge-triggered words). The latency is n: the number of ticks, counting the one that set the pad, until the word shows the button | `high`: a held word, the same latency for both buttons, in a known bit order |
@@ -219,10 +219,16 @@ main loop's closing branch jumps back to. Otherwise find it with the debugger:
    running at the field rate, near 300 at half rate, and fewer while the game
    lags or loads. A candidate with thousands of hits is inside an inner loop;
    one with a handful is outside the main loop.
-4. **Check exactness.** `pcsx2_tick {pc: "0x00100000"}`, then
+4. **Check that arming it is timing-neutral.** `pcsx2_tick {pc: "0x00100000"}`
+   replies `path_may_run_through`. `false` means every path reaches the PC by
+   a branch or jump, so arming it changes no timing. `true` means some path
+   runs into it from the instruction before: arming it ends that path's block
+   there, which can move emulated timing by cycles (the reply's `timing_note`,
+   [DETERMINISM.md](DETERMINISM.md)); move to the branch target itself. Then
    `pcsx2_run {until: {ticks: 1}}` a few times: every stop must report
-   `reason: "tick"`, that PC, and `exact: true`. If `exact` is false the
-   address is not a block start; move to the branch target itself.
+   `reason: "tick"` and that PC. The stop's `exact` field does not help here:
+   it is `true` for every stop except a halt that timed out
+   ([EXACTNESS.md](EXACTNESS.md), STEP-08).
 5. **Check it across the game.** Games may have more than one loop (a movie
    player, a loading loop, a different loop per mode). A tick PC that stops
    being hit there makes `ticks` runs time out; either pick a point common to
@@ -392,11 +398,12 @@ pcsx2_probe {action: "list", hit_only: true}
 pcsx2_probe {action: "remove", all: true}
 ```
 
-Check exactness: every stop reports the tick reason, that PC and `exact: true`,
-and one vsync passes per tick:
+Check it: arming it reports `path_may_run_through: false` (the loop top is
+only reached by a jump), every stop reports the tick reason and that PC, and
+one vsync passes per tick (`exact` is in every stop and is not a measurement):
 
 ```
-pcsx2_tick {pc: "0x0010008c"}
+pcsx2_tick {pc: "0x0010008c"}  -> "tick_pc": "0x0010008c", "path_may_run_through": false
 pcsx2_run {until: {ticks: 1}}  -> "stop": {"reason": "tick", "pc": "0x0010008c", "vsync": 1202, "tick": 1, "exact": true}
 pcsx2_run {until: {ticks: 1}}  -> "stop": {"reason": "tick", "pc": "0x0010008c", "vsync": 1203, "tick": 2, "exact": true}
 pcsx2_run {until: {ticks: 1}}  -> "stop": {"reason": "tick", "pc": "0x0010008c", "vsync": 1204, "tick": 3, "exact": true}

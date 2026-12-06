@@ -21,7 +21,15 @@ game; a project keeps its own addresses in a profile ([PROFILES.md](PROFILES.md)
   `PCSX2_MCP_PORT`). `PCSX2_NO_MCP=1` disables the server.
 - One JSON object per line; one reply line per request, in order. Pipelining is
   fine. Each connection has its own server thread; a long `run` blocks only its
-  own connection.
+  own connection: `state`, memory reads and `halt` sent on a second connection
+  are answered while the first waits for its run (measured on a BIOS run of
+  4,000 vsyncs: 455,220 `state` replies during one blocking `run`, the slowest
+  after 10 ms; held by `test_exactness.py`). In Python a `Client` is one
+  connection and sends one request at a time, and `Instance.client()` returns
+  the same `Client` every time: a thread that shares it waits for the other
+  thread's `run`. For a second connection use `Instance.new_client()` (0.11.0)
+  or `Client(port)`. Otherwise start the run with `async` and wait with
+  `run_wait`.
 - **v1 commands** keep their flat parser and their exact reply bytes
   ([PROTOCOL_V1.md](PROTOCOL_V1.md)).
 - **v2 commands** (everything below) parse full JSON: nested arrays/objects,
@@ -100,6 +108,7 @@ the ini. On macOS the socket is `$TMPDIR/pcsx2.sock` for slot 28011, else
 | `heartbeat` | | `lease_s`, `vsync` (refreshes the lease; every request does) |
 | `shutdown` | | `note`: "exit requested" (or "exit already requested"). About 0.1 s later the VM shuts down (memory cards, captures and open files are closed), then the emulator exits; about 0.5 s in all, also after thousands of stops. Never asks a question, never shows a window. Last resort: the emulator ends itself 10 s after the VM has shut down |
 | `state` | | `vm`, `paused`, `pc`, `iop_pc`, `ee_cycle`, `iop_cycle` (64-bit), `vsync` (agent counter: +1 at every vsync start), `tick`, `tick_pc`, `run_seq` and `last_stop_seq` (0.7.0: the last run started and the last stop recorded; a run is in progress while the VM is not paused and `run_seq` is the larger, and `run_wait {run_seq}` waits for it), `capture_active`, `capture_frame`, `external_mutations`, `writer_pending_bytes`, `writer_blocked_us` |
+| `activity` (0.11.0) | | what the emulated devices are in the middle of, read from the emulator's own device state (no handler runs, nothing is written): `cdvd` {reading, waiting_dma, spinning, n_command, action, ready, status, sector, seek_to_sector, sectors_left, sectors_buffered}, `ipu` {busy, command_busy, input_fifo, output_fifo, to_ipu_dma, from_ipu_dma}, `dma` {ee_started: bit n = EE channel n has its start bit set; iop_busy: bit n = IOP channel n is busy (3 = CDVD, 4 and 7 = SPU2, 9 and 10 = SIF, 11 and 12 = SIO2)}, `memcard` {busy: upstream's write guard, true for 300 vsyncs after a card write; upstream's state load refuses while it is set (by reading the code, not measured); cards [{port, slot, command, sector, transfer_addr}]}, `spu2` {voices_on: [core 0, core 1]: voices whose envelope is not stopped}, `events` {ee_pending, iop_pending: one bit per scheduled event}, with `paused`, `vsync`, `ee_cycle`, `iop_cycle`. On a paused VM the values belong to the stop; on a running one they are a sample. Use it to find the instants at which a save state has the most to carry ([EXACTNESS.md](EXACTNESS.md#awkward-moments-measured)) |
 | `regions` | | named address ranges per space: [{name, space ee\|iop\|spu2\|gs, base, size, note}] (see "Memory") |
 | `display` | `present` bool | `present`: copy frames to the hidden window or not (no effect on emulation) |
 | `help_v2` | | command list |
@@ -162,7 +171,7 @@ save state and is not rewound by a load.
 | Command | Params | Reply |
 |---|---|---|
 | `run` | `until` {`vsyncs`:N} \| {`ticks`:N} \| {`pc`:ADDR, `hits`:N, `cpu`}; `timeout_s` (120); `halt_on_timeout` (true); `async` | `run_seq`, `stop` {reason vsync\|tick\|pc\|probe\|memwatch\|breakpoint\|pause\|timeout, cpu, pc, symbol?, symbol_offset?, vsync, tick, ee_cycle, iop_cycle, exact, run_seq}, `elapsed_s`, `vsyncs_run`, `ticks_run`, `vsyncs_per_s`. With `async`, only `run_seq`. |
-| `step_ticks` | `ticks` (1) or `until` (as `run`); `pad` {buttons, lx, ly, rx, ry, port} \| {clear:true}; `reads` [[addr, len(, space)], ...]; `read_format` hex\|base64; `hash` true\|[regions]; `timeout_s` (120); `halt_on_timeout` (true) | `run_seq`, `stop`, `elapsed_s`, `vsyncs_run`, `ticks_run`, `vsyncs_per_s`, `paused`, `pad` {holding, port, buttons?, lx?.., owned_by_timeline, now}, `reads` + `read_format` + `reads_all_mapped`, `hashes` + `root_hash`. One closed-loop step in one request: see "step_ticks" below. |
+| `step_ticks` | `ticks` (1) or `until` (as `run`); `pad` {buttons, lx, ly, rx, ry, port} \| {clear:true}, or `pads` {"0": {buttons, lx, ly, rx, ry} \| {clear:true}, "1": ...} for several pad slots at once (0.11.0); `reads` [[addr, len(, space)], ...]; `read_format` hex\|base64; `hash` true\|[regions]; `timeout_s` (120); `halt_on_timeout` (true) | `run_seq`, `stop`, `elapsed_s`, `vsyncs_run`, `ticks_run`, `vsyncs_per_s`, `paused`, `pad` {holding, port, buttons?, lx?.., owned_by_timeline, now}, `pads` [{port, holding, buttons?, .., now}] (0.11.0: every slot with a hold, when `pads` was given or a slot has a hold of its own), `reads` + `read_format` + `reads_all_mapped`, `hashes` + `root_hash`. One closed-loop step in one request: see "step_ticks" below. |
 | `run_wait` | `run_seq`, `timeout_s` | `stopped`, `stop`, `waited_s` |
 | `halt` | | `stop` (reason `halt`, or `already_paused`) at the next vsync boundary |
 | `set_tick_pc` | `pc` (0 clears), `cpu`, `reset` (true) | `tick_pc`, `tick` |
@@ -216,7 +225,8 @@ What happens, in order, as one transaction on the emulator's CPU thread:
 1. **Refusals** (`ok:false`, nothing changes, nothing runs): the VM is not
    paused (`"the VM is running: step_ticks needs a paused VM (halt first)"`);
    a run is still active (an `async` run: `run_wait` or `halt` first); `pad`
-   given while an input timeline or a frame-store replay owns the pad; bad
+   or `pads` given while an input timeline or a frame-store replay owns the
+   pad; `pad` and `pads` together; bad
    arguments (`ticks` 0, `len` 0 or over 1 MiB, more than 1 MiB of reads in
    all, an unknown region, a pad value out of range, no tick PC set).
 2. **Pad.** `pad` absent or null keeps the current hold. An object sets the
@@ -230,6 +240,19 @@ What happens, in order, as one transaction on the emulator's CPU thread:
    VM was paused would reach it, and where a real controller's state is
    sampled. So a script played through `step_ticks` is byte-identical to the
    same script played as `pad_set` (while paused) + `run`.
+
+   **Several slots (0.11.0).** `pads` sets a hold on each slot it names, all
+   at the same vsync start: `{"0": {"buttons": 16384, "lx": 0}, "1":
+   {"buttons": 16, "ry": 255}}` (the per-slot states an input timeline's
+   `ports` and the input log's every-slot file carry; missing fields take the
+   defaults above). `{"1": {"clear": true}}` releases that slot with one
+   neutral frame; slots that are not named keep their hold. The slot the v1
+   hold is on (the `port` of the last `pad_set` or `pad`, while it holds) stays
+   the v1 hold, so `pad_set`, `pad` and `pads` agree about it; every other slot
+   gets a hold of its own. A later `pad_set` on a slot takes that slot over,
+   and a `pad_press` owns it while the press lasts. `checkpoint_save` and
+   `checkpoint_restore` carry all of them. The input log records these holds
+   as source `v1`. `pad_set` and `pad_press` themselves still take one slot.
 3. **Run** with `run`'s stop semantics: `ticks` N (default 1) stops at the Nth
    hit of the tick PC (exact; set it with `set_tick_pc`), or `until` takes any
    `run` condition (`{vsyncs}`, `{pc, hits}`, `{ticks}`). A stop probe,
@@ -254,6 +277,7 @@ Reply:
 | `pad.holding`, `pad.port`, `pad.buttons`.. | the v1 hold after the request (buttons as `"0x0000XXXX"`) |
 | `pad.owned_by_timeline` | an input timeline or replay owns the pad (the hold is then not applied) |
 | `pad.now` | {buttons, lx, ly, rx, ry}: what the controller holds at the stop. After a step that crossed a vsync it equals the hold: the confirmation that the pad applied |
+| `pads` (0.11.0) | one object per slot with a hold, {port, holding, buttons.., now}: present when the request gave `pads` or a slot has a hold of its own |
 | `reads`, `read_format`, `reads_all_mapped` | one string per read, in request order (hex, or base64 with `read_format: "base64"`); unmapped bytes read as 0 and clear `reads_all_mapped` |
 | `hashes`, `root_hash` | {region: XXH3} and the root over the listed regions, both as `hash_regions` gives them |
 
@@ -332,7 +356,8 @@ has one track per slot; all tracks share `index`, the base, `hold_last` and
 `end`, and without `hold_last` the timeline ends one vsync after the last entry
 of any track. `mode:"append"` adds entries to the track of `port` (a new track
 when the timeline has none for it; without `port`, the first track). The v1
-hold (`pad_set`, `pad_press`, `step_ticks {pad}`) drives one slot at a time.
+hold (`pad_set`, `pad_press`, `step_ticks {pad}`) drives one slot at a time;
+`step_ticks {pads}` (0.11.0) holds several.
 
 A timeline is a step function: entry `[o, ...]` holds from offset `o` until the
 next entry. Offsets count vsyncs from the next vsync (index vsync) or ticks from
@@ -482,8 +507,8 @@ by DMA.
 | Command | Params | Reply |
 |---|---|---|
 | `audio_tap` | `action` start {path} \| stop \| status | start: `path`, `marks`; stop: `samples`, `seconds`, `vsync_marks`, `peak` |
-| `gs_field` | `path`, `format` png (default)\|rgba\|blob, `circuit` | `circuit`, `width`, `height`, `psm`, `regs` {PMODE, SMODE1, SMODE2, DISPFB1, DISPLAY1, DISPFB2, DISPLAY2, BGCOLOR}, `rgba_xxh3`, `renderer`, `path` |
-| `gs_vram` | `path` (else blob) | `bytes` (4 MiB), `xxh3` |
+| `gs_field` | `path`, `format` png (default)\|rgba\|blob, `circuit` | `circuit`, `width`, `height`, `psm`, `regs` {PMODE, SMODE1, SMODE2, DISPFB1, DISPLAY1, DISPFB2, DISPLAY2, BGCOLOR}, `rgba_xxh3`, `renderer`, `renderer_warning`? (0.11.0), `path` |
+| `gs_vram` | `path` (else blob) | `bytes` (4 MiB), `xxh3`, `renderer`, `renderer_warning`? (0.11.0) |
 | `gs_dump` | `path` (base, under the root), `frames` (1..3600) | `base`; `<base>.gs.zst` (upstream GS dump format: initial GS state + every GIF transfer and vsync) is complete after the frames have run, replayable headless with `pcsx2-gsrunner` |
 
 The audio tap writes what the SPU2 mixed, sample for sample, in emulated time
@@ -492,6 +517,14 @@ index at every vsync. `gs_field` returns the picture of the display circuit at
 the moment of the call. Only the software renderer (13) keeps rendered pixels
 in GS memory, so `gs_field`, captured fields and `gs_vram` are exact only with
 it; the hardware renderers start and run but do not give exact pixels here.
+With any other renderer a GS read is also **not neutral**: it makes the
+renderer download its render targets into GS local memory, and the GS entry
+of a save state taken afterwards differs from the run that never read
+(measured, [EXACTNESS.md](EXACTNESS.md), GS-03; CPU and memory records were
+equal). Since 0.11.0 the replies of `gs_field`, `gs_vram`, `mem_read` and
+`mem_hash` on space `gs`, and `capture_start` with `fields`, carry
+`renderer_warning` (one sentence) whenever the active renderer is not the
+software renderer; `config.reference.deviations` names `gs.renderer` as well.
 
 ## Memory
 

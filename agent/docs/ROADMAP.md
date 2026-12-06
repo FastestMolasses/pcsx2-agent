@@ -12,7 +12,7 @@ that you can work around the gap. Changes that landed are in
 |---|---|---|
 | `profile discover` checked on more games (a 30 fps game, a threaded one, a game whose loop differs per mode) | run on the test program and once on one commercial game ([PROFILES.md](PROFILES.md#the-automated-way-profile-discover)); its counter ranking was changed after that run and re-run on the test program only | one discovery run per game with a hand-made profile to compare with (`test_discover.py --iso --profile` prints ranks) |
 | A test program that reads the pad | `agent/tests/testprog` ignores the controller, so "a pad block is found" and pad latency have no test in this repository | the BIOS's pad modules plus an RPC layer in the hand-assembled program, or a second program built with an open SDK |
-| The v1 hold for several pad slots at once (`pad_set`, `pad_press`, `step_ticks {pad}`) | one slot per call; two controllers go through `input_timeline {ports}` | a hold per slot in the engine's v1 pad injection and `ports` in the three commands; the input log already records every slot |
+| v1 `pad_set` and `pad_press` for several pad slots at once | one slot per call; `step_ticks {pads}` (0.11.0) and `input_timeline {ports}` hold several | `ports` in the two v1 commands would change v1 replies; a v2 `pad_hold` command over the per-slot holds that `step_ticks {pads}` already uses |
 | A state of another game refused at launch (`pcsx2_launch {statefile}`) and by the engine's `state_load` itself | the file names its game (`pcsx2_state {action:"info"}`), and the MCP `load` action refuses another game's state; a direct `state_load` and a launch do not check | the launcher comparing `state_info(...).game` with the profile's serial before starting; the same comparison inside the engine's load |
 | Symbol names in `pcsx2_store` queries | numeric addresses only | resolve through the loaded symbol sets in the bridge |
 
@@ -45,7 +45,7 @@ upstream raises that version from time to time
 | Open | Today | What it would take |
 |---|---|---|
 | Memory writes at a PC inside the one-request tick (`step_ticks` with pokes) | `run {until:{pc}}` + `mem_write` + `run` (three requests, [RECIPES.md](RECIPES.md) section 1) | a `pokes` list applied by the stop probe's handler |
-| No observer effect for a stop probe at a PC a path runs through | free at a branch target since 0.8.0; at a run-through PC that path's block ends there ([DETERMINISM.md](DETERMINISM.md)) | the check emitted inside the block, with a halt that resumes the rest of that block |
+| No observer effect for a stop probe at a PC a path runs through | free at a branch target since 0.8.0; at a run-through PC that path's block ends there ([DETERMINISM.md](DETERMINISM.md)); measured drift 0 to 1 EE cycle, flagged by `path_may_run_through` | the design below ("An exact stop probe inside a block"); not attempted: it needs a second way into a compiled block and a new field in the fork's state entry |
 | Block coverage (which branch targets ran) | count probes on chosen PCs; `discover` finds loop heads by scanning RAM | a hook where the recompiler registers a block, and a command that lists them |
 | Event logs: CDVD commands, SIF DMA and RPC, EE/IOP DMA, syscalls, interrupts, IOP module loads | not recorded; frame stores show their effects on memory | one record type per event at the existing call sites, written like the call trace |
 | IOP memwatch; memwatch at scale | EE only, at most 16, every memory instruction its own block while armed | the IOP recompiler's memory paths; a page-table check instead of a compare pair per watch |
@@ -55,6 +55,53 @@ upstream raises that version from time to time
 | Analog button pressure in input records; controllers on multitap slots from the launcher | pressed/released masks; slots 2..7 need `ini_overrides` | a pressure byte per button in a new record format; launcher settings for the multitap |
 | Transport extras (request ids, batches, pushed stop events); a shared-memory view of guest RAM | one reply per request, in order; bulk reads over TCP (32 MiB in about 50 ms) | a framing change behind a capability flag; a mapped file per instance |
 | Analysis helpers: bisecting an input script, branch-and-compare automation, a sampling profiler | `diverge`, `history`, `first_where` | client-side code over checkpoints and frame stores |
+
+### An exact stop probe inside a block (design note)
+
+Why ending the block at the probe can never be exact, however the cycles are
+split: inside a block the guest sees the cycle count of the block's **start**
+(a timer read in the second half of a block samples the value from before the
+first half), the block's cycles are scaled and rounded once at its end, and
+events are tested only there. A block cut at the probe PC moves all three for
+the path that runs through: the second half sees a later count, two roundings
+replace one, and (EE, more than 6 instructions before the cut) an event test
+is added. So the path that runs through must keep **one block**, compiled as
+without the probe, and the probe must be a check inside it:
+
+1. **The check.** At the probe PC inside the block: flush every cached
+   register and constant (what an inline count probe already does, measured to
+   be neutral), store the PC, call the stop handler. No cycle is added and no
+   event is tested there. The path that jumps to the PC keeps today's whole
+   block that starts at it.
+2. **The halt.** A halt there leaves the machine in the middle of a block:
+   `pc` is the probe PC, the cycle counters still hold the block's start. The
+   stop must say so (a flag and the block's start PC), because that state is
+   not a block boundary.
+3. **The resume.** Continuing must run the rest of that same block, so that
+   its end adds the whole block's cycles once and tests events once. That is
+   a second entry into the compiled block, placed right after the check
+   (legal because everything was flushed), reached through a one-shot
+   override of the dispatcher instead of the block that starts at the PC.
+   After a cache drop (`jit_reset`, a state load) the block is compiled again
+   from its start PC, which is deterministic with canonical blocks, and the
+   entry is looked up again.
+4. **States.** A state saved at such a halt must carry the block's start PC
+   (in the fork's own `AgentDebugExact.bin` entry, so upstream's format does
+   not change); a load restores the override. Loaded by upstream or by an
+   older engine, the same file resumes at a block boundary and differs by the
+   dropped part of the block: the state's side file has to say that it was
+   saved inside a block.
+5. **The IOP** needs the same three pieces in its recompiler (upstream's
+   in-place breakpoint check there drops the block's earlier cycles on a
+   halt, which is why 0.8.0 made IOP stop probes start a block).
+6. **Versioning.** A new `timing_model` value (4) and a third
+   `probe_blocks` shape; models 2 and 3 stay selectable so that recordings
+   made with a run-through probe armed under them replay as recorded.
+7. **Acceptance.** `test_exactness.py`'s run-through metric becomes a check:
+   armed against unarmed, halting at every hit against never halting, a save
+   at the halt restored in another process, each equal in every vsync's
+   cycles and hashes and in the end state; recordings made under models 2 and
+   3 with such a probe armed still replay identically under their own model.
 
 ## 5. Verification
 

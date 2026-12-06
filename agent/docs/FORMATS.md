@@ -398,7 +398,11 @@ representable and cannot be regenerated), `vsync` 0, `ee_cycle`, `iop_cycle`};
 as given: PCSX2 version, base, architecture, recompilers, renderer, MTVU,
 block models, save version), `timing_model`, `fingerprint` (whatever `hello`
 reports under `fingerprint` or `config`, stored as given and compared key by
-key at regeneration: room for a fuller configuration fingerprint)}; `launch`
+key at regeneration: since 0.10.0 `config_fingerprint` and `reference_config`,
+taken at `begin`, that is at power-on), `fingerprint_end` (0.11.0: the same
+two keys at `finish`. PCSX2 applies a game's own fixes when its executable
+starts, so this is the configuration the game ran under and the first is the
+BIOS phase's; regeneration compares both)}; `launch`
 {`renderer`, `bios_only`, `fastboot`, `rtc`, `mtvu`, `pads`,
 `upstream_blocks`, `split_probe_blocks`, `ini` {`base` minimal\|file,
 `sha256`, `overrides`}, `bios` {file name: SHA-256 of every file in the BIOS
@@ -490,8 +494,12 @@ files are `pcsx2-agent-provenance/1`:
             "reference": {"name": "reference-1", "conforms": true, "deviations": []}}}
 ```
 
-`keys` is the effective configuration, after the game database and per-game
-settings were applied, every value a string: `timing.model`; `cpu.*`
+`keys` is the effective configuration at the moment the file was written,
+every value a string. PCSX2 applies the game database's fixes when the
+game's executable starts and forces one fix of its own on while the BIOS
+runs, so a file written at power-on (an input log started there) names the
+BIOS phase's `gamefixes`, and one written later the game's
+([EXACTNESS.md](EXACTNESS.md#the-reference-configuration)). The keys: `timing.model`; `cpu.*`
 (recompiler or interpreter per unit, fastmem, EE cache, extra memory); `fp.*`
 (the host floating-point control word each unit runs under: round mode and
 denormal handling); `clamp.*`; `speedhack.*` (EE cycle rate and skip, fast

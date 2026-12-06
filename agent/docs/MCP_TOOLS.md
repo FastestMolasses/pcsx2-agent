@@ -3,7 +3,7 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 33968 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 33973 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
@@ -59,7 +59,7 @@ Parameters: `until` (required), `timeout_s`, `async`, `halt_on_timeout`
 
 One closed-loop step in one request: set the pad, run N ticks (default 1, or any until), read memory. Returns the stop, paused:true, the pad the game reads, the reads (hex or base64; reads:'profile' adds read_names) and optional region hashes. Deterministic under host load. Needs a paused instance (pcsx2_halt, or a finished pcsx2_run) and a tick PC. Next: the same call for the next tick.
 
-Parameters: `ticks`, `until`, `pad`, `reads`, `read_format`, `hash`, `timeout_s`, `halt_on_timeout`
+Parameters: `ticks`, `until`, `pad`, `pads`, `reads`, `read_format`, `hash`, `timeout_s`, `halt_on_timeout`
 
 ## `pcsx2_run_wait`
 
@@ -73,7 +73,9 @@ Pause at the next vsync boundary and return the stop. Use it before pcsx2_step_t
 
 ## `pcsx2_state_info`
 
-Where the VM stands: paused, pc, iop_pc, ee/iop cycles, vsync and tick counters, run_seq and last_stop_seq, capture status. Cheap. Needs an instance.
+Where the VM stands: paused, pc, iop_pc, ee/iop cycles, vsync and tick counters, run_seq and last_stop_seq, capture status. Cheap. activity:true adds what the devices do (disc read, IPU, DMA, memory cards, voices, pending events). Needs an instance.
+
+Parameters: `activity`
 
 ## `pcsx2_tick`
 
@@ -101,7 +103,7 @@ Parameters: `action` (required), `path`, `name`, `compression`, `exact`, `tick`,
 
 ## `pcsx2_input`
 
-Controller input scheduled inside the emulator. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (a step function; offset 0 = the next vsync), port (0), index vsync|tick, hold_last, end}, or for two controllers ports: {"0": [entries], "1": [entries]} (launch with pads:2); clear; log_on {path} / log_off record the pad applied at each vsync into a file under the root; log_info {path}; replay {path} installs a recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names) and selects the recording's probe block shape (timing: recording (default) | keep; result timing); status. Buttons, a libpad mask: SELECT 1, L3 2, R3 4, START 8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000; sticks 0..255, 0x7f neutral. Needs an instance. Next: pcsx2_run.
+Controller input scheduled inside the emulator. timeline {entries: [[offset, buttons, lx, ly, rx, ry], ...] (a step function; offset 0 = the next vsync), port (0), index vsync|tick, hold_last, end}, or for two controllers ports: {"0": [entries], "1": [entries]} (launch with pads:2); clear; log_on {path} / log_off record the pad applied at each vsync into a file under the root; log_info {path}; replay {path} installs a recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names) and selects the recording's probe block shape (timing recording|keep); status. Buttons, a libpad mask: SELECT 1, L3 2, R3 4, START 8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000; sticks 0..255, 0x7f neutral. Needs an instance. Next: pcsx2_run.
 
 Parameters: `action`, `entries`, `ports`, `index`, `mode`, `port`, `hold_last`, `end`, `path`, `reseats`, `timing`
 
@@ -113,7 +115,7 @@ Parameters: `action`, `port`, `slot`, `frames`, `at_vsync`, `after_vsyncs`
 
 ## `pcsx2_capture`
 
-Frame store: every frame's memory, stored compactly for rewind and offline queries. start {dir (new, under the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind and no observer effect), contents (false = hashes only), fields (the displayed picture of every frame), regions, max_frames, max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop finalises the store; status. A start that names max_frames is refused when its estimated size does not fit on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, room_frames}; stop returns frames and bytes. Recordings that outlive the emulator version (after pcsx2_launch {boot_recording:true}): record_start {dir}, record_state {name}, record_take, record_stop; record_info, record_compare {recording, other}; regenerate {recording, out, app, alignment vsync|tick} replays one from power-on on another build, re-saves its states, reports the first differing tick. Needs an instance. Next: pcsx2_store, pcsx2_restore_frame.
+Frame store: every frame's memory, for rewind and offline queries. start {dir (new, under the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind), contents (false = hashes only), fields (every frame's picture), regions, max_frames, max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop finalises the store; status. A start whose max_frames do not fit on the disk is refused (the error says how many fit). start returns dir and disk {free_bytes, estimate_bytes, room_frames}; stop: frames, bytes. Recordings that outlive the emulator version (after pcsx2_launch {boot_recording:true}): record_start {dir}, record_state {name}, record_take, record_stop; record_info, record_compare {recording, other}; regenerate {recording, out, app, alignment vsync|tick} replays one from power-on on another build, re-saves its states, reports the first differing tick. Needs an instance. Next: pcsx2_store, pcsx2_restore_frame.
 
 Parameters: `action`, `dir`, `keyframe_every`, `state_every`, `contents`, `fields`, `regions`, `max_frames`, `max_bytes`, `min_free_gb`, `dry_run`, `codec`, `hash_threads`, `name`, `page_hashes`, `recording`, `other`, `out`, `app`, `alignment`, `iso`, `bios_dir`, `strict`, `timing_model`
 
@@ -149,7 +151,7 @@ Parameters: `action`, `path`, `per_vsync`, `out`, `start`, `max`
 
 ## `pcsx2_gs`
 
-Write the picture or GS memory to a file under the root. field {path, format png|rgba} = the displayed picture (software renderer) and the display registers; vram {path} = all 4 MiB of GS memory; dump {path, frames} = a GS dump of the next N frames. Returns the path and the dimensions; read the PNG to look. Needs an instance.
+Write the picture or GS memory to a file. field {path, format png|rgba} = the displayed picture and the display registers; vram {path} = the 4 MiB of GS memory; dump {path, frames} = a GS dump of the next N frames. Exact and read-only with the software renderer only (else renderer_warning). Returns the path and dimensions; read the PNG to look. Needs an instance.
 
 Parameters: `action`, `path`, `format`, `circuit`, `frames`
 
