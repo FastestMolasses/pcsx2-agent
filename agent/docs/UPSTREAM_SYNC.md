@@ -156,6 +156,46 @@ and one game's first minutes under the software renderer; it is not a proof
 for other games, for later parts of that game, or for code paths these runs
 do not reach (other VU programs, IPU video, other disc access patterns).
 
+**A whole game, v2.9.114 to v2.9.217 (engine 0.11.0), 2026-12-06.** One
+project moved its recordings of one commercial game across the two bases: a
+chain of 79 takes that each start from the previous take's state, 3 h 14 min
+of play, 699,691 vsyncs, 676,625 main-loop ticks, recorded on the old base
+with the hardware renderer (45 takes under timing model 1, 34 under model 2,
+a memory card with a save written near the end). Its first state had no
+recorded inputs, but was a boot with no input at all, so the new build remade
+it from power-on (same EE cycle, same region hashes). Then every take was
+replayed in a fresh process from the state the new build had saved for the
+take before it, under the take's own model, renderer and card image:
+**79 of 79 identical** (every per-tick row with its EE cycle, the end
+machine's cycle and region hashes, the card image). A second set of per-tick
+tables of disc and loader activity, recorded again by the same replays, also
+equals the old one row for row.
+
+Two things this run adds to the list above:
+
+- **Replay a take-by-take chain the way it was recorded.** Under timing
+  model 1 (upstream blocks) a state load empties the code cache and block
+  shapes are part of the timing, so one straight pass from the first take's
+  boot is another run. One fresh process per take, from the regenerated
+  state of the take before, reproduced all 79.
+- **A difference that is upstream's, and how it was found.** Two other takes
+  of the same game, played on fresh unformatted card files, replay
+  identically up to the tick where the game sends the card's Format, then
+  leave their recordings. On v2.9.114 the Format stays pending for 133 game
+  ticks and fails; on v2.9.217 it completes after 72, and the game goes on to
+  write a save the recorded player never made. The control was this fork's
+  layer built on the old base: it reproduces the recordings on every row,
+  with the same engine and the same inputs, so the difference is the base,
+  not the tooling. A recording that formats a card (or otherwise depends on
+  a path upstream has fixed) belongs to one base; record on a pre-formatted
+  card.
+
+Timing models on the same takes: the 34 model-2 takes replay identically,
+cycle counts included, under model 3 (this game's tick PC is a loop top every
+path reaches by a branch, so splitting the block there changes nothing). A
+model-1 take does not move: one differs in cycle counts only from its second
+tick, another in a game word after 14,271 ticks.
+
 **What a project with recordings made on the old base should expect.**
 
 - A recording rooted at **power-on** with its inputs logged per vsync: replay
