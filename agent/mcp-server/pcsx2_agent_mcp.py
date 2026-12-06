@@ -339,7 +339,7 @@ def _profile() -> Profile:
 
 def t_step_ticks(a):
     t = float(a.get("timeout_s", 120))
-    kw = _pick(a, "ticks", "until", "pad", "reads", "read_format", "hash", "halt_on_timeout")
+    kw = _pick(a, "ticks", "until", "pad", "pads", "reads", "read_format", "hash", "halt_on_timeout")
     names = None
     if kw.get("reads") == "profile":
         names = _profile().read_names()
@@ -421,7 +421,10 @@ def t_halt(a):
 
 
 def t_state_info(a):
-    return _call(a, "state")
+    r = _call(a, "state")
+    if a.get("activity") and isinstance(r, dict):
+        r["activity"] = _call(a, "activity")
+    return r
 
 
 def t_tick(a):
@@ -878,7 +881,7 @@ def v1(cmd, keys):
 # regenerate docs/MCP_TOOLS.md after a change (--dump-tools-md).
 
 INST = {"instance": {"type": "string"}}     # the instance to act on; default: the current one
-ADDR = {"description": "number, '0x..' string or symbol name"}
+ADDR = {"description": "number, '0x..' or symbol name"}
 B, I, N, S = {"type": "boolean"}, {"type": "integer"}, {"type": "number"}, {"type": "string"}
 ARR = {"type": "array"}
 
@@ -913,7 +916,7 @@ TOOLS = [
      obj({"name": S, "iso": S, "bios_only": B, "statefile": S, "elf": S,
           "profile": d("per-game profile JSON (default PCSX2_AGENT_PROFILE)", **S),
           "allow_profile_mismatch": B, "allow_incompatible_engine": B,
-          "bios_dir": d("the human's BIOS folder (default PCSX2_AGENT_BIOS_DIR; required one way or the other)", **S),
+          "bios_dir": d("the human's BIOS folder (default PCSX2_AGENT_BIOS_DIR; one of the two is required)", **S),
           "ini": d("base PCSX2.ini (default: a minimal one)", **S),
           "app": d("emulator .app or executable (default: this checkout's build)", **S),
           "visible": d("show the window: only when the human asked", **B),
@@ -990,6 +993,7 @@ TOOLS = [
      obj({"ticks": I, "until": UNTIL,
           "pad": d("{buttons (mask as in pcsx2_input), lx, ly, rx, ry, port} sets the hold; {clear:true} releases "
                    "it; omitted = unchanged", type="object"),
+          "pads": d("per slot: {'0': {buttons, lx, ..}, '1': {clear:true}}", type="object"),
           "reads": d("[[addr, len], [addr, len, 'iop'], ...] (1 MiB in all) or 'profile'"),
           "read_format": enum("hex", "base64"),
           "hash": d("true (default regions) or [region names]"),
@@ -1003,7 +1007,8 @@ TOOLS = [
      "the VM runs." + NEEDS, obj({})),
     ("pcsx2_state_info", t_state_info,
      "Where the VM stands: paused, pc, iop_pc, ee/iop cycles, vsync and tick counters, run_seq and last_stop_seq, "
-     "capture status. Cheap." + NEEDS, obj({})),
+     "capture status. Cheap. activity:true adds what the devices do (disc read, IPU, DMA, memory cards, "
+     "voices, pending events)." + NEEDS, obj({"activity": B})),
     ("pcsx2_tick", t_tick,
      "Set the tick PC: the address whose passes count as ticks, normally the top of the game's main loop (a "
      "profile sets it). pc 0 clears; reset (true) zeroes the counter. Returns tick_pc and tick." + NEEDS
@@ -1042,7 +1047,7 @@ TOOLS = [
      "controllers ports: {\"0\": [entries], \"1\": [entries]} (launch with pads:2); clear; log_on {path} / log_off "
      "record the pad applied at each vsync into a file under the root; log_info {path}; replay {path} installs a "
      "recorded log on a paused VM that stands at the recording's start state (then pcsx2_run the vsyncs it names) "
-     "and selects the recording's probe block shape (timing: recording (default) | keep; result timing); "
+     "and selects the recording's probe block shape (timing recording|keep); "
      "status. Buttons, a libpad mask: SELECT 1, L3 2, R3 4, START 8, UP 0x10, RIGHT 0x20, DOWN 0x40, LEFT 0x80, "
      "L2 0x100, R2 0x200, L1 0x400, R1 0x800, TRIANGLE 0x1000, CIRCLE 0x2000, CROSS 0x4000, SQUARE 0x8000; sticks "
      "0..255, 0x7f neutral." + NEEDS + " Next: pcsx2_run.",
@@ -1058,13 +1063,13 @@ TOOLS = [
           "after_vsyncs": I})),
     # ---------------------------------------------------------------- frame store
     ("pcsx2_capture", t_capture,
-     "Frame store: every frame's memory, stored compactly for rewind and offline queries. start {dir (new, under "
-     "the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind and no observer effect), "
-     "contents (false = hashes only), fields (the displayed picture of every frame), regions, max_frames, "
+     "Frame store: every frame's memory, for rewind and offline queries. start {dir (new, under "
+     "the root), keyframe_every (60), state_every (= keyframe_every; 0 = no rewind), "
+     "contents (false = hashes only), fields (every frame's picture), regions, max_frames, "
      "max_bytes (8 GiB), min_free_gb (2), dry_run (report the disk budget, start nothing)}; then pcsx2_run; stop "
-     "finalises the store; status. A start that names max_frames is refused when its estimated size does not fit "
-     "on the disk; the error says how many frames fit. start returns dir and disk {free_bytes, estimate_bytes, "
-     "room_frames}; stop returns frames and bytes. Recordings that outlive the emulator version (after pcsx2_launch "
+     "finalises the store; status. A start whose max_frames do not fit on the disk is refused (the error says "
+     "how many fit). start returns dir and disk {free_bytes, estimate_bytes, "
+     "room_frames}; stop: frames, bytes. Recordings that outlive the emulator version (after pcsx2_launch "
      "{boot_recording:true}): record_start {dir}, record_state {name}, record_take, record_stop; record_info, "
      "record_compare {recording, other}; regenerate {recording, out, app, alignment vsync|tick} replays one from "
      "power-on on another build, re-saves its states, reports the first differing tick."
@@ -1118,9 +1123,10 @@ TOOLS = [
      obj({"action": enum("start", "stop", "status", "analyze"), "path": S, "per_vsync": B, "out": S, "start": I,
           "max": d("also return up to 200 rows inline", **I)})),
     ("pcsx2_gs", t_gs,
-     "Write the picture or GS memory to a file under the root. field {path, format png|rgba} = the displayed "
-     "picture (software renderer) and the display registers; vram {path} = all 4 MiB of GS memory; dump {path, "
-     "frames} = a GS dump of the next N frames. Returns the path and the dimensions; read the PNG to look." + NEEDS,
+     "Write the picture or GS memory to a file. field {path, format png|rgba} = the displayed "
+     "picture and the display registers; vram {path} = the 4 MiB of GS memory; dump {path, frames} = a GS dump of "
+     "the next N frames. Exact and read-only with the software renderer only (else renderer_warning). "
+     "Returns the path and dimensions; read the PNG to look." + NEEDS,
      obj({"action": enum("field", "vram", "dump"), "path": S, "format": S, "circuit": I, "frames": I})),
     ("pcsx2_display", t_display,
      "present true/false: copy frames to the hidden window or not. No effect on emulation; off is faster." + NEEDS,

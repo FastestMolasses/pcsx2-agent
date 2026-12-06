@@ -431,9 +431,21 @@ class Instance:
         self._client: Client | None = None
 
     def client(self) -> Client:
+        """The instance's Client: ONE object, one connection, however often this
+        is called.  A Client sends one request at a time (it holds a lock for
+        each), so two threads that share it never talk to the emulator at the
+        same moment: a request made while another thread's blocking `run` is
+        out waits for that run.  For a second connection use new_client()."""
         if self._client is None:
             self._client = Client(self.port, process_report=self.process_report)
         return self._client
+
+    def new_client(self) -> Client:
+        """A further Client with a connection of its own.  The DebugServer has
+        one thread per connection, so this one is answered while another
+        connection waits in a blocking `run` (`state`, reads, `halt`).  Close
+        it when done; the instance does not keep it."""
+        return Client(self.port, process_report=self.process_report)
 
     def process_report(self, tail: int = 12) -> dict:
         """What became of the emulator process: {pid, alive, log, log_tail} and,

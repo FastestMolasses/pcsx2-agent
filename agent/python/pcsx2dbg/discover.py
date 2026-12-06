@@ -491,10 +491,13 @@ def find_tick_candidates(ctx: _Ctx, windows=(60, 120), detail_vsyncs: int = 24, 
 
 def verify_tick(ctx: _Ctx, pc: int, ticks: int = 300, first_timeout_s: float = 10.0) -> dict:
     """Arm `pc` as the tick PC and step `ticks` ticks one at a time: every stop
-    must be an exact tick stop at that PC, and at least one vsync must pass
-    between two stops (once per frame, never twice)."""
+    must be a tick stop at that PC, and at least one vsync must pass between
+    two stops (once per frame, never twice).  `path_may_run_through` is the
+    engine's answer (0.10.0) to whether arming this PC is timing-neutral:
+    false = every path reaches it by a branch or jump.  (A stop's `exact`
+    field is not looked at: it is true for every stop but a timed-out halt.)"""
     c = ctx.c
-    c.call("set_tick_pc", pc=pc, cpu="ee", reset=True)
+    armed = c.call("set_tick_pc", pc=pc, cpu="ee", reset=True)
     deltas: Counter = Counter()
     bad: list[str] = []
     last = None
@@ -502,8 +505,8 @@ def verify_tick(ctx: _Ctx, pc: int, ticks: int = 300, first_timeout_s: float = 1
     for i in range(ticks):
         r = ctx.step(ticks=1, timeout_s=first_timeout_s if i == 0 else 60)
         st = r["stop"]
-        if st.get("reason") != "tick" or int(str(st.get("pc")), 16) != pc or not st.get("exact"):
-            bad.append(f"stop {i}: reason {st.get('reason')} at {st.get('pc')}, exact {st.get('exact')}")
+        if st.get("reason") != "tick" or int(str(st.get("pc")), 16) != pc:
+            bad.append(f"stop {i}: reason {st.get('reason')} at {st.get('pc')}")
             break
         if last is not None:
             deltas[st["vsync"] - last] += 1
@@ -513,7 +516,7 @@ def verify_tick(ctx: _Ctx, pc: int, ticks: int = 300, first_timeout_s: float = 1
     mode = deltas.most_common(1)[0] if deltas else (None, 0)
     out = {"pc": _hx(pc), "ticks": done, "asked": ticks, "vsyncs_per_tick": {str(k): v for k, v in sorted(deltas.items())},
            "twice_in_a_frame": deltas.get(0, 0), "steady_share": round(mode[1] / total, 4) if total else 0.0,
-           "problems": bad}
+           "path_may_run_through": armed.get("path_may_run_through"), "problems": bad}
     out["ok"] = bool(not bad and done == ticks and total and not deltas.get(0) and mode[1] / total >= 0.9)
     return out
 
@@ -945,8 +948,17 @@ def discover(client, root, *, out: str = "discover", states: list | None = None,
             elif n_ok < 2:
                 note = ("verified in one game state only: pass states (a menu and gameplay) to check that the same "
                         "loop runs everywhere")
+            through = chosen["verify"][0].get("path_may_run_through")
+            if through:
+                # Not a pure branch target: arming it ends a block on the path that runs into it.
+                conf = "medium" if conf == "high" else conf
+                note = ((note + "; ") if note else "") + (
+                    "some path runs into this PC from the instruction before it, so arming it is not "
+                    "timing-neutral (runs with the tick armed can differ by cycles from runs without it: "
+                    "DETERMINISM.md); compare armed runs with armed runs")
             tick["chosen"] = {"pc": _hx(chosen["pc"]), "confidence": conf, "kind": chosen["kind"], "why": chosen["why"],
-                              "verified_in_states": n_ok, "also_verified": [_hx(x["pc"]) for x in others], "note": note}
+                              "verified_in_states": n_ok, "also_verified": [_hx(x["pc"]) for x in others],
+                              "path_may_run_through": through, "note": note}
             c.call("set_tick_pc", pc=chosen["pc"], cpu="ee", reset=True)
             ctx.step(ticks=1)
             if "counters" not in skip:

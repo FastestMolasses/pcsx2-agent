@@ -415,15 +415,20 @@ class Client:
         raise TimeoutError("VM did not start")
 
     def step_ticks(self, ticks: int = 1, pad: dict | None = None, reads=None, hash=None,
-                   read_format: str = "base64", timeout_s: float = 120.0, **params: Any) -> dict:
+                   read_format: str = "base64", timeout_s: float = 120.0, pads: dict | None = None,
+                   **params: Any) -> dict:
         """One closed-loop step in one request (DebugServer 0.3.0, API.md "step_ticks").
 
         The VM must be paused. pad: {buttons, lx, ly, rx, ry, port} sets the v1 hold exactly as
-        pad_set would ({clear: True} releases it; None keeps it). reads: [(addr, len) or
-        (addr, len, space)]. The reply's "data" holds the reads decoded to bytes, in order."""
+        pad_set would ({clear: True} releases it; None keeps it). pads (engine 0.11.0): holds on
+        several pad slots at once, {slot: {buttons, lx, ly, rx, ry} | {clear: True}}; slots that
+        are not named keep theirs. reads: [(addr, len) or (addr, len, space)]. The reply's "data"
+        holds the reads decoded to bytes, in order."""
         req: dict[str, Any] = {"ticks": ticks, "timeout_s": timeout_s, "read_format": read_format, **params}
         if pad is not None:
             req["pad"] = pad
+        if pads is not None:
+            req["pads"] = {str(k): v for k, v in pads.items()}
         if reads:
             req["reads"] = [list(r) for r in reads]
         if hash is not None:

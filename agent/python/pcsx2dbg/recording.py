@@ -491,6 +491,11 @@ class Recorder:
             self._end_take(end_state)
         hello = self.c.call("hello")
         self.m["game"] = hello.get("game") or self.m.get("game")
+        # The configuration at the end.  `engine.fingerprint` was taken at power-on, and PCSX2
+        # applies a game's own fixes (the game database's) when its executable starts: while
+        # the BIOS runs another set is in force.  This is the fingerprint the game ran under.
+        emu = hello.get("emulator") or {}
+        self.m["engine"]["fingerprint_end"] = {k: emu[k] for k in ("config_fingerprint", "reference_config") if k in emu}
         if self.profile is not None:
             self.m["profile"]["game_check"] = self.profile.check_game(hello)
         self.m["final"] = True
@@ -1005,6 +1010,11 @@ def _fingerprint_diff(a: Recording, b: Recording) -> list[dict]:
                     out.append({"what": f"{top}.{k}", "recorded": fa[top].get(k), "now": fb[top].get(k)})
         elif fa[top] != fb[top]:
             out.append({"what": top, "recorded": fa[top], "now": fb[top]})
+    # 0.11.0: the configuration in force when each recording was finished (the game's own fixes applied).
+    ga, gb = ea.get("fingerprint_end") or {}, eb.get("fingerprint_end") or {}
+    for k in sorted(set(ga) & set(gb)):
+        if ga[k] != gb[k]:
+            out.append({"what": f"{k} at the end", "recorded": ga[k], "now": gb[k]})
     return out
 
 
