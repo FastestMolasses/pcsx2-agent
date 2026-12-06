@@ -5,6 +5,10 @@ Entries without a number changed only the Python side, the build or the docs.
 Numbers quoted in an entry were measured on one machine (Apple M1 Pro, macOS,
 x86_64 build under Rosetta 2).
 
+## `pcsx2_sessions` list stays parseable (2026-12-06; Python side, engine unchanged)
+
+The list gave a reply the size cap replaced by `{truncated, head}` on a machine with hundreds of ended sessions. It now returns live sessions and the newest 10 ended ones (`limit:N` changes N), `ended_omitted`, `unowned_folders_omitted` and a `hint`; `all:true` returns everything uncut. `test_offline.py` builds an isolated registry of 40 ended sessions instead of reading the machine's.
+
 ## Discovery on a real game: exact counters, the pad chain, `profile verify` (2026-12-05; Python side, engine unchanged)
 
 `profile discover` scored 11 of 15 against the hand-made profile of the one

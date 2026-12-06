@@ -220,7 +220,8 @@ class MCP:
 
 def mcp_checks(T: Checks, tmp: Path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("PCSX2_AGENT_")}
-    env.update(PCSX2_AGENT_SCRATCH=str(tmp / "mcp-scratch"), PCSX2_AGENT_LOCK=str(tmp / "mcp.lock"))
+    env.update(PCSX2_AGENT_SCRATCH=str(tmp / "mcp-scratch"), PCSX2_AGENT_LOCK=str(tmp / "mcp.lock"),
+               PCSX2_SESSIONS_REGISTRY=str(tmp / "mcp-registry"), TMPDIR=str(tmp))
     m = MCP(env)
     try:
         init = m.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -340,6 +341,36 @@ def mcp_checks(T: Checks, tmp: Path):
              err and "PCSX2_AGENT_BIOS_DIR" in str(r), r)
         err, r = m.tool("pcsx2_sessions")
         T.ok("pcsx2_sessions lists (no emulator needed)", not err and "sessions" in r, str(r)[:200])
+        # Many ended sessions in an isolated registry: the listing stays parseable and bounded.
+        base = tmp / "mcp-scratch"
+
+        def ended(r):
+            return sum(1 for x in r.get("sessions", []) if x.get("ended"))
+        was = os.environ.get("PCSX2_SESSIONS_REGISTRY")
+        os.environ["PCSX2_SESSIONS_REGISTRY"] = env["PCSX2_SESSIONS_REGISTRY"]  # never the machine's registry
+        try:
+            for i in range(40):
+                rec = owner_sessions.SessionRecord.create(base, f"old{i:02d}", None,
+                                                          {"pid": 1, "label": "agent"}, "0" * 64, None)
+                rec.data["closed"] = "close"
+                rec.data["created"] = 1000 + i
+                rec.save()
+        finally:
+            if was is None:
+                os.environ.pop("PCSX2_SESSIONS_REGISTRY", None)
+            else:
+                os.environ["PCSX2_SESSIONS_REGISTRY"] = was
+        err, r = m.tool("pcsx2_sessions")
+        T.ok("pcsx2_sessions with 40 ended sessions: parseable, newest 10 shown, the rest counted",
+             not err and ended(r) == 10 and len(r["sessions"]) == 11 and r["ended_omitted"] == 30 and "all:true" in r["hint"]
+             and any(x["session_id"] == "old39" for x in r["sessions"]) and "truncated" not in r,
+             (len(r.get("sessions", [])), {k: v for k, v in r.items() if k != "sessions"}))
+        err, r = m.tool("pcsx2_sessions", limit=3)
+        T.ok("pcsx2_sessions limit:3", not err and ended(r) == 3 and r["ended_omitted"] == 37,
+             {k: v for k, v in r.items() if k != "sessions"})
+        err, r = m.tool("pcsx2_sessions", all=True)
+        T.ok("pcsx2_sessions all:true lists every session", not err and ended(r) == 40
+             and "ended_omitted" not in r, {k: v for k, v in r.items() if k != "sessions"})
     finally:
         code = m.close()
     T.ok("the server exits cleanly when stdin closes", code == 0, code)

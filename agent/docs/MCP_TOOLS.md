@@ -3,7 +3,7 @@
 Generated from the bridge's tool table by `python3 agent/mcp-server/pcsx2_agent_mcp.py --dump-tools-md`; do not edit by hand.
 Tools act on an instance (`instance`, default: the current one) unless their description says they need none. Commands: [API.md](API.md).
 
-The served list (`tools/list`) is 33961 characters; it is in an agent's context all the time, so keep descriptions short.
+The served list (`tools/list`) is 33979 characters; it is in an agent's context all the time, so keep descriptions short.
 
 ## `pcsx2_launch`
 
@@ -33,9 +33,9 @@ Parameters: `all`
 
 ## `pcsx2_sessions`
 
-Every emulator session on this machine, any agent's: owner label and PID, age, emulator PIDs and ports, alive or not, and who holds the run lock. reap:true clears sessions whose owner died and whose emulators are gone; clean:true removes the disposable leftovers of ended sessions (BIOS copies, emulator data) and lists the rest with size and contents; dry_run:true only reports. Neither deletes a recording or touches a live session, and no tool stops another agent's session. Needs nothing.
+Every emulator session, any agent's: owner label and PID, age, emulator PIDs and ports, alive or not, and who holds the run lock; live ones and the newest 10 ended (limit, all). reap:true clears sessions whose owner died and whose emulators are gone; clean:true removes the disposable leftovers of ended sessions and lists the rest with size and contents; dry_run:true only reports. Neither deletes a recording or touches a live session. Needs nothing.
 
-Parameters: `reap`, `clean`, `dry_run`, `sessions`
+Parameters: `reap`, `clean`, `dry_run`, `all`, `limit`, `sessions`
 
 ## `pcsx2_help`
 

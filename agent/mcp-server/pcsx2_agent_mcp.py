@@ -864,9 +864,34 @@ def t_sessions(a):
                 row["keepers"] = row["keepers"][:8]
         return _small(d)
     d = owner_sessions.list_sessions()
+    # A machine that has run for weeks holds hundreds of ended sessions: live ones in full, the
+    # newest `limit` (default 10) ended ones that still fit one reply, a count of the rest;
+    # all:true lists everything (and may be cut by the size cap).
+    if not a.get("all"):
+        limit = max(0, int(a["limit"])) if a.get("limit") is not None else 10
+        d["unowned_folders_omitted"] = max(0, len(d["unowned_folders"]) - limit)
+        d["unowned_folders"] = d["unowned_folders"][len(d["unowned_folders"]) - min(limit, len(d["unowned_folders"])):]
+        ended = [s["session_id"] for s in d["sessions"] if s.get("ended")]
+        keep = min(limit, len(ended))
+        full = d["sessions"]
+        while True:
+            drop = set(ended[:len(ended) - keep])
+            d["sessions"] = [s for s in full if s["session_id"] not in drop]
+            d["ended_omitted"] = len(drop)
+            if not drop:
+                break
+            d["hint"] = (f"{len(drop)} older ended sessions omitted; pcsx2_sessions {{all:true}} lists every one, "
+                         "{limit:N} the newest N ended")
+            if keep == 0 or len(json.dumps(d, default=str)) <= INLINE_LIMIT - 400:
+                break
+            keep -= 1
+        if not d["ended_omitted"]:
+            del d["ended_omitted"]
+        if not d["unowned_folders_omitted"]:
+            del d["unowned_folders_omitted"]
     if BRIDGE.session:
         d["this_bridge_session"] = BRIDGE.session.id
-    return _small(d)
+    return d if a.get("all") else _small(d)  # all:true was asked for: not cut by the size cap
 
 
 def t_help(a):
@@ -966,12 +991,13 @@ TOOLS = [
      "(BIOS copies); the files they wrote stay (cleanup.kept_in). The run lock is released when none remain. Call "
      "it when you are done.", obj({"all": B})),
     ("pcsx2_sessions", t_sessions,
-     "Every emulator session on this machine, any agent's: owner label and PID, age, emulator PIDs and ports, alive "
-     "or not, and who holds the run lock. reap:true clears sessions whose owner died and whose emulators are gone; "
-     "clean:true removes the disposable leftovers of ended sessions (BIOS copies, emulator data) and lists the rest "
-     "with size and contents; dry_run:true only reports. Neither deletes a recording or touches a live session, "
-     "and no tool stops another agent's session. Needs nothing.",
-     obj({"reap": B, "clean": B, "dry_run": B, "sessions": d("clean: only these session ids", **ARR)},
+     "Every emulator session, any agent's: owner label and PID, age, emulator PIDs and ports, alive "
+     "or not, and who holds the run lock; live ones and the newest 10 ended (limit, all). reap:true clears sessions "
+     "whose owner died and whose emulators are gone; clean:true removes the disposable leftovers of ended sessions "
+     "and lists the rest with size and contents; dry_run:true only reports. Neither "
+     "deletes a recording or touches a live session. Needs nothing.",
+     obj({"reap": B, "clean": B, "dry_run": B, "all": B, "limit": I,
+          "sessions": d("clean: only these session ids", **ARR)},
          instance=False)),
     ("pcsx2_help", t_help,
      "Read a doc page as text. Topics: overview (start here), agent-guide, setup, profiles, mcp-tools, api, "
