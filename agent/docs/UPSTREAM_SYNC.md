@@ -144,7 +144,9 @@ vsyncs and 1,189 of 1,189 ticks, by vsync and by tick; the game 8,749 of
 ticks, then 5,999 vsyncs with 6,000 ticks), control, vsync alignment and tick
 alignment each `identical`. The control that must differ does: the test
 program under timing model 3 instead of the recording's model 2 is off by 1
-EE cycle at vsync 10 and in its timer word at tick 1.
+EE cycle at vsync 10 and in its timer word at tick 1. Run once more on engine
+0.11.0 (its save-path changes, [CHANGELOG.md](CHANGELOG.md)), recorded anew
+by the v2.9.114 build: 18/18 with the same counts.
 
 So none of the 134 upstream commits that touch `pcsx2/` between the two bases
 changed what these three programs compute in these windows, including the

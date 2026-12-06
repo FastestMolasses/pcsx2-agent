@@ -36,18 +36,20 @@ ground-truth capture uses and the recording carries it.
 | Status | Claims |
 |---|---|
 | proven | 13 |
-| proven with limits | 60 |
+| proven with limits | 59 |
 | disproved, fixed | 6 |
-| disproved, documented | 12 |
-| untested | 20 |
+| disproved, documented | 14 |
+| untested | 19 |
 | total | 111 |
 
 At 0.10.0 the page had 93 rows (12, 45, 4, 13, 19). 0.11.0 added 18 (saves at
 awkward moments, long horizons and fresh processes, input on the vsync of a
 load, sticks and two pad slots, process-independent state bytes, `activity`,
 `step_ticks {pads}`, and the claims of `profile discover` and of boot-rooted
-recordings, which had no rows) and moved two: cold boots repeat (untested to
-proven with limits) and byte-identical state files (documented to fixed).
+recordings, which had no rows; two of the discover rows are "disproved,
+documented": on the measured game its counter and pad proposals were not the
+hand-made profile's) and moved two: cold boots repeat (untested to proven
+with limits) and byte-identical state files (documented to fixed).
 
 Statuses:
 
@@ -409,7 +411,7 @@ is stated and how it stood at 0.8.0.
 | REPLAY-06 | instances launched the same way from one state replay identically in parallel | **proven with limits** | `test_game.py`: two instances, per-vsync root and ee_cycle |
 | REPLAY-07 | a fixed RTC makes cold boots repeat | **proven with limits** | `test_moments.py`: two processes from power-on, every vsync's ee_cycle, iop_cycle and all-region hash equal over 8,750 vsyncs of one game and 2,800 of the BIOS, END equal at the end; `test_regen.py` replays boot-rooted recordings on fresh instances. Limits: one machine, the launcher's generated ini, the same BIOS and NVRAM files, a fresh unformatted memory card in both |
 | REPLAY-08 | the input log holds the pad actually applied, whatever set it | **proven with limits** | `test_bios.py` for timeline, v1 and replay sources. Host input: by reading, the record is written before that vsync's host poll, so a host-played take may replay one vsync late; untested (the launcher turns host input off) |
-| REPLAY-09 | engine versions moved no timing | **proven with limits** | 0.8.0 to 0.10.0: `test_exactness.py`'s baseline digest on the test program and on the game is the same on both engines. Earlier versions: hand runs |
+| REPLAY-09 | engine versions moved no timing | **proven with limits** | 0.8.0 to 0.10.0: `test_exactness.py`'s baseline digest on the test program and on the game is the same on both engines. 0.10.0 to 0.11.0 (builds of both trees, one state file each): every vsync's record equal over 40 vsyncs of the test program and 120 of the game, and the end states differ only in the fields 0.11.0 saves as zero (five byte runs in the internal structures, six in the SPU2 entry on the game); the previous base's recordings replay identically on both (REC-02). Earlier versions: hand runs |
 | REPLAY-10 | an input that lands on the first vsync after a load is applied there | **proven with limits** | `test_moments.py`: a state saved on the vsync before a scripted pad change; after `state_load`, `checkpoint_restore` and in a fresh process the change arrives on the first vsync (REC and END equal the uninterrupted run). Control: the same inputs re-armed one vsync late are seen in the records (on the game after 2 vsyncs). One game and the BIOS |
 | REPLAY-11 | input logs and timelines with analog sticks and two pad slots at once replay exactly | **proven with limits** | `test_moments.py`: the log's applied pads equal the script's at every one of 8,750 vsyncs on both slots (63 stick entries on slot 0 from the script, 147 on a second controller the test adds); replays of its slices equal the uninterrupted run (REPLAY-01). Controls per slot, left stick one step off from the vsync of the load on: slot 0 is seen in the records; slot 1 only in the end state's controller entry, because this game does not read a second controller. So two slots at once are proven at the emulator's side (applied, logged, saved, restored), and reach a program's memory only where it reads both; `test_bios.py` holds the BIOS case |
 | PAD-01 | input applies at a vsync start | **proven with limits** | `test_bios.py`: the emulator's pad object; when the game sees it is game-specific |
@@ -463,11 +465,11 @@ is stated and how it stood at 0.8.0.
 | NEW-07 | equal machines give equal state bytes, whichever process saved them and whatever it loaded before | **disproved, fixed** | false up to 0.10.0: a state held three kinds of host address (each GIF path's buffer, each SPU2 voice's `SBuffer`, the PS1 CD-ROM's `pTransfer`, which is null until the first load) and the `readAmount` counters. Found as END differences between processes with every REC equal (defect 11). 0.11.0 saves them as zero; `test_moments.py`: states saved at the same instant by two processes are equal entry by entry, and END is compared across processes and across loads in every one of its variants |
 | NEW-08 | `activity` reports the devices without changing them | **proven with limits** | `test_moments.py`: one process asks `activity` at every vsync stop of a whole run, another never: REC equal at all 8,750 vsyncs (game) and 2,800 (BIOS), END equal at the end. What it reports is PCSX2's device state as it stands (a disc read in flight, the IPU, DMA start bits, card addresses, voices, scheduled events); that those fields mean what their names say is by reading the emulator |
 | DISC-01 | `profile discover` applies nothing and puts the machine back | **proven with limits** | `test_discover.py` on the test program: tick PC, probes, write watches and checkpoints as before, equal region hashes and EE cycle before and after; the draft is marked as a draft and carries the running program's crc. Limits: hashes and the EE cycle at one instant, not END; while it works it is not neutral (it arms write watches, OBS-10, and presses buttons from a checkpoint) |
-| DISC-02 | the tick PC it proposes is the main-loop top | **proven with limits** | test program: the true loop top, verified by stepping in two states, confidence high (`test_discover.py`). One commercial game: one run by hand ranked the true top first of 18 loop heads ([PROFILES.md](PROFILES.md#the-automated-way-profile-discover)); `test_discover.py` was not run on it. 0.11.0: the verification records `path_may_run_through` and lowers the confidence when it is true; it no longer looks at the constant `exact` |
-| DISC-03 | its counters and generator proposals | **proven with limits** | test program only: loop counter, vsync counter and the generator with its constants are the first proposals (`test_discover.py`). On the one game run by hand the project's two counters were not among the listed candidates; ranking was changed afterwards and re-run on the test program only |
-| DISC-04 | its pad word and latency proposals | **untested** | the test program has no pad code, so no repository test can show a pad block being found; one hand run on one game found the project's pad word among seven |
+| DISC-02 | the tick PC it proposes is the main-loop top | **proven with limits** | test program: the true loop top, verified by stepping in two states, confidence high (`test_discover.py`). One commercial game, `test_discover.py` from a gameplay state (0.11.0): the profile's tick PC is the first of 21 loop heads, verified in that state, confidence medium (one state). 0.11.0: the verification records `path_may_run_through` and lowers the confidence when it is true; it no longer looks at the constant `exact` |
+| DISC-03 | its counter and generator proposals are the game's | **disproved, documented** | right on the test program (loop counter, vsync counter and the generator with its constants are the first proposals). On one commercial game (`test_discover.py`, 11/15, a gameplay state) the hand-made profile's loop counter is not among the 2 words it lists, and its vsync counter is the 7th of 30; the earlier hand run had the same outcome before the ranking was changed. The draft still drives the game (its own counter goes up by one per tick). Treat the counters as leads to check, as PROFILES.md says of the whole draft |
+| DISC-04 | its pad word and latency proposals are the game's | **disproved, documented** | no repository test can show it on the test program (no pad code). On one commercial game (`test_discover.py`, a gameplay state): five words followed both buttons, none of them the hand-made profile's pad word, and the earliest shows a button after 2 ticks where the profile's word shows it after 3; an earlier hand run from another state had the profile's word among seven. The experiment finds words that follow the buttons; which of them is the game's own depends on the state and has to be checked |
 | REC-01 | a boot-rooted recording replays on the same build to the same machine | **proven with limits** | `test_regen.py`: the BIOS with two controllers (800 vsyncs), the test program (1,199 vsyncs, 1,189 ticks), a three-take chain with one take recorded in another process. What the comparison sees: per vsync ee_cycle, iop_cycle and the hashes of the default 12 regions; per tick the profile's words and the EE cycle. What it does not: VU1 memory, GS memory, device internals, END |
-| REC-02 | recordings made on the previous base regenerate identically on this one | **proven with limits** | `test_regen.py --record-app` in full, 18/18 (2026-12-05, engine 0.10.0): recorded by the v2.9.114 build, regenerated by it and by this build: BIOS 800 of 800 vsyncs, test program 1,199 of 1,199 vsyncs and 1,189 of 1,189 ticks, one game 8,749 of 8,749 vsyncs and 8,197 of 8,197 ticks, by vsync and by tick ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured)). "Identical" is REC-01's instrument: states of two save versions cannot be compared entry by entry |
+| REC-02 | recordings made on the previous base regenerate identically on this one | **proven with limits** | `test_regen.py --record-app` in full, 18/18 (2026-12-05, on engine 0.10.0 and again on 0.11.0): recorded by the v2.9.114 build, regenerated by it and by this build: BIOS 800 of 800 vsyncs, test program 1,199 of 1,199 vsyncs and 1,189 of 1,189 ticks, one game 8,749 of 8,749 vsyncs and 8,197 of 8,197 ticks, by vsync and by tick ([UPSTREAM_SYNC.md](UPSTREAM_SYNC.md#what-survives-an-upstream-update-measured)). "Identical" is REC-01's instrument: states of two save versions cannot be compared entry by entry |
 | REC-03 | the comparison can fail | **proven** | `test_regen.py`: another button at vsync 260 of the BIOS recording is seen within three vsyncs; the test program under the other timing model differs by 1 EE cycle at vsync 10 and in its timer word at tick 1 |
 | REC-04 | every state of a recording is saved again at its instant | **proven with limits** | `test_regen.py`: same tick and vsync in the take, the replaying build's save version, the file exists; each take starts where the previous replay ended (cycle counts, hashes, words). The regenerated state's content is not compared with the original's (across bases it cannot be; on one build it could be since 0.11.0 and is not yet) |
 | REC-05 | the `tick` alignment keeps a replay on the game's logic when emulated timing differs | **untested** | both alignments were only ever run where timing did not differ (they then give the same run); no pair of builds with a measured timing difference was replayed |
@@ -510,8 +512,10 @@ of value for a project that cites this tool:
    the first primitive that asks for coverage alpha).
 8. **Recordings**: the `tick` alignment under a real timing difference
    (REC-05); regenerated states compared entry by entry with the originals on
-   one build (REC-04); `profile discover`'s pad experiment in a repository
-   test (DISC-04) and the whole of it on more games (DISC-02, DISC-03).
+   one build (REC-04); `profile discover` on more games and states: on the
+   one measured game it found the tick PC and not the profile's counters or
+   pad word (DISC-02 to DISC-04), and no repository test has a program with
+   pad code.
 9. **A visible window** (OBS-12), a second machine, Linux, Windows, a native
    x86-64 host, MTVU and a full base ini: nothing here was run there.
 10. **Emulator tests in CI**: every row is a hand run.

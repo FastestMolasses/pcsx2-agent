@@ -79,8 +79,11 @@ save state (measured in 0.10.0).
   It now also stores the fingerprint at `finish` (`engine.fingerprint_end`),
   and regeneration compares it.
 
+- `test_discover.py` was run with a commercial game for the first time
+  (11/15): the tick PC is found; its counter and pad proposals are not the
+  hand-made profile's there ([PROFILES.md](PROFILES.md#the-automated-way-profile-discover)).
 - `test_bios.py` +14 checks (158): `step_ticks {pads}`, `renderer_warning`
-  with a hardware renderer. `test_exactness.py` +4 (82). The MCP tool list
+  with a hardware renderer. `test_mcp.py` +2 (34). `test_exactness.py` +4 (82). The MCP tool list
   stays within its 34,000 characters (33,984). Three more upstream files
   carry a marked edit (18 in all).
 - Not done: a stop probe at a PC a path runs through still ends that path's

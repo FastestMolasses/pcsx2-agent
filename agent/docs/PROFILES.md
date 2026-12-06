@@ -174,8 +174,23 @@ project's word after 3. The project's two counters were not among the
 candidates that run listed (it listed 12 and 8 of 33 words and had writer
 evidence for 16); listing and ranking were changed after that run (every
 candidate gets a write watch, the lists hold 64, the writer's stack decides the
-kind) and the changed version was run on the test program only. That project's
-profile names no generator; the tool proposed two linear congruential words.
+kind) and the changed version was then run on the test program only. That
+project's profile names no generator; the tool proposed two linear
+congruential words.
+
+Measured again with the changed version, by the repository test this time
+(`test_discover.py` with that game, its hand-made profile and one gameplay
+state; 0.11.0, 21 s): 11 of its 15 checks passed. The tick PC was the first
+of 21 loop heads and verified in that state (confidence `medium`: one state);
+nothing was applied and the machine state was put back; the draft loaded and
+drove the game. The four that failed are the comparison with the hand-made
+profile: its loop counter was not among the 2 words listed, its vsync counter
+was the 7th of 30, none of the 5 words that followed both buttons was its pad
+word, and the earliest of them showed a button after 2 ticks where the
+profile's word shows it after 3. So on this game the tool finds the tick PC
+and gives leads, not answers, for the rest: check every proposal by hand
+(below) before you rely on it ([EXACTNESS.md](EXACTNESS.md), DISC-02 to
+DISC-04).
 
 ### By hand
 

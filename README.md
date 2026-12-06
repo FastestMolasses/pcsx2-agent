@@ -46,19 +46,23 @@ Nothing about any game is built in.
   load only with a build of that base (branch `base/v2.9.114`;
   [agent/docs/UPSTREAM_SYNC.md](agent/docs/UPSTREAM_SYNC.md)).
 - **Built and tested**: one configuration, macOS on Apple Silicon as an x86_64
-  build under Rosetta 2. On this base (version 0.10.0): `test_offline.py`
+  build under Rosetta 2. On this base (version 0.11.0): `test_offline.py`
   106/106, `test_sessions.py` 35/35, `test_cleanup.py --emulator` 82/82 (66/66
   without `--emulator`), `test_client.py` 40/40, `v1_smoke.py --full` 70/70,
-  `test_bios.py` 144/144, `test_mcp.py` 32/32 (BIOS boot, no game); the five
+  `test_bios.py` 158/158, `test_mcp.py` 34/34 (BIOS boot, no game); the five
   game tests on the fork's test program (`test_game.py` 43/43, `test_step.py`
   8/8, `test_restore.py` 11/11, `test_observer.py` 27/27, `test_discover.py`
-  20/20); and four of them with one commercial game (41/41, 8/8, 11/11,
-  25/25), and `test_exactness.py` 78/78 on both: tick
-  stepping, exact save/load, replay and observation without observer effect
-  hold on this base, feature by feature in cycles and whole-machine state
-  ([agent/docs/TESTS.md](agent/docs/TESTS.md);
-  [agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md): 93 claims, 12 proven,
-  45 proven with limits, 17 disproved and fixed or documented, 19 untested).
+  20/20) and with one commercial game (41/41, 8/8, 11/11, 25/25;
+  `test_discover.py` 11/15 there: the tick PC is found, its counter and pad
+  proposals are not the hand-made profile's); `test_exactness.py` 82/82 and 82/82 on the two; and
+  `test_moments.py` 48/48 on a BIOS boot and 83/83 on that game over
+  8,750 vsyncs from power-on: tick stepping, exact save/load (also in the
+  middle of a disc read, a movie, a memory-card access and with voices
+  sounding, and in a fresh process), replay and observation without observer
+  effect hold on this base, feature by feature in cycles and whole-machine
+  state ([agent/docs/TESTS.md](agent/docs/TESTS.md);
+  [agent/docs/EXACTNESS.md](agent/docs/EXACTNESS.md): 111 claims, 13 proven,
+  59 proven with limits, 20 disproved and fixed or documented, 19 untested).
 - **Platform risk**: that configuration depends on Rosetta 2, which Apple plans
   to phase out, and the layer lives in the x86-64 recompilers, so there is no
   native arm64 path yet ([agent/docs/ROADMAP.md](agent/docs/ROADMAP.md)).
