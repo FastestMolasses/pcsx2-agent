@@ -71,6 +71,17 @@ s32 SPU2Savestate::FreezeIt(DataBlock& spud)
 
 #undef FIX_POINTER
 
+	// agent-debug fork: a voice's SBuffer is a host address inside the ADPCM cache.
+	// ThawIt recomputes it from NextA and never reads the saved value, which
+	// differs between two processes that stand at the same emulated instant.
+	// It is saved as null, so that equal machines give equal state bytes
+	// (agent/docs/EXACTNESS.md). The live voices are not touched: spud is a copy.
+	for (V_Core& core : spud.Cores)
+	{
+		for (V_Voice& vc : core.Voices)
+			vc.SBuffer = nullptr;
+	}
+
 	spud.OutPos = OutPos;
 	spud.InputPos = InputPos;
 	spud.Cycles = Cycles;

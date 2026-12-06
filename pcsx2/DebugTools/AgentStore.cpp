@@ -1538,6 +1538,11 @@ namespace AgentDebug
 		w.kv("state_every", c.stateEvery);
 		w.kv("contents", c.contents);
 		w.kv("fields", c.fields);
+		if (c.fields)
+		{
+			if (const char* note = GS_ReadWarning()) // 0.11.0: every frame's field is a GS read
+				w.kv("renderer_warning", note);
+		}
 		w.kv("hash_threads", static_cast<unsigned long long>(threads));
 		writeDiskBudget(w, c, est, freeNow);
 		w.kv("note", "frame 0 is the next vsync; the VM must run for frames to be captured");

@@ -203,7 +203,25 @@ bool SaveStateBase::gifPathFreeze(u32 path)
 	}
 	u8* bufferPtr = gifPath.buffer; // Backup current buffer ptr
 	Freeze(gifPath.mtvu.fakePackets);
-	FreezeMem(&gifPath, sizeof(gifPath) - sizeof(gifPath.mtvu));
+	if (IsSaving())
+	{
+		// agent-debug fork: three fields of this struct are host state, not machine
+		// state: the buffer's address (restored from bufferPtr below) and the two
+		// readAmount counters (bytes the GS thread has still to take; zeroed on load
+		// below). Nothing reads their saved values, and they differ between two
+		// processes, or two saves, that stand at the same emulated instant. They are
+		// written as zero, so that equal machines give equal state bytes
+		// (agent/docs/EXACTNESS.md). The live struct is not touched.
+		alignas(Gif_Path) u8 image[sizeof(Gif_Path)];
+		std::memcpy(image, static_cast<const void*>(&gifPath), sizeof(image));
+		const u8* const base = reinterpret_cast<const u8*>(&gifPath);
+		std::memset(image + (reinterpret_cast<const u8*>(&gifPath.buffer) - base), 0, sizeof(gifPath.buffer));
+		std::memset(image + (reinterpret_cast<const u8*>(&gifPath.readAmount) - base), 0, sizeof(gifPath.readAmount));
+		std::memset(image + (reinterpret_cast<const u8*>(&gifPath.gsPack.readAmount) - base), 0, sizeof(gifPath.gsPack.readAmount));
+		FreezeMem(image, sizeof(gifPath) - sizeof(gifPath.mtvu));
+	}
+	else
+		FreezeMem(&gifPath, sizeof(gifPath) - sizeof(gifPath.mtvu));
 	FreezeMem(bufferPtr, gifPath.curSize);
 	gifPath.buffer = bufferPtr;
 	if (!IsSaving())

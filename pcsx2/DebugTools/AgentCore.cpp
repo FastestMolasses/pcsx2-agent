@@ -1297,6 +1297,11 @@ namespace AgentDebug
 		w.kv("len", static_cast<unsigned long long>(len));
 		w.kv("all_mapped", all);
 		w.kvh64("xxh3", Hash64(data.data(), data.size()));
+		if (sp == Space::GSVRAM)
+		{
+			if (const char* note = GS_ReadWarning()) // 0.11.0
+				w.kv("renderer_warning", note);
+		}
 		if (as == "blob")
 		{
 			w.kv("blob", static_cast<unsigned long long>(data.size()));
@@ -1516,6 +1521,11 @@ namespace AgentDebug
 		w.beginObject();
 		w.kv("ok", true);
 		w.kvh64("xxh3", Hash64(data.data(), data.size()));
+		if (sp == Space::GSVRAM)
+		{
+			if (const char* note = GS_ReadWarning()) // 0.11.0
+				w.kv("renderer_warning", note);
+		}
 		if (page)
 		{
 			w.key("pages");
@@ -1557,6 +1567,7 @@ namespace AgentDebug
 		{"regions", Cmd_Regions},
 		{"config", Cmd_Config}, // 0.10.0
 		{"display", Cmd_Display},
+		{"activity", Cmd_Activity}, // 0.11.0
 		{"help_v2", Cmd_HelpV2},
 		// run control
 		{"run", Cmd_Run},

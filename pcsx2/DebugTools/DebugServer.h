@@ -72,6 +72,14 @@ namespace DebugServer
 		u8 lx = 0x7f, ly = 0x7f, rx = 0x7f, ry = 0x7f;
 	};
 	PadHold GetPadHold();
+	// Fork (0.11.0, step_ticks {pads}): a hold on one pad slot 0..7, several slots
+	// at once. The slot the v1 hold is on stays the v1 hold; the others get holds
+	// of their own, applied at every vsync start and released with one neutral
+	// frame. GetPadHoldSlot reports either kind; PadSlotHoldMask has bit n set
+	// while slot n has a hold of its own (or its release frame is pending).
+	void SetPadHoldSlot(int slot, bool clear, u32 buttons, u8 lx, u8 ly, u8 rx, u8 ry);
+	PadHold GetPadHoldSlot(int slot);
+	u32 PadSlotHoldMask();
 	// Fork (0.4.0): the whole v1 injection state (the hold, a timed pad_press in
 	// progress, a pending release frame) as opaque bytes, so an in-memory
 	// checkpoint restores the hold that was in force when it was saved.

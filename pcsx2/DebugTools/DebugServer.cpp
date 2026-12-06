@@ -369,6 +369,21 @@ namespace DebugServer
 	// release frame still pending). Checked lock-free on the hot path.
 	static std::atomic<bool> s_padInjectActive{false};
 
+	// Fork (0.11.0): holds for further pad slots, set by the AgentDebug command
+	// step_ticks {pads} (v1 pad_set / pad_press keep their one slot and their
+	// replies). One per slot, applied at every vsync start like the v1 hold;
+	// a cleared one gets one release frame. While the v1 injection is active on
+	// a slot, it owns that slot. Guarded by s_padMutex.
+	struct SlotHold
+	{
+		bool active = false;
+		u32 buttons = 0;
+		u8 lx = 0x7f, ly = 0x7f, rx = 0x7f, ry = 0x7f;
+	};
+	static SlotHold s_slotHold[8];
+	// Bit n: slot n has a hold, or its release frame is still to be applied.
+	static std::atomic<u32> s_slotHoldMask{0};
+
 	// pad_set's change of the hold (s_padMutex held). Fork: shared with SetPadHold().
 	static void setPadHoldLocked(bool clear, int port, u32 buttons, u8 lx, u8 ly, u8 rx, u8 ry)
 	{
@@ -382,6 +397,9 @@ namespace DebugServer
 		}
 		else
 		{
+			// Fork (0.11.0): the v1 hold takes its slot over from a step_ticks {pads} hold.
+			s_slotHold[port & 7] = SlotHold();
+			s_slotHoldMask.fetch_and(~(1u << (port & 7)), std::memory_order_release);
 			s_pad.port = port;
 			s_pad.holdActive = true;
 			s_pad.holdButtons = buttons & 0xFFFF;
@@ -415,23 +433,104 @@ namespace DebugServer
 		return h;
 	}
 
+	// Fork (0.11.0): a hold on one pad slot (step_ticks {pads}). The slot the v1
+	// hold is on keeps being the v1 hold (so pad_set, `pad` and `pads` agree about
+	// it); any other slot gets a hold of its own.
+	void SetPadHoldSlot(int slot, bool clear, u32 buttons, u8 lx, u8 ly, u8 rx, u8 ry)
+	{
+		slot &= 7;
+		std::lock_guard<std::mutex> lock(s_padMutex);
+		if (s_pad.port == slot && (s_pad.holdActive || s_pad.pressActive))
+		{
+			setPadHoldLocked(clear, slot, buttons, lx, ly, rx, ry);
+			return;
+		}
+		SlotHold& h = s_slotHold[slot];
+		if (clear)
+		{
+			if (!h.active)
+				return; // nothing held: no release frame either
+			h = SlotHold(); // the mask bit stays: OnVSync applies one release frame
+		}
+		else
+		{
+			h.active = true;
+			h.buttons = buttons & 0xFFFF;
+			h.lx = lx;
+			h.ly = ly;
+			h.rx = rx;
+			h.ry = ry;
+		}
+		s_slotHoldMask.fetch_or(1u << slot, std::memory_order_release);
+	}
+
+	PadHold GetPadHoldSlot(int slot)
+	{
+		slot &= 7;
+		std::lock_guard<std::mutex> lock(s_padMutex);
+		PadHold h;
+		h.port = slot;
+		if (s_pad.port == slot && s_pad.holdActive)
+		{
+			h.active = s_padInjectActive.load(std::memory_order_acquire);
+			h.holding = true;
+			h.buttons = s_pad.holdButtons;
+			h.lx = s_pad.holdLx;
+			h.ly = s_pad.holdLy;
+			h.rx = s_pad.holdRx;
+			h.ry = s_pad.holdRy;
+			return h;
+		}
+		const SlotHold& sh = s_slotHold[slot];
+		h.active = (s_slotHoldMask.load(std::memory_order_acquire) >> slot) & 1;
+		h.holding = sh.active;
+		h.buttons = sh.buttons;
+		h.lx = sh.lx;
+		h.ly = sh.ly;
+		h.rx = sh.rx;
+		h.ry = sh.ry;
+		return h;
+	}
+
+	u32 PadSlotHoldMask()
+	{
+		return s_slotHoldMask.load(std::memory_order_acquire);
+	}
+
+	// The v1 state, its active flag, then (0.11.0) the per-slot holds and their mask.
+	static constexpr size_t PAD_SNAPSHOT_SIZE = sizeof(PadInjectState) + 1 + sizeof(SlotHold) * 8 + sizeof(u32);
+
 	std::string SnapshotPadInject()
 	{
 		std::lock_guard<std::mutex> lock(s_padMutex);
 		static_assert(std::is_trivially_copyable_v<PadInjectState>);
-		std::string out(sizeof(PadInjectState) + 1, '\0');
-		std::memcpy(out.data(), &s_pad, sizeof(PadInjectState));
-		out[sizeof(PadInjectState)] = s_padInjectActive.load(std::memory_order_acquire) ? 1 : 0;
+		static_assert(std::is_trivially_copyable_v<SlotHold>);
+		std::string out(PAD_SNAPSHOT_SIZE, '\0');
+		char* o = out.data();
+		std::memcpy(o, &s_pad, sizeof(PadInjectState));
+		o += sizeof(PadInjectState);
+		*o++ = s_padInjectActive.load(std::memory_order_acquire) ? 1 : 0;
+		std::memcpy(o, s_slotHold, sizeof(SlotHold) * 8);
+		o += sizeof(SlotHold) * 8;
+		const u32 mask = s_slotHoldMask.load(std::memory_order_acquire);
+		std::memcpy(o, &mask, sizeof(mask));
 		return out;
 	}
 
 	void RestorePadInject(const std::string& snap)
 	{
-		if (snap.size() != sizeof(PadInjectState) + 1)
+		if (snap.size() != PAD_SNAPSHOT_SIZE)
 			return;
 		std::lock_guard<std::mutex> lock(s_padMutex);
-		std::memcpy(&s_pad, snap.data(), sizeof(PadInjectState));
-		s_padInjectActive.store(snap[sizeof(PadInjectState)] != 0, std::memory_order_release);
+		const char* i = snap.data();
+		std::memcpy(&s_pad, i, sizeof(PadInjectState));
+		i += sizeof(PadInjectState);
+		s_padInjectActive.store(*i++ != 0, std::memory_order_release);
+		std::memcpy(s_slotHold, i, sizeof(SlotHold) * 8);
+		i += sizeof(SlotHold) * 8;
+		u32 mask = 0;
+		std::memcpy(&mask, i, sizeof(mask));
+		s_slotHoldMask.store(mask, std::memory_order_release);
 	}
 
 	// Map libpad mask bit index (0..15) -> PadDualshock2 input index.
@@ -1609,6 +1708,7 @@ namespace DebugServer
 	}
 
 	static void applyV1Pad();
+	static void applySlotHolds();
 
 	void OnVSync()
 	{
@@ -1617,8 +1717,40 @@ namespace DebugServer
 		// frame-store replay owns the pad), then the applied-input log.
 		AgentDebug::OnVSyncStart();
 		if (!AgentDebug::V1PadBlocked())
+		{
 			applyV1Pad();
+			if (s_slotHoldMask.load(std::memory_order_acquire))
+				applySlotHolds();
+		}
 		AgentDebug::OnVSyncAfterPad();
+	}
+
+	// Fork (0.11.0): the per-slot holds of step_ticks {pads}; CPU thread.
+	static void applySlotHolds()
+	{
+		std::lock_guard<std::mutex> lock(s_padMutex);
+		const bool v1 = s_padInjectActive.load(std::memory_order_acquire);
+		u32 mask = s_slotHoldMask.load(std::memory_order_acquire);
+		for (int slot = 0; slot < 8; slot++)
+		{
+			if (!((mask >> slot) & 1))
+				continue;
+			if (v1 && (s_pad.port & 7) == slot)
+				continue; // the v1 injection owns this slot while it is active
+			PadBase* pad = Pad::GetPad(static_cast<u8>(slot));
+			if (!pad || pad->GetType() != Pad::ControllerType::DualShock2)
+				continue; // not a DS2 (or not ready yet): keep the state pending
+			const SlotHold& h = s_slotHold[slot];
+			if (h.active)
+				applyPadState(pad, h.buttons, h.lx, h.ly, h.rx, h.ry);
+			else
+			{
+				// The release frame: everything up, sticks neutral, then host input again.
+				applyPadState(pad, 0, 0x7f, 0x7f, 0x7f, 0x7f);
+				mask &= ~(1u << slot);
+			}
+		}
+		s_slotHoldMask.store(mask, std::memory_order_release);
 	}
 
 	static void applyV1Pad()
@@ -1852,8 +1984,11 @@ namespace DebugServer
 		{
 			std::lock_guard<std::mutex> lock(s_padMutex);
 			s_pad = PadInjectState();
+			for (SlotHold& h : s_slotHold)
+				h = SlotHold();
 		}
 		s_padInjectActive.store(false);
+		s_slotHoldMask.store(0);
 
 		{
 			std::lock_guard<std::mutex> lock(s_watchMutex);

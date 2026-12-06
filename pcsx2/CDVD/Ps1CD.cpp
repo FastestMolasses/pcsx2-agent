@@ -1121,7 +1121,21 @@ bool SaveStateBase::cdrFreeze()
 	if (!FreezeTag("cdrom"))
 		return false;
 
-	Freeze(cdr);
+	if (IsSaving() && cdr.Readed != 1)
+	{
+		// agent-debug fork: pTransfer is a host address inside cdr.Transfer. It is
+		// null until the first load and that address after one, and when no PS1
+		// sector is being transferred (Readed != 1) the load below discards the
+		// saved value whatever it is. It is then saved as null, so that equal
+		// machines give equal state bytes (agent/docs/EXACTNESS.md). The live
+		// struct is not touched; during a PS1 transfer the field is saved as
+		// upstream saves it.
+		cdrStruct image = cdr;
+		image.pTransfer = nullptr;
+		Freeze(image);
+	}
+	else
+		Freeze(cdr);
 	if (IsLoading())
 	{
 		const u32 offset = (cdr.Mode & 0x20) ? 0 : 12;

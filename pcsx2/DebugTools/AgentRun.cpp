@@ -36,6 +36,7 @@
 #include <zip.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 
@@ -1070,6 +1071,52 @@ namespace AgentDebug
 			padPort = static_cast<int>(port);
 		}
 
+		// ---- pads (0.11.0): holds on several pad slots at once, {"0": {buttons, lx, ly, rx, ry}, "1": {clear:true}}
+		// (the same per-slot states an input timeline's `ports` and the input log's every-slot file carry).
+		// Slots that are not named keep their hold.
+		struct SlotPad
+		{
+			int slot = 0;
+			bool clear = false;
+			u32 buttons = 0;
+			u8 lx = 0x7f, ly = 0x7f, rx = 0x7f, ry = 0x7f;
+		};
+		std::vector<SlotPad> slotPads;
+		if (const JV* ps = req.get("pads"); ps && !ps->isNull())
+		{
+			static const char* const shape = "pads: {\"<slot 0..7>\": {buttons, lx, ly, rx, ry} or {clear:true}, ...}";
+			if (padSet)
+				return ReplyError("give pad (one slot, the v1 hold) or pads (several slots), not both");
+			if (!ps->isObject() || ps->o.empty())
+				return ReplyError(shape);
+			for (const auto& kv : ps->o)
+			{
+				char* end = nullptr;
+				const unsigned long slot = std::strtoul(kv.first.c_str(), &end, 10);
+				if (kv.first.empty() || !end || *end != '\0' || slot > 7 || !kv.second.isObject())
+					return ReplyError(shape);
+				SlotPad sp;
+				sp.slot = static_cast<int>(slot);
+				sp.clear = kv.second.get("clear") && kv.second.get("clear")->b;
+				const char* keys[5] = {"buttons", "lx", "ly", "rx", "ry"};
+				u64 vals[5] = {0, 0x7f, 0x7f, 0x7f, 0x7f};
+				for (int i = 0; i < 5; i++)
+				{
+					if (const JV* v = kv.second.get(keys[i]))
+					{
+						if (!v->toU64(&vals[i]) || vals[i] > (i == 0 ? 0xFFFFu : 0xFFu))
+							return ReplyError("pads." + kv.first + "." + keys[i] + " out of range");
+					}
+				}
+				sp.buttons = static_cast<u32>(vals[0]);
+				sp.lx = static_cast<u8>(vals[1]);
+				sp.ly = static_cast<u8>(vals[2]);
+				sp.rx = static_cast<u8>(vals[3]);
+				sp.ry = static_cast<u8>(vals[4]);
+				slotPads.push_back(sp);
+			}
+		}
+
 		// ---- reads at the stop
 		std::vector<StepRead> reads;
 		u64 readTotal = 0;
@@ -1134,13 +1181,15 @@ namespace AgentDebug
 				refuse = "a run is still active (run_wait or halt first)";
 				return;
 			}
-			if (padSet && Input_BlocksV1Pad())
+			if ((padSet || !slotPads.empty()) && Input_BlocksV1Pad())
 			{
 				refuse = "an input timeline or frame-store replay owns the pad (input_timeline {mode:\"clear\"} first)";
 				return;
 			}
 			if (padSet)
 				DebugServer::SetPadHold(padClear, padPort, padButtons, padLx, padLy, padRx, padRy);
+			for (const SlotPad& sp : slotPads)
+				DebugServer::SetPadHoldSlot(sp.slot, sp.clear, sp.buttons, sp.lx, sp.ly, sp.rx, sp.ry);
 			seq = startRunOnCPU(r, t0, &startVsync, &startTick);
 		});
 		if (!refuse.empty())
@@ -1173,12 +1222,34 @@ namespace AgentDebug
 		u16 nowButtons = 0;
 		u8 nowLx = 0x7f, nowLy = 0x7f, nowRx = 0x7f, nowRy = 0x7f;
 		const DebugServer::PadHold hold = DebugServer::GetPadHold();
+		// 0.11.0: every slot that has a hold (the v1 one or one of its own), when pads was given
+		// or such a hold exists; with the controller as it stands at the stop.
+		struct SlotNow
+		{
+			DebugServer::PadHold hold;
+			u16 buttons = 0;
+			u8 lx = 0x7f, ly = 0x7f, rx = 0x7f, ry = 0x7f;
+		};
+		std::vector<SlotNow> slotNow;
+		if (!slotPads.empty() || DebugServer::PadSlotHoldMask() != 0)
+		{
+			for (int slot = 0; slot < 8; slot++)
+			{
+				SlotNow sn;
+				sn.hold = DebugServer::GetPadHoldSlot(slot);
+				const bool named = std::any_of(slotPads.begin(), slotPads.end(), [&](const SlotPad& sp) { return sp.slot == slot; });
+				if (sn.hold.holding || named)
+					slotNow.push_back(sn);
+			}
+		}
 		RunOnCPU([&]() {
 			if (!VMValid())
 				return;
 			paused = VMPaused() && !InExecute();
 			if (!paused)
 				return;
+			for (SlotNow& sn : slotNow)
+				Input_ReadPad(sn.hold.port, &sn.buttons, &sn.lx, &sn.ly, &sn.rx, &sn.ry);
 			for (size_t i = 0; i < reads.size(); i++)
 			{
 				data[i].resize(reads[i].len);
@@ -1222,6 +1293,38 @@ namespace AgentDebug
 			w.endObject();
 		}
 		w.endObject();
+		if (!slotNow.empty())
+		{
+			w.key("pads");
+			w.beginArray();
+			for (const SlotNow& sn : slotNow)
+			{
+				w.beginObject();
+				w.kv("port", sn.hold.port);
+				w.kv("holding", sn.hold.holding);
+				if (sn.hold.holding)
+				{
+					w.kvh32("buttons", sn.hold.buttons);
+					w.kv("lx", static_cast<int>(sn.hold.lx));
+					w.kv("ly", static_cast<int>(sn.hold.ly));
+					w.kv("rx", static_cast<int>(sn.hold.rx));
+					w.kv("ry", static_cast<int>(sn.hold.ry));
+				}
+				if (paused)
+				{
+					w.key("now");
+					w.beginObject();
+					w.kvh32("buttons", sn.buttons);
+					w.kv("lx", static_cast<int>(sn.lx));
+					w.kv("ly", static_cast<int>(sn.ly));
+					w.kv("rx", static_cast<int>(sn.rx));
+					w.kv("ry", static_cast<int>(sn.ry));
+					w.endObject();
+				}
+				w.endObject();
+			}
+			w.endArray();
+		}
 		if (paused && !reads.empty())
 		{
 			w.kv("read_format", b64 ? "base64" : "hex");

@@ -355,4 +355,7 @@ namespace AgentDebug
 	std::string Cmd_GSField(const JV& req, std::string* blob);
 	std::string Cmd_GSVram(const JV& req, std::string* blob);
 	std::string Cmd_GSDump(const JV& req, std::string* blob);
+	std::string Cmd_Activity(const JV& req, std::string* blob); // 0.11.0
+	// 0.11.0: nullptr with the software renderer, else why a GS read is approximate and not neutral.
+	const char* GS_ReadWarning();
 } // namespace AgentDebug

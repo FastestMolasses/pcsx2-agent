@@ -16,14 +16,22 @@
 
 #include "AgentDebugInternal.h"
 
+#include "CDVD/CDVD.h"
+#include "Config.h"
 #include "GS.h"
 #include "GS/GS.h"
 #include "GS/GSLocalMemory.h"
 #include "GS/Renderers/Common/GSRenderer.h"
+#include "IPU/IPU.h"
+#include "IopHw.h"
+#include "IopMem.h"
 #include "MTGS.h"
 #include "MTVU.h"
+#include "Memory.h"
 #include "R3000A.h"
 #include "R5900.h"
+#include "SIO/Sio.h"
+#include "SPU2/defs.h"
 #include "VMManager.h"
 
 #include "common/Image.h"
@@ -303,6 +311,18 @@ namespace AgentDebug
 		}
 	}
 
+	// 0.11.0: GS reads with a hardware renderer are neither exact nor neutral for
+	// the GS: the read asks the renderer to download its render targets into
+	// local memory, which changes the GS entry of a later save state (measured:
+	// agent/docs/EXACTNESS.md, GS-03). The replies of the GS reads say so.
+	const char* GS_ReadWarning()
+	{
+		if (EmuConfig.GS.Renderer == GSRendererType::SW)
+			return nullptr;
+		return "not the software renderer: GS reads are approximate and change the GS entry of a later save state "
+			   "(renderer 13 reads exactly and changes nothing)";
+	}
+
 	// GS thread: make local memory current for a rectangle, then read it.
 	static void readRect(const DisplayRead& d, std::vector<u32>* out)
 	{
@@ -434,6 +454,8 @@ namespace AgentDebug
 		w.endObject();
 		w.kvh64("rgba_xxh3", Hash64(img->rgba.data(), img->rgba.size() * 4));
 		w.kv("renderer", static_cast<int>(EmuConfig.GS.Renderer));
+		if (const char* note = GS_ReadWarning())
+			w.kv("renderer_warning", note);
 		if (format == "blob")
 		{
 			w.kv("blob", static_cast<unsigned long long>(img->rgba.size() * 4));
@@ -504,6 +526,9 @@ namespace AgentDebug
 		w.kv("bytes", static_cast<unsigned long long>(vram.size()));
 		w.kvh64("xxh3", Hash64(vram.data(), vram.size()));
 		w.kv("layout", "GS local memory as stored (swizzled pages/blocks)");
+		w.kv("renderer", static_cast<int>(EmuConfig.GS.Renderer));
+		if (const char* note = GS_ReadWarning())
+			w.kv("renderer_warning", note);
 		const JV* p = req.get("path");
 		if (p && p->isString())
 		{
@@ -519,6 +544,172 @@ namespace AgentDebug
 			w.kv("blob", static_cast<unsigned long long>(vram.size()));
 			blob->assign(reinterpret_cast<const char*>(vram.data()), vram.size());
 		}
+		w.endObject();
+		return w.take();
+	}
+
+	// ============================================================ activity (0.11.0)
+	// What the emulated devices are in the middle of, read from the emulator's own
+	// device state (nothing is written, no handler runs): a disc read in flight,
+	// the IPU decoding, DMA channels started, a memory card being addressed, SPU2
+	// voices sounding, and the events both CPUs have scheduled. A client uses it
+	// to find the instants at which a save state has the most to carry (the
+	// "awkward moments" of agent/tests/test_moments.py). On a paused VM the
+	// values belong to the stop; on a running one they are a sample.
+	std::string Cmd_Activity(const JV&, std::string*)
+	{
+		if (!VMValid())
+			return ReplyError("no VM");
+		struct Card
+		{
+			u32 port, slot, sector, transfer;
+			u8 command;
+		};
+		struct Snap
+		{
+			bool paused = false;
+			u64 vsync = 0, ee = 0, iop = 0;
+			u32 eePending = 0, iopPending = 0;
+			// CDVD
+			bool reading = false, waitingDma = false, spinning = false;
+			u32 nCommand = 0, action = 0, ready = 0, status = 0, sector = 0, seekTo = 0, buffered = 0;
+			s32 sectorsLeft = 0;
+			// IPU
+			bool ipuBusy = false, ipuCmdBusy = false;
+			u32 ipuIfc = 0, ipuOfc = 0;
+			// DMA
+			u32 eeDma = 0, iopDma = 0;
+			// memory cards
+			bool cardBusy = false;
+			std::vector<Card> cards;
+			// SPU2
+			u32 voices[2] = {0, 0};
+		} s;
+		const auto sample = [&]() {
+			s.paused = VMPaused() && !InExecute();
+			s.vsync = g_vsync.load();
+			s.ee = cpuRegs.cycle;
+			s.iop = psxRegs.cycle;
+			s.eePending = cpuRegs.interrupt;
+			s.iopPending = psxRegs.interrupt;
+			s.reading = cdvd.Reading != 0;
+			s.waitingDma = cdvd.WaitingDMA != 0;
+			s.spinning = cdvd.Spinning;
+			s.nCommand = cdvd.nCommand;
+			s.action = cdvd.Action;
+			s.ready = cdvd.Ready;
+			s.status = cdvd.Status;
+			s.sector = cdvd.CurrentSector;
+			s.seekTo = cdvd.SeekToSector;
+			s.buffered = cdvd.nextSectorsBuffered;
+			s.sectorsLeft = cdvd.SectorCnt;
+			s.ipuBusy = ipuRegs.ctrl.BUSY != 0;
+			s.ipuCmdBusy = ipuRegs.cmd.BUSY != 0;
+			s.ipuIfc = ipuRegs.ctrl.IFC;
+			s.ipuOfc = ipuRegs.ctrl.OFC;
+			// The start bit (bit 8) of each EE channel's CHCR, channels 0..9.
+			static constexpr u32 eeChcr[10] = {0x8000, 0x9000, 0xA000, 0xB000, 0xB400, 0xC000, 0xC400, 0xC800, 0xD000, 0xD400};
+			for (u32 i = 0; i < 10; i++)
+			{
+				if (psHu32(eeChcr[i]) & 0x100)
+					s.eeDma |= 1u << i;
+			}
+			// The busy bit (bit 24) of each IOP channel's CHCR, channels 0..12 (5 does not exist).
+			static constexpr u32 iopChcr[13] = {0x1088, 0x1098, 0x10a8, 0x10b8, 0x10c8, 0, 0x10e8, 0x1508, 0x1518, 0x1528, 0x1538, 0x1548, 0x1558};
+			for (u32 i = 0; i < 13; i++)
+			{
+				if (iopChcr[i] && (psxHu32(iopChcr[i]) & 0x01000000))
+					s.iopDma |= 1u << i;
+			}
+			s.cardBusy = MemcardBusy::IsBusy();
+			for (u32 port = 0; port < 2; port++)
+			{
+				for (u32 slot = 0; slot < 4; slot++)
+				{
+					if (slot != 0 && !FileMcd_IsPresent(port, slot))
+						continue;
+					const _mcd& m = mcds[port][slot];
+					s.cards.push_back({port, slot, m.sectorAddr, m.transferAddr, m.currentCommand});
+				}
+			}
+			for (u32 c = 0; c < 2; c++)
+			{
+				for (u32 v = 0; v < V_Core::NumVoices; v++)
+				{
+					if (Cores[c].Voices[v].ADSR.Phase != V_ADSR::PHASE_STOPPED)
+						s.voices[c]++;
+				}
+			}
+		};
+		if (VMPaused())
+			RunOnCPU(sample);
+		else
+			sample();
+		JW w;
+		w.beginObject();
+		w.kv("ok", true);
+		w.kv("paused", s.paused);
+		w.kv("vsync", static_cast<unsigned long long>(s.vsync));
+		w.kv("ee_cycle", static_cast<unsigned long long>(s.ee));
+		w.kv("iop_cycle", static_cast<unsigned long long>(s.iop));
+		w.key("cdvd");
+		w.beginObject();
+		w.kv("reading", s.reading);
+		w.kv("waiting_dma", s.waitingDma);
+		w.kv("spinning", s.spinning);
+		w.kvh32("n_command", s.nCommand);
+		w.kv("action", static_cast<unsigned long long>(s.action));
+		w.kvh32("ready", s.ready);
+		w.kvh32("status", s.status);
+		w.kv("sector", static_cast<unsigned long long>(s.sector));
+		w.kv("seek_to_sector", static_cast<unsigned long long>(s.seekTo));
+		w.kv("sectors_left", static_cast<long long>(s.sectorsLeft));
+		w.kv("sectors_buffered", static_cast<unsigned long long>(s.buffered));
+		w.endObject();
+		w.key("ipu");
+		w.beginObject();
+		w.kv("busy", s.ipuBusy);
+		w.kv("command_busy", s.ipuCmdBusy);
+		w.kv("input_fifo", static_cast<unsigned long long>(s.ipuIfc));
+		w.kv("output_fifo", static_cast<unsigned long long>(s.ipuOfc));
+		w.kv("to_ipu_dma", (s.eeDma & (1u << 4)) != 0);
+		w.kv("from_ipu_dma", (s.eeDma & (1u << 3)) != 0);
+		w.endObject();
+		w.key("dma");
+		w.beginObject();
+		w.kvh32("ee_started", s.eeDma);   // bit n = EE channel n (0 VIF0, 1 VIF1, 2 GIF, 3 fromIPU, 4 toIPU, 5 SIF0, 6 SIF1, 7 SIF2, 8 fromSPR, 9 toSPR)
+		w.kvh32("iop_busy", s.iopDma);    // bit n = IOP channel n (3 CDVD, 4 and 7 SPU2, 9 and 10 SIF0 / SIF1, 11 and 12 SIO2)
+		w.endObject();
+		w.key("memcard");
+		w.beginObject();
+		w.kv("busy", s.cardBusy); // upstream's write guard: true for 300 vsyncs after a card write; state_load is refused meanwhile
+		w.key("cards");
+		w.beginArray();
+		for (const Card& c : s.cards)
+		{
+			w.beginObject();
+			w.kv("port", static_cast<int>(c.port));
+			w.kv("slot", static_cast<int>(c.slot));
+			w.kvh32("command", c.command);
+			w.kv("sector", static_cast<unsigned long long>(c.sector));
+			w.kv("transfer_addr", static_cast<unsigned long long>(c.transfer));
+			w.endObject();
+		}
+		w.endArray();
+		w.endObject();
+		w.key("spu2");
+		w.beginObject();
+		w.key("voices_on");
+		w.beginArray();
+		w.i64(s.voices[0]);
+		w.i64(s.voices[1]);
+		w.endArray();
+		w.endObject();
+		w.key("events");
+		w.beginObject();
+		w.kvh32("ee_pending", s.eePending);   // cpuRegs.interrupt: one bit per scheduled EE event
+		w.kvh32("iop_pending", s.iopPending); // psxRegs.interrupt: one bit per scheduled IOP event
+		w.endObject();
 		w.endObject();
 		return w.take();
 	}

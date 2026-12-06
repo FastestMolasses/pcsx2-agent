@@ -362,7 +362,11 @@ namespace AgentDebug
 				port = s_tl.port();
 		}
 		readPad(port, rec);
-		const bool v1Active = DebugServer::IsPadInjectActive();
+		// The v1 hold (pad_set, pad_press, step_ticks {pad}) and, since 0.11.0, the
+		// per-slot holds of step_ticks {pads}: both are source "v1".
+		const bool v1Hold = DebugServer::IsPadInjectActive();
+		const u32 slotHolds = DebugServer::PadSlotHoldMask();
+		const bool v1Active = v1Hold || slotHolds != 0;
 		u8 src = s_lastSource;
 		if (src == SRC_HOST && v1Active)
 			src = SRC_V1;
@@ -379,7 +383,7 @@ namespace AgentDebug
 		std::memcpy(ports + 4, &t, 4);
 		std::memcpy(ports + 8, &frame, 4);
 		ports[13] = static_cast<u8>(port);
-		const int v1Port = v1Active ? (DebugServer::GetPadHold().port & 7) : -1;
+		const int v1Port = v1Hold ? (DebugServer::GetPadHold().port & 7) : -1;
 		for (u32 slot = 0; slot < PAD_SLOTS; slot++)
 		{
 			u8* e = ports + 16 + slot * 8;
@@ -393,7 +397,7 @@ namespace AgentDebug
 			readPad(static_cast<int>(slot), one);
 			std::memcpy(e, one + 8, 6); // buttons, lx, ly, rx, ry
 			u8 ssrc = s_slotSource[slot];
-			if (ssrc == SRC_HOST && static_cast<int>(slot) == v1Port)
+			if (ssrc == SRC_HOST && (static_cast<int>(slot) == v1Port || ((slotHolds >> slot) & 1)))
 				ssrc = SRC_V1;
 			e[6] = ssrc;
 			e[7] = 0x01;
